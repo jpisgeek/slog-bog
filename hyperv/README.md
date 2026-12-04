@@ -342,7 +342,7 @@ also logs script blocks it judges suspicious as warning-level 4104 events even
 when script-block logging is not configured. Treat both machines' PowerShell
 logs as able to hold any script you run.
 
-**Accepted by the operator.** Six trade-offs are deliberate and accepted:
+**Accepted by the operator.** Seven trade-offs are deliberate and accepted:
 
 - **The one-time password is on the guest disk.** Unattended Windows setup reads
   it from the answer file, and deleting that file does not erase its bytes. Once
@@ -371,6 +371,12 @@ logs as able to hold any script you run.
   retained run records and any log system those feed. They are already in
   resource IDs and tags; remote output is never echoed (see "Caller-supplied
   names appear in errors and logs; remote output does not").
+- **Windows can log a `guestExec` script.** Swamp redacts the `script` argument,
+  but host module logging (event 4103) and guest script-block logging
+  (event 4104) can record its full text, and Windows logs suspicious script
+  blocks even when script-block logging is off. Keep secrets out of scripts, and
+  treat both machines' PowerShell logs as able to hold any script you run (see
+  "Guest passwords").
 
 **What the identifiers themselves reveal.** Resource IDs are not opaque. Each is
 built as `<kind>--<target>--<name>[--<name>]-<sha256>`, where `<target>` is the
