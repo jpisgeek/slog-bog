@@ -473,8 +473,7 @@ export const CreateVmArgsSchema = VmNameArgs.extend({
  * Guest setup moved to provisionWindows. Writing the caller's administrator
  * password into an answer file on the guest disk left it recoverable from
  * that disk indefinitely -- deleting the file does not remove its bytes -- so
- * no method writes the caller's password into a guest file any more. (Host
- * PowerShell module logging can still record it; see the README.)
+ * no method writes the caller's password into a guest file any more.
  */
 export const CreateBareVmArgsSchema = CreateVmArgsSchema.omit({ guest: true })
   .extend({
@@ -497,7 +496,7 @@ export const WindowsGuest = z.discriminatedUnion("os", [
     description:
       'Windows guest setup: os ("windows"), computerName (1-15 characters), ' +
       "adminPassword (sensitive, 14-127 characters; set by rotation, never " +
-      "written to a guest file; host module logging can record it), authorizedKeys (up to 16 unique SSH public keys), " +
+      "written to a guest file or passed to a cmdlet in plain text), authorizedKeys (up to 16 unique SSH public keys), " +
       'timeZone (optional, default "UTC") and enableSsh (default true). See ' +
       '"Windows guest" below.',
   });
@@ -780,12 +779,54 @@ export function encodeCommand(ps: string): string {
   return btoa(String.fromCharCode(...u16));
 }
 
-/** Fixed launcher for requests whose values must travel over SSH stdin. */
+/**
+ * The request data fields that carry a password, directly or (unattend) inside
+ * the answer file. The launcher lifts these out before any cmdlet sees the
+ * request, so module logging (event 4103), which records cmdlet parameter
+ * bindings, cannot capture them. A test ties this list to every field any
+ * request builder fills with a secret.
+ */
+export const SECRET_DATA_KEYS = [
+  "password",
+  "adminPassword",
+  "otp",
+  "unattend",
+] as const;
+
+/**
+ * Fixed launcher for requests whose values must travel over SSH stdin.
+ *
+ * The request is parsed once with .NET (JavaScriptSerializer), which is not a
+ * cmdlet and so is not module-logged. The secret fields are removed from that
+ * parse -- removed, not blanked, so the later Properties.Add cannot collide --
+ * and only the redacted request is re-serialized and handed to
+ * ConvertFrom-Json, which builds $Data exactly as before. The secrets are then
+ * re-attached with PSObject.Properties.Add, a .NET call, never Add-Member,
+ * whose -Value binding would be logged. Script-block logging (4104) records
+ * this launcher's text, which holds no values.
+ */
 export const STDIN_LAUNCHER = `$ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$request = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+$raw = [Console]::In.ReadToEnd()
+Add-Type -AssemblyName System.Web.Extensions
+$json = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+$json.MaxJsonLength = [int]::MaxValue
+$parsed = $json.DeserializeObject($raw)
+$lifted = [System.Collections.Generic.Dictionary[string,object]]::new()
+if ($parsed.ContainsKey('data') -and $parsed['data'] -is [System.Collections.Generic.IDictionary[string,object]]) {
+  foreach ($key in @(${SECRET_DATA_KEYS.map((k) => `'${k}'`).join(", ")})) {
+    if ($parsed['data'].ContainsKey($key)) {
+      $lifted[$key] = $parsed['data'][$key]
+      [void]$parsed['data'].Remove($key)
+    }
+  }
+}
+$request = ConvertFrom-Json -InputObject ($json.Serialize($parsed))
 $Data = $request.data
+foreach ($key in $lifted.Keys) {
+  $Data.PSObject.Properties.Add([psnoteproperty]::new($key, $lifted[$key]))
+}
 & ([scriptblock]::Create($request.script))`;
 
 type StdinRequest = { script: string; data: unknown };
@@ -3328,7 +3369,7 @@ export const model = {
     },
     provisionWindows: {
       description:
-        "Create, boot and configure a Windows guest in one run. Setup uses a random one-time administrator password, rotated to adminPassword and proven rejected before success; adminPassword is never written to a guest file, but host PowerShell module logging (event 4103), if enabled, can record it: keep it off. A failure before rotation removes the VM and its disk.",
+        "Create, boot and configure a Windows guest in one run. Setup uses a random one-time administrator password, rotated to adminPassword and proven rejected before success; adminPassword is never written to a guest file or passed to a cmdlet in plain text. A failure before rotation removes the VM and its disk; if that cleanup fails, the disk holds a working one-time password and must be deleted.",
       arguments: ProvisionWindowsArgsSchema,
       execute: provisionWindows,
     },

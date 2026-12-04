@@ -63,20 +63,21 @@ disks in place when deleting the VM, then remove only its child with deleteDisk.
 
 Create, boot and configure a Windows guest in one run. Setup uses a random
 one-time administrator password, rotated to adminPassword and proven rejected
-before success; adminPassword is never written to a guest file, but host
-PowerShell module logging (event 4103), if enabled, can record it: keep it off.
-A failure before rotation removes the VM and its disk.
+before success; adminPassword is never written to a guest file or passed to a
+cmdlet in plain text. A failure before rotation removes the VM and its disk; if
+that cleanup fails, the disk holds a working one-time password and must be
+deleted.
 
-| argument     | type                     | required | default          | description                                                                                                                                                                                                                                                                                                                                         |
-| ------------ | ------------------------ | -------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vmName`     | string                   | yes      |                  | Name of the target virtual machine.                                                                                                                                                                                                                                                                                                                 |
-| `baseImage`  | string                   | yes      |                  |                                                                                                                                                                                                                                                                                                                                                     |
-| `switchName` | string                   | yes      |                  |                                                                                                                                                                                                                                                                                                                                                     |
-| `cpuCount`   | integer                  | no       | `2`              |                                                                                                                                                                                                                                                                                                                                                     |
-| `memoryGb`   | integer                  | no       | `4`              |                                                                                                                                                                                                                                                                                                                                                     |
-| `diskMode`   | `differencing` \| `copy` | no       | `"differencing"` |                                                                                                                                                                                                                                                                                                                                                     |
-| `guest`      | object                   | yes      |                  | Windows guest setup: os ("windows"), computerName (1-15 characters), adminPassword (sensitive, 14-127 characters; set by rotation, never written to a guest file; host module logging can record it), authorizedKeys (up to 16 unique SSH public keys), timeZone (optional, default "UTC") and enableSsh (default true). See "Windows guest" below. |
-| `timeoutSec` | integer                  | no       | `1200`           | Upper bound for the whole run: first boot, setup, rotation and the setup-complete check. The behavior is locked for this long at most.                                                                                                                                                                                                              |
+| argument     | type                     | required | default          | description                                                                                                                                                                                                                                                                                                                                          |
+| ------------ | ------------------------ | -------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vmName`     | string                   | yes      |                  | Name of the target virtual machine.                                                                                                                                                                                                                                                                                                                  |
+| `baseImage`  | string                   | yes      |                  |                                                                                                                                                                                                                                                                                                                                                      |
+| `switchName` | string                   | yes      |                  |                                                                                                                                                                                                                                                                                                                                                      |
+| `cpuCount`   | integer                  | no       | `2`              |                                                                                                                                                                                                                                                                                                                                                      |
+| `memoryGb`   | integer                  | no       | `4`              |                                                                                                                                                                                                                                                                                                                                                      |
+| `diskMode`   | `differencing` \| `copy` | no       | `"differencing"` |                                                                                                                                                                                                                                                                                                                                                      |
+| `guest`      | object                   | yes      |                  | Windows guest setup: os ("windows"), computerName (1-15 characters), adminPassword (sensitive, 14-127 characters; set by rotation, never written to a guest file or passed to a cmdlet in plain text), authorizedKeys (up to 16 unique SSH public keys), timeZone (optional, default "UTC") and enableSsh (default true). See "Windows guest" below. |
+| `timeoutSec` | integer                  | no       | `1200`           | Upper bound for the whole run: first boot, setup, rotation and the setup-complete check. The behavior is locked for this long at most.                                                                                                                                                                                                               |
 
 #### `waitReady`
 
@@ -228,14 +229,14 @@ globalArguments:
 **Windows guest (`provisionWindows`).** One run creates the VM, boots it, waits
 for first-boot setup, and sets the administrator password:
 
-| field            | required | what it does on the guest                                                                                                                                                                                                       |
-| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `os`             | yes      | `"windows"`, the only guest type.                                                                                                                                                                                               |
-| `computerName`   | yes      | Windows computer name, 1–15 characters.                                                                                                                                                                                         |
-| `adminPassword`  | yes      | Built-in Administrator password, 14–127 characters. Sensitive: source it from a vault. Set by rotation after setup and never written to a guest file. Host PowerShell module logging, if enabled, can record it (see Security). |
-| `authorizedKeys` | yes      | Up to 16 unique SSH public keys, written to `administrators_authorized_keys` (SYSTEM and Administrators only).                                                                                                                  |
-| `timeZone`       | no       | Windows time zone name, default `UTC`.                                                                                                                                                                                          |
-| `enableSsh`      | no       | Default `true`: installs OpenSSH Server if it is missing, starts it with password authentication off, and opens 22/TCP.                                                                                                         |
+| field            | required | what it does on the guest                                                                                                                                                                                             |
+| ---------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `os`             | yes      | `"windows"`, the only guest type.                                                                                                                                                                                     |
+| `computerName`   | yes      | Windows computer name, 1–15 characters.                                                                                                                                                                               |
+| `adminPassword`  | yes      | Built-in Administrator password, 14–127 characters. Sensitive: source it from a vault. Set by rotation after setup, never written to a guest file, and never in plain text in any cmdlet's parameters (see Security). |
+| `authorizedKeys` | yes      | Up to 16 unique SSH public keys, written to `administrators_authorized_keys` (SYSTEM and Administrators only).                                                                                                        |
+| `timeZone`       | no       | Windows time zone name, default `UTC`.                                                                                                                                                                                |
+| `enableSsh`      | no       | Default `true`: installs OpenSSH Server if it is missing, starts it with password authentication off, and opens 22/TCP.                                                                                               |
 
 Windows Setup cannot run headless without a password in its answer file, so the
 answer file carries a random one-time password instead. The run then:
@@ -312,32 +313,45 @@ the host and as a script block in the guest, so Windows logging can record it
 (see below). Keep secrets out of scripts where you can.
 
 **Guest passwords.** `provisionWindows` never writes `adminPassword` into a
-guest file. That is not the same as never on disk: host PowerShell module
-logging, if enabled, can persist it in the event log (below), so keep module
-logging off on the host before provisioning. The one-time password it does write
-is rotated away, and proven rejected, before the method succeeds; a run that
-fails before then removes the VM and its disk. Both passwords travel only as
+guest file. The one-time password it does write, in the answer file, is rotated
+away and proven rejected before the method succeeds; a run that fails before
+then removes the VM and its disk (see the accepted trade-off below for when that
+cleanup fails). Both passwords, and `guestExec`'s `password`, travel only as
 request data on SSH stdin, never in script text, so script-block logging cannot
-capture them. Credentials are built with .NET rather than a cmdlet, and only a
-SecureString crosses to the guest. One exposure remains: every request is read
-with `ConvertFrom-Json`, so if PowerShell module logging (event 4103) is enabled
-on the host, it can record the request data, these passwords included. This
-applies to every method that takes a secret, `guestExec` too. Keep module
-logging off on the host, or treat its event log as holding these secrets.
+capture them.
 
-A `guestExec` script is exposed more widely than the passwords. On the host,
-`Invoke-Command -ArgumentList` carries its text, so module logging records it
-there. In the guest, it runs as a script block, so script-block logging
-(event 4104) can record it. Windows PowerShell also logs script blocks it judges
-suspicious as warning-level 4104 events even when script-block logging is not
-configured. Treat both machines' PowerShell logs as able to hold any script you
-run.
+They are also kept out of every cmdlet's parameters in plain text, which is what
+host module logging (event 4103) records; a cmdlet that takes a credential gets
+a SecureString, which the log shows only as its type. The launcher parses each
+request with .NET and removes the password-bearing fields (`password`,
+`adminPassword`, `otp` and `unattend`, whose answer file holds the one-time
+password) before the one cmdlet that reads the request, `ConvertFrom-Json`, sees
+it. It then re-attaches them through .NET. Credentials are built with .NET, the
+answer file is written with .NET, and only a SecureString crosses to the guest.
+Unit tests prove this against the code; it has not yet been observed on a host.
 
-**Accepted by the operator.** Two trade-offs are deliberate and accepted: output
-stored with `guestExec`'s opt-in `storeOutput` can hold secrets or personal data
-the script read, and resource IDs and tags expose the login user, host address
-and VM, switch, checkpoint and path names (see "What the identifiers themselves
-reveal").
+A `guestExec` script is exposed more widely than the passwords. On the host, the
+launcher's `ConvertFrom-Json` and `Invoke-Command -ArgumentList` both carry its
+text, so module logging records it there. In the guest, it runs as a script
+block, so script-block logging (event 4104) can record it. Windows PowerShell
+also logs script blocks it judges suspicious as warning-level 4104 events even
+when script-block logging is not configured. Treat both machines' PowerShell
+logs as able to hold any script you run.
+
+**Accepted by the operator.** Three trade-offs are deliberate and accepted:
+
+- **The one-time password is on the guest disk.** Unattended Windows setup reads
+  it from the answer file, and deleting that file does not erase its bytes. Once
+  `provisionWindows` succeeds it is useless: rotated away and proven rejected.
+  If setup fails before rotation, the method removes the VM and its disk. **If
+  that cleanup also fails**, the failure message says the disk was left, or the
+  VM was turned off or left running, and that disk still holds a working
+  administrator password. Delete the VM and its `system.vhdx` before anything
+  else can read the disk.
+- Output stored with `guestExec`'s opt-in `storeOutput` can hold secrets or
+  personal data the script read.
+- Resource IDs and tags expose the login user, host address and VM, switch,
+  checkpoint and path names (see "What the identifiers themselves reveal").
 
 **What the identifiers themselves reveal.** Resource IDs are not opaque. Each is
 built as `<kind>--<target>--<name>[--<name>]-<sha256>`, where `<target>` is the
