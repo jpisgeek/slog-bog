@@ -28,7 +28,7 @@ swamp extension pull @jpisgeek/hyperv
 | `host`       | string  | yes      |         | Address of the Hyper-V host's SSH server. Source it from a vault expression so no machine identity lands in a tracked file. |
 | `user`       | string  | yes      |         | Login user for SSH. Also vault-sourced; on Windows this is frequently an account whose name differs from the fleet default. |
 | `port`       | integer | no       | `22`    |                                                                                                                             |
-| `timeoutSec` | integer | no       | `30`    |                                                                                                                             |
+| `timeoutSec` | integer | no       | `30`    | Seconds each SSH call may take, 1 to 3600. Methods with their own timeoutSec use that instead.                              |
 
 ### Methods
 
@@ -97,7 +97,7 @@ storeOutput is set.
 | argument      | type    | required | default | description                                                                                                                                                                |
 | ------------- | ------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `vmName`      | string  | yes      |         | Name of the target virtual machine.                                                                                                                                        |
-| `user`        | string  | yes      |         |                                                                                                                                                                            |
+| `user`        | string  | yes      |         | Guest account to run as. Marked sensitive, so Swamp redacts it, like the host login.                                                                                       |
 | `password`    | string  | yes      |         |                                                                                                                                                                            |
 | `script`      | string  | yes      |         | PowerShell to run in the guest. Marked sensitive, so Swamp redacts it, but host and guest PowerShell logs can still record it: keep secrets out of scripts.                |
 | `timeoutSec`  | integer | no       | `120`   |                                                                                                                                                                            |
@@ -225,6 +225,10 @@ globalArguments:
   are kept for seven days.
 - An image in use is reported as `image is in use by a VM`, without the
   host-supplied VM name.
+- **`guestExec`'s `user` is marked sensitive**, like the host login, so Swamp
+  redacts the guest account name.
+- **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
+  refused instead of leaving SSH calls without a usable timeout.
 
 **Windows guest (`provisionWindows`).** One run creates the VM, boots it, waits
 for first-boot setup, and sets the administrator password:
@@ -306,11 +310,11 @@ set. Stored output can hold secrets or personal data the script read; only the
 supplied password is scrubbed from it. `exec` records are kept for seven days.
 `guestExec` runs the PowerShell you give it, as the user you give it: treat it
 as remote code execution on the guest. Its `script` argument is marked
-sensitive, as are `password` and `provisionWindows`'s whole `guest` object, so
-Swamp redacts them wherever it records arguments. That redaction covers Swamp
-only, not Windows: the script's text reaches PowerShell as a cmdlet argument on
-the host and as a script block in the guest, so Windows logging can record it
-(see below). Keep secrets out of scripts where you can.
+sensitive, as are its `user` and `password` and `provisionWindows`'s whole
+`guest` object, so Swamp redacts them wherever it records arguments. That
+redaction covers Swamp only, not Windows: the script's text reaches PowerShell
+as a cmdlet argument on the host and as a script block in the guest, so Windows
+logging can record it (see below). Keep secrets out of scripts where you can.
 
 **Guest passwords.** `provisionWindows` never writes `adminPassword` into a
 guest file. The one-time password it does write, in the answer file, is rotated

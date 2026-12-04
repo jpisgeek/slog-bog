@@ -32,6 +32,10 @@ caveats: |
     records are kept for seven days.
   - An image in use is reported as `image is in use by a VM`, without the
     host-supplied VM name.
+  - **`guestExec`'s `user` is marked sensitive**, like the host login, so
+    Swamp redacts the guest account name.
+  - **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
+    refused instead of leaving SSH calls without a usable timeout.
 
   **Windows guest (`provisionWindows`).** One run creates the VM, boots it,
   waits for first-boot setup, and sets the administrator password:
@@ -116,8 +120,8 @@ security: |
   script read; only the supplied password is scrubbed from it. `exec`
   records are kept for seven days. `guestExec` runs the PowerShell you give
   it, as the user you give it: treat it as remote code execution on the
-  guest. Its `script` argument is marked sensitive, as are `password` and
-  `provisionWindows`'s whole `guest` object, so Swamp redacts them wherever it
+  guest. Its `script` argument is marked sensitive, as are its `user` and
+  `password` and `provisionWindows`'s whole `guest` object, so Swamp redacts them wherever it
   records arguments. That redaction covers Swamp only, not Windows: the
   script's text reaches PowerShell as a cmdlet argument on the host and as a
   script block in the guest, so Windows logging can record it (see below).

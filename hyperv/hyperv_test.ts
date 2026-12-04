@@ -9,6 +9,7 @@
  * methods) stay unexported and are proven against the live host instead.
  */
 import {
+  assert,
   assertEquals,
   assertStringIncludes,
   assertThrows,
@@ -28,6 +29,7 @@ import {
   encodeCommand,
   frameParts,
   GlobalArgsSchema,
+  GuestExecArgsSchema,
   matchCheckpoints,
   MAX_OUTPUT_BYTES,
   num,
@@ -1382,4 +1384,27 @@ Deno.test("failed VM creation removes only the empty directory it created", () =
     "@([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0",
   );
   assertStringIncludes(rollback, "[IO.Directory]::Delete($folder, $false)");
+});
+
+Deno.test("the global timeout is bounded so every SSH call has a finite deadline", () => {
+  assertEquals(
+    GlobalArgsSchema.parse({ host: "h", user: "u", timeoutSec: 3600 })
+      .timeoutSec,
+    3600,
+  );
+  for (const bad of [0, -1, 3601, 1e9, Number.MAX_SAFE_INTEGER, 1.5]) {
+    assertThrows(() =>
+      GlobalArgsSchema.parse({ host: "h", user: "u", timeoutSec: bad })
+    );
+  }
+  // The largest per-call override any method passes (provisionWindows: its
+  // own 1800 maximum plus 300) also stays within the global bound.
+  const max = GlobalArgsSchema.shape.timeoutSec.unwrap().maxValue;
+  assertEquals(max, 3600);
+  assert(1800 + 300 <= max!);
+});
+
+Deno.test("guestExec's user is sensitive, like the host login", () => {
+  assertEquals(GuestExecArgsSchema.shape.user.meta()?.sensitive, true);
+  assertEquals(GlobalArgsSchema.shape.user.meta()?.sensitive, true);
 });

@@ -234,7 +234,13 @@ export const GlobalArgsSchema = z.object({
     )
     .meta({ sensitive: true }),
   port: z.number().int().positive().max(65535).default(22),
-  timeoutSec: z.number().int().positive().default(30),
+  // Bounded so AbortSignal.timeout always gets a finite, supported delay.
+  // No method needs more: those that wait longer pass their own timeoutSec,
+  // and the longest (provisionWindows, 1800 + 300) stays under it.
+  timeoutSec: z.number().int().min(1).max(3600).default(30).describe(
+    "Seconds each SSH call may take, 1 to 3600. Methods with their own " +
+      "timeoutSec use that instead.",
+  ),
 });
 
 const DiscoverArgsSchema = z.object({});
@@ -518,7 +524,11 @@ export const WaitReadyArgsSchema = VmNameArgs.extend({
 
 /** Arguments for a PowerShell Direct invocation. */
 export const GuestExecArgsSchema = VmNameArgs.extend({
-  user: z.string().min(1).max(64).regex(USERLIKE),
+  user: z.string().min(1).max(64).regex(USERLIKE).meta({
+    sensitive: true,
+    description: "Guest account to run as. Marked sensitive, so Swamp " +
+      "redacts it, like the host login.",
+  }),
   password: AdminPassword,
   // Sensitive: a script can carry credentials, tokens or keys. Swamp redacts
   // it; Windows PowerShell logging on the host and guest can still record it.
