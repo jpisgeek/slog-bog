@@ -1,0 +1,441 @@
+/**
+ * Every reply that crosses the PowerShell boundary, in all 13 methods, is
+ * parsed whole against a closed schema before any field is read.
+ *
+ * These tests run each method's real handler with `Deno.Command` replaced by
+ * a fake ssh process that returns queued replies. For every boundary call a
+ * method makes, the valid reply is then given an unknown key, a missing key or
+ * a wrongly typed value, and the method must refuse with the fixed shape
+ * error, never echoing the injected text and never writing a resource.
+ */
+import {
+  assert,
+  assertEquals,
+  assertFalse,
+  assertRejects,
+  assertStringIncludes,
+} from "jsr:@std/assert@1.0.13";
+import { model } from "./hyperv.ts";
+
+type Json = Record<string, unknown>;
+type Step = Json;
+type Case = {
+  method: keyof typeof model.methods;
+  args: Json;
+  replies: Step[];
+};
+
+const MARK = "INJECTED-7f3a";
+
+const GLOBAL = { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 };
+const ADMIN_FIXTURE = "Fixture-Admin-Value-42!";
+
+const STATE = (state: string | null): Json => ({ state });
+const DONE: Json = { done: true };
+const CP = {
+  VMName: "vm1",
+  Name: "cp1",
+  CheckpointType: "Standard",
+  CreationTime: "2026-12-01T10:00:00Z",
+  ParentSnapshotName: null,
+};
+const CPS = (...rows: Json[]): Json => ({ checkpoints: rows });
+const VM_CREATED: Json = {
+  name: "vm1",
+  state: "Off",
+  status: "Operating normally",
+  generation: 2,
+  cpuCount: 2,
+  memoryAssignedBytes: 0,
+  uptimeSeconds: 0,
+  diskPath: "C:\\VMs\\vm1\\system.vhdx",
+  parentPath: "C:\\images\\ws.vhdx",
+};
+const VM_READY: Json = {
+  ...VM_CREATED,
+  state: "Running",
+  memoryAssignedBytes: 4294967296,
+  uptimeSeconds: 40,
+  ipv4: "10.0.0.9",
+  heartbeat: "OkApplicationsHealthy",
+  elapsedMs: 1200,
+};
+const IMAGE: Json = {
+  path: "C:\\images\\ws.vhdx",
+  sizeGb: 64,
+  isoPath: "C:\\iso\\ws.iso",
+  isoLength: 5000000000,
+  isoLastWriteTime: "2026-11-01T00:00:00Z",
+  edition: "Windows Server 2025 Standard",
+  editionIndex: 2,
+  buildNumber: "26100",
+  buildDurationMs: 120000,
+};
+const GUEST = {
+  os: "windows",
+  computerName: "VM1",
+  adminPassword: ADMIN_FIXTURE,
+  authorizedKeys: [],
+};
+
+/** One successful run per method, listing every boundary reply in order. */
+const CASES: Case[] = [
+  {
+    method: "discover",
+    args: {},
+    replies: [{
+      host: {
+        Name: "hv1",
+        LogicalProcessorCount: 8,
+        MemoryCapacity: 68719476736,
+        VirtualMachinePath: "C:\\VMs",
+      },
+      vms: [{
+        Name: "vm1",
+        State: "Off",
+        Status: "Operating normally",
+        Generation: 2,
+        ProcessorCount: 2,
+        MemoryAssigned: 0,
+        Uptime: { TotalSeconds: 0 },
+      }],
+      switches: [{ Name: "lan", SwitchType: 2 }],
+    }],
+  },
+  {
+    method: "start",
+    args: { vmName: "vm1" },
+    replies: [STATE("Off"), DONE, STATE("Running")],
+  },
+  {
+    method: "stop",
+    args: { vmName: "vm1" },
+    replies: [STATE("Running"), DONE, STATE("Off")],
+  },
+  {
+    method: "checkpoint",
+    args: { vmName: "vm1", name: "cp1" },
+    replies: [STATE("Off"), CPS(), DONE, CPS(CP), CPS(CP)],
+  },
+  {
+    method: "restoreCheckpoint",
+    args: { vmName: "vm1", name: "cp1", confirmDiscardSince: "cp1" },
+    replies: [STATE("Off"), CPS(CP), DONE, CPS(CP)],
+  },
+  {
+    method: "removeCheckpoint",
+    args: { vmName: "vm1", name: "cp1" },
+    replies: [CPS(CP), DONE, CPS(), CPS()],
+  },
+  {
+    method: "delete",
+    args: { vmName: "vm1", confirmName: "vm1" },
+    replies: [STATE("Off"), { diskCount: 0, results: [] }, STATE(null)],
+  },
+  {
+    method: "deleteDisk",
+    args: {
+      path: "C:\\VMs\\vm1\\child.avhdx",
+      confirmPath: "C:\\VMs\\vm1\\child.avhdx",
+    },
+    replies: [{
+      path: "C:\\VMs\\vm1\\child.avhdx",
+      vhdType: "Differencing",
+      parentPath: "C:\\images\\ws.vhdx",
+    }],
+  },
+  {
+    method: "buildWindowsImage",
+    args: {
+      isoPath: "C:\\iso\\ws.iso",
+      edition: "Windows Server 2025 Standard",
+      outputPath: "C:\\images\\ws.vhdx",
+    },
+    replies: [IMAGE],
+  },
+  {
+    method: "createVm",
+    args: {
+      vmName: "vm1",
+      baseImage: "C:\\images\\ws.vhdx",
+      switchName: "lan",
+    },
+    replies: [VM_CREATED],
+  },
+  {
+    method: "provisionWindows",
+    args: {
+      vmName: "vm1",
+      baseImage: "C:\\images\\ws.vhdx",
+      switchName: "lan",
+      guest: GUEST,
+    },
+    replies: [{ ...VM_CREATED, state: "Running" }],
+  },
+  {
+    method: "waitReady",
+    args: { vmName: "vm1" },
+    replies: [VM_READY],
+  },
+  {
+    method: "guestExec",
+    args: {
+      vmName: "vm1",
+      user: "Administrator",
+      password: ADMIN_FIXTURE,
+      script: "hostname",
+    },
+    replies: [{ output: "VM1\n", exitStatus: 0, truncated: false }],
+  },
+];
+
+let queue: string[] = [];
+let spawned = 0;
+
+class FakeCommand {
+  constructor(_cmd: string, _opts: unknown) {}
+  spawn() {
+    const reply = queue.shift();
+    if (reply === undefined) throw new Error("fake ssh: no reply queued");
+    spawned++;
+    return {
+      stdout: new Blob([new TextEncoder().encode(reply)]).stream(),
+      stderr: new Blob([]).stream(),
+      status: Promise.resolve({ code: 0, success: true, signal: null }),
+      stdin: new WritableStream<Uint8Array>(),
+      kill() {},
+    };
+  }
+}
+
+async function run(c: Case, replies: unknown[]) {
+  const real = Deno.Command;
+  const written: unknown[] = [];
+  // deno-lint-ignore no-explicit-any
+  (Deno as any).Command = FakeCommand;
+  queue = replies.map((r) => JSON.stringify(r));
+  spawned = 0;
+  const silent = () => {};
+  const ctx = {
+    globalArgs: GLOBAL,
+    signal: new AbortController().signal,
+    logger: { info: silent, warning: silent, debug: silent, error: silent },
+    writeResource: (spec: string, id: string, data: unknown) => {
+      written.push(data);
+      return Promise.resolve({ spec, id });
+    },
+    readResource: () => Promise.resolve(undefined),
+  };
+  try {
+    const def = model.methods[c.method];
+    // deno-lint-ignore no-explicit-any
+    const args = (def.arguments as any).parse(c.args);
+    // deno-lint-ignore no-explicit-any
+    await (def.execute as any)(args, ctx);
+    return { written, left: queue.length };
+  } finally {
+    // deno-lint-ignore no-explicit-any
+    (Deno as any).Command = real;
+  }
+}
+
+/** A value of the wrong type for whatever `v` is. */
+function wrongType(v: unknown): unknown {
+  if (typeof v === "string" || v === null) return 12345;
+  return MARK;
+}
+
+/** Each defect applied to a reply's first field, or to the whole object. */
+function defects(reply: Json): [string, Json][] {
+  const [k] = Object.keys(reply);
+  const { [k]: _gone, ...missing } = reply;
+  return [
+    ["unknown key", { ...reply, [MARK]: MARK }],
+    ["missing key", missing],
+    ["wrong type", { ...reply, [k]: wrongType(reply[k]) }],
+  ];
+}
+
+Deno.test("every method is covered by a boundary case", () => {
+  assertEquals(
+    new Set(CASES.map((c) => c.method)),
+    new Set(Object.keys(model.methods)),
+  );
+  assertEquals(CASES.length, 13);
+});
+
+for (const c of CASES) {
+  Deno.test(`${c.method}: the valid replies are accepted end to end`, async () => {
+    const { left } = await run(c, c.replies);
+    assertEquals(left, 0, "every queued reply was consumed");
+  });
+
+  c.replies.forEach((reply, i) => {
+    for (const [label, bad] of defects(reply)) {
+      Deno.test(`${c.method}: reply ${i + 1} with ${label} is refused`, async () => {
+        const replies = [
+          ...c.replies.slice(0, i),
+          bad,
+          ...c.replies.slice(i + 1),
+        ];
+        const written: unknown[] = [];
+        const err = await assertRejects(async () => {
+          const r = await run(c, replies);
+          written.push(...r.written);
+        });
+        const message = (err as Error).message;
+        assertStringIncludes(message, "did not match the expected shape");
+        assertFalse(message.includes(MARK), "injected text echoed");
+        assertFalse(message.includes("12345"), "injected value echoed");
+        assertEquals(written.length, 0, "a resource was written");
+        assertEquals(spawned, i + 1, "the method went on past the bad reply");
+      });
+    }
+  });
+}
+
+const ALT = (method: Case["method"]) => CASES.find((c) => c.method === method)!;
+
+Deno.test("buildWindowsImage's owner and editions replies are closed too", async () => {
+  const c = ALT("buildWindowsImage");
+  await assertRejects(
+    () => run(c, [{ owner: "vm1" }]),
+    Error,
+    "image is in use by a VM",
+  );
+  await assertRejects(
+    () => run(c, [{ editions: ["A", "B"] }]),
+    Error,
+    "edition must match exactly one edition",
+  );
+  for (
+    const bad of [
+      { owner: "vm1", [MARK]: 1 },
+      { owner: 7 },
+      { editions: ["A"], [MARK]: 1 },
+      { editions: "A" },
+      { owner: "vm1", editions: ["A"] },
+    ]
+  ) {
+    await assertRejects(
+      () => run(c, [bad]),
+      Error,
+      "did not match the expected shape",
+    );
+  }
+});
+
+Deno.test("provisionWindows's failure reply is parsed whole, never defaulted", async () => {
+  const c = ALT("provisionWindows");
+  const failure = { failed: "start", rotated: false, cleanup: "removed" };
+  const ok = await assertRejects(() => run(c, [failure]));
+  assertStringIncludes((ok as Error).message, "start");
+  for (
+    const bad of [
+      { failed: "start", cleanup: "removed" },
+      { failed: "start", rotated: "false", cleanup: "removed" },
+      { failed: "start", rotated: 0, cleanup: "removed" },
+      { failed: "start", rotated: false },
+      { failed: "elsewhere", rotated: false, cleanup: "removed" },
+      { failed: "start", rotated: false, cleanup: "gone" },
+      { ...failure, [MARK]: 1 },
+      { ...failure, ...VM_CREATED },
+    ]
+  ) {
+    const err = await assertRejects(() => run(c, [bad]));
+    assertStringIncludes(
+      (err as Error).message,
+      "did not match the expected shape",
+      JSON.stringify(bad),
+    );
+  }
+});
+
+Deno.test("waitReady's three replies are closed and mutually exclusive", async () => {
+  const c = ALT("waitReady");
+  await assertRejects(
+    () => run(c, [{ failed: true, heartbeat: "Error" }]),
+    Error,
+    "waitReady failed on heartbeat Error",
+  );
+  await assertRejects(
+    () => run(c, [{ timeout: "ipv4", heartbeat: null }]),
+    Error,
+    "waitReady timed out waiting for ipv4",
+  );
+  for (
+    const bad of [
+      { failed: true, heartbeat: "OkApplicationsHealthy" },
+      { failed: "yes", heartbeat: "Error" },
+      { failed: true },
+      { timeout: "forever", heartbeat: null },
+      { timeout: "tcp" },
+      { timeout: "tcp", heartbeat: null, failed: true },
+      { ...VM_READY, heartbeat: "Error" },
+      { ...VM_READY, failed: true },
+      { ...VM_READY, ipv4: undefined },
+      VM_CREATED,
+    ]
+  ) {
+    const err = await assertRejects(() => run(c, [bad]));
+    assertStringIncludes(
+      (err as Error).message,
+      "did not match the expected shape",
+      JSON.stringify(bad),
+    );
+  }
+});
+
+Deno.test("a reply that is not a single JSON object is refused", async () => {
+  const real = Deno.Command;
+  for (const raw of ["[]", "not json", '[{"state":"Off"},{"state":"Off"}]']) {
+    // deno-lint-ignore no-explicit-any
+    (Deno as any).Command = FakeCommand;
+    queue = [raw];
+    try {
+      const err = await assertRejects(() =>
+        // deno-lint-ignore no-explicit-any
+        (model.methods.start.execute as any)(
+          { vmName: "vm1" },
+          {
+            globalArgs: GLOBAL,
+            signal: new AbortController().signal,
+            logger: { info() {}, warning() {} },
+            writeResource: () => Promise.resolve({}),
+          },
+        )
+      );
+      assert(!(err as Error).message.includes("Off"), raw);
+    } finally {
+      // deno-lint-ignore no-explicit-any
+      (Deno as any).Command = real;
+    }
+  }
+});
+
+Deno.test("nested rows are closed: an unknown key at any depth is refused", async () => {
+  const discover = ALT("discover");
+  // deno-lint-ignore no-explicit-any
+  const d = discover.replies[0] as any;
+  const nested: [Case, Json[]][] = [
+    [discover, [{ ...d, host: { ...d.host, [MARK]: 1 } }]],
+    [discover, [{ ...d, vms: [{ ...d.vms[0], [MARK]: 1 }] }]],
+    // A raw TimeSpan, as Windows PowerShell would serialise it unprojected.
+    [discover, [{
+      ...d,
+      vms: [{ ...d.vms[0], Uptime: { TotalSeconds: 0, Ticks: 0, Days: 0 } }],
+    }]],
+    [discover, [{ ...d, switches: [{ ...d.switches[0], [MARK]: 1 }] }]],
+    [ALT("removeCheckpoint"), [CPS({ ...CP, [MARK]: 1 })]],
+    [ALT("delete"), [STATE("Off"), {
+      diskCount: 1,
+      results: [{ index: 0, removed: true, [MARK]: 1 }],
+    }]],
+  ];
+  for (const [c, replies] of nested) {
+    const err = await assertRejects(() => run(c, replies));
+    const message = (err as Error).message;
+    assertStringIncludes(message, "did not match the expected shape", c.method);
+    assertFalse(message.includes(MARK));
+  }
+});

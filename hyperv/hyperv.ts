@@ -104,11 +104,15 @@ export const SafeName = z
   .string()
   .min(1)
   .max(128)
-  .refine((v) => !/[*?\[\]]/.test(v), {
+  // The backtick is refused too: it is the wildcard escape, so 'a`b' given to
+  // a -Name parameter matches a VM named "ab". With all four wildcard
+  // characters and the escape gone, Hyper-V's -Name match is a plain
+  // case-insensitive comparison, the same as -eq.
+  .refine((v) => !/[*?\[\]`]/.test(v), {
     message:
-      "name must not contain PowerShell wildcards (* ? [ ]): they select " +
-      "more than one object, and a confirmation that repeats a wildcard " +
-      "confirms nothing",
+      "name must not contain PowerShell wildcards (* ? [ ]) or the backtick " +
+      "escape: they select a different or more than one object, and a " +
+      "confirmation that repeats a wildcard confirms nothing",
   })
   // deno-lint-ignore no-control-regex
   .refine((v) => !/[\u0000-\u001f\u007f-\u009f]/.test(v), {
@@ -463,6 +467,50 @@ export const CreateVmArgsSchema = VmNameArgs.extend({
   ]).optional(),
 });
 
+/**
+ * Arguments for the createVm method: a bare VM and nothing else.
+ *
+ * Guest setup moved to provisionWindows. Writing the caller's administrator
+ * password into an answer file on the guest disk left it recoverable from
+ * that disk indefinitely -- deleting the file does not remove its bytes -- so
+ * no method writes the caller's password into a guest file any more. (Host
+ * PowerShell module logging can still record it; see the README.)
+ */
+export const CreateBareVmArgsSchema = CreateVmArgsSchema.omit({ guest: true })
+  .extend({
+    // Refused rather than silently dropped: a caller still passing guest
+    // setup here would otherwise get an unconfigured VM and no error.
+    guest: z.never({ error: "guest setup moved to provisionWindows" })
+      .optional(),
+  });
+
+/** The Windows guest that provisionWindows sets up. */
+export const WindowsGuest = z.discriminatedUnion("os", [
+  UnattendInput.merge(SetupCompleteInput).extend({
+    os: z.literal("windows"),
+  }),
+])
+  // Sensitive as a whole: it carries adminPassword, so the entire guest object
+  // is redacted wherever Swamp records arguments, not just the nested field.
+  .meta({
+    sensitive: true,
+    description:
+      'Windows guest setup: os ("windows"), computerName (1-15 characters), ' +
+      "adminPassword (sensitive, 14-127 characters; set by rotation, never " +
+      "written to a guest file; host module logging can record it), authorizedKeys (up to 16 unique SSH public keys), " +
+      'timeZone (optional, default "UTC") and enableSsh (default true). See ' +
+      '"Windows guest" below.',
+  });
+
+/** Arguments for provisioning a Windows guest in one run. */
+export const ProvisionWindowsArgsSchema = CreateBareVmArgsSchema.extend({
+  guest: WindowsGuest,
+  timeoutSec: z.number().int().min(300).max(1800).default(1200).describe(
+    "Upper bound for the whole run: first boot, setup, rotation and the " +
+      "setup-complete check. The behavior is locked for this long at most.",
+  ),
+});
+
 /** Arguments for a readiness probe. */
 export const WaitReadyArgsSchema = VmNameArgs.extend({
   timeoutSec: z.number().int().min(30).max(1800).default(600),
@@ -473,8 +521,20 @@ export const WaitReadyArgsSchema = VmNameArgs.extend({
 export const GuestExecArgsSchema = VmNameArgs.extend({
   user: z.string().min(1).max(64).regex(USERLIKE),
   password: AdminPassword,
-  script: z.string().min(1).max(65536),
+  // Sensitive: a script can carry credentials, tokens or keys. Swamp redacts
+  // it; Windows PowerShell logging on the host and guest can still record it.
+  script: z.string().min(1).max(65536).meta({
+    sensitive: true,
+    description: "PowerShell to run in the guest. Marked sensitive, so Swamp " +
+      "redacts it, but host and guest PowerShell logs can still record it: " +
+      "keep secrets out of scripts.",
+  }),
   timeoutSec: z.number().int().min(1).max(600).default(120),
+  storeOutput: z.boolean().default(false).describe(
+    "Store the script's bounded output in the exec record. Off by default: " +
+      "guest output can carry secrets or personal data, and only the " +
+      "supplied password is scrubbed from it.",
+  ),
 });
 
 /** Arguments for deleting an unattached virtual disk. */
@@ -540,9 +600,41 @@ export function renderUnattend(input: unknown): string {
 </unattend>`;
 }
 
-/** Render the first-boot guest configuration and cleanup. */
-export function renderSetupComplete(input: unknown): string {
+/** A per-run provisioning nonce: 32 lowercase hex characters. */
+export const ProvisionNonce = z.string().regex(/^[0-9a-f]{32}$/);
+
+/** Guest KVP value name that SetupComplete writes first, for the host to read. */
+export const KVP_NONCE_NAME = "SwampProvisionNonce";
+
+/** File SetupComplete writes after cleanup, holding the run's nonce. */
+export const DONE_MARKER = "swamp-provision-done.txt";
+
+/**
+ * Render the first-boot guest configuration and cleanup.
+ *
+ * With a run nonce (provisionWindows), the script first publishes the nonce as
+ * a guest KVP value. The host reads it without logging in, so no logon is
+ * attempted before Windows Setup has applied the one-time password -- failed
+ * logons are what lock an account out. After cleanup it writes the done
+ * marker, also holding the nonce, so the host can tell this run's setup
+ * finished.
+ */
+export function renderSetupComplete(
+  input: unknown,
+  run?: { nonce: string },
+): string {
   const { enableSsh, authorizedKeys } = SetupCompleteInput.parse(input);
+  const nonce = run === undefined ? undefined : ProvisionNonce.parse(run.nonce);
+  const signal = nonce === undefined
+    ? ""
+    : `$kvp = 'HKLM:\\SOFTWARE\\Microsoft\\Virtual Machine\\Guest'
+if (-not (Test-Path -LiteralPath $kvp)) { New-Item -Path $kvp | Out-Null }
+Set-ItemProperty -LiteralPath $kvp -Name '${KVP_NONCE_NAME}' -Value '${nonce}'
+`;
+  const done = nonce === undefined
+    ? ""
+    : `[IO.File]::WriteAllText((Join-Path $env:WINDIR 'Setup\\Scripts\\${DONE_MARKER}'), '${nonce}', (New-Object System.Text.UTF8Encoding($false)))
+`;
   const ssh = enableSsh
     ? `$branch = 'preinstalled'
 if (-not (Get-Service -Name sshd -ErrorAction SilentlyContinue)) {
@@ -573,8 +665,8 @@ Start-Service -Name sshd
 `
     : "";
   return `$ErrorActionPreference = 'Stop'
-${ssh}Remove-Item -LiteralPath (Join-Path $env:WINDIR 'Panther\\unattend.xml') -Force
-Remove-Item -LiteralPath $PSCommandPath -Force
+${signal}${ssh}Remove-Item -LiteralPath (Join-Path $env:WINDIR 'Panther\\unattend.xml') -Force
+${done}Remove-Item -LiteralPath $PSCommandPath -Force
 `;
 }
 
@@ -1080,14 +1172,11 @@ export async function sha256Hex(input: string): Promise<string> {
  * they are the shape of a silent collection failure, and the schemas make
  * that failure loud.
  *
- * Unknown KEYS are tolerated on purpose. Windows adds properties between
- * builds, and a schema that rejects an unrecognised field turns a routine
- * platform update into a total collection outage on a host that is otherwise
- * answering correctly. What is NOT tolerated is a field this model reads
- * being absent or the wrong type -- that is the failure worth being loud
- * about, because it is the one that silently produces a plausible-looking
- * record. Values are typed; the object is open. (zod strips unknown keys by
- * default, so nothing unvalidated reaches a resource either way.)
+ * Unknown keys are refused too: every row is closed. The scripts select
+ * exactly the columns these schemas declare (and project a TimeSpan to its
+ * one used field), so a platform update that adds properties to the
+ * underlying objects does not reach the reply; a reply that carries an
+ * unexpected key is a broken or tampered response, and fails loudly.
  */
 export const PsVmHostRow = z.object({
   Name: SafeName,
@@ -1098,7 +1187,7 @@ export const PsVmHostRow = z.object({
   LogicalProcessorCount: z.number().int().positive().max(4096),
   MemoryCapacity: Measure(1, 1.2e15),
   VirtualMachinePath: RemoteText(4096).min(1),
-});
+}).strict();
 
 export const PsVmRow = z.object({
   // Remote names feed resource IDs, so they are held to the same rule as
@@ -1118,8 +1207,8 @@ export const PsVmRow = z.object({
   // Required. `optional()` let a response that omitted uptime entirely read
   // as "uptime unknown" rather than "this response is incomplete", which is
   // the same class of lie as a zeroed memory capacity.
-  Uptime: z.object({ TotalSeconds: Measure(0, 3.2e9) }).nullable(),
-});
+  Uptime: z.object({ TotalSeconds: Measure(0, 3.2e9) }).strict().nullable(),
+}).strict();
 
 export const PsSwitchRow = z.object({
   Name: SafeName,
@@ -1131,7 +1220,7 @@ export const PsSwitchRow = z.object({
   SwitchType: z.number().int().refine((v) => v in SWITCH_TYPES, {
     message: "SwitchType must be a known Hyper-V switch type",
   }),
-});
+}).strict();
 
 /**
  * The discover response as a whole.
@@ -1152,7 +1241,7 @@ export const DiscoverEnvelope = z.object({
   // one this model should be quietly writing down.
   vms: z.array(PsVmRow).max(2048),
   switches: z.array(PsSwitchRow).max(512),
-});
+}).strict();
 
 /** The state probe. `state` must be present; only its VALUE may be null. */
 /**
@@ -1167,11 +1256,13 @@ export const DiscoverEnvelope = z.object({
  */
 export const DiskDeleteEnvelope = z.object({
   diskCount: z.number().int().nonnegative(),
-  results: z.array(z.object({
-    index: z.number().int().nonnegative(),
-    removed: z.boolean(),
-  })),
-});
+  results: z.array(
+    z.object({
+      index: z.number().int().nonnegative(),
+      removed: z.boolean(),
+    }).strict(),
+  ),
+}).strict();
 
 /**
  * The states Hyper-V reports. Remote strings are interpolated into logs and
@@ -1220,7 +1311,7 @@ export function safeState(v: string | null): string {
 
 export const PsStateRow = z.object({
   state: RemoteText(64).min(1).nullable(),
-});
+}).strict();
 
 /**
  * ISO-8601 as PowerShell emits it, anchored so a prefix cannot pass -- and
@@ -1263,7 +1354,7 @@ export const PsCheckpointRow = z.object({
   // Required, nullable. A root checkpoint genuinely has no parent; a
   // response that omits the field has not told us either way.
   ParentSnapshotName: SafeName.nullable(),
-});
+}).strict();
 
 /**
  * The checkpoint response. `checkpoints` is required for the same reason
@@ -1272,7 +1363,7 @@ export const PsCheckpointRow = z.object({
  */
 export const CheckpointEnvelope = z.object({
   checkpoints: z.array(PsCheckpointRow).max(1024),
-});
+}).strict();
 
 /**
  * Take the single top-level object a call is supposed to return.
@@ -1351,7 +1442,9 @@ $h = Get-VMHost | Select-Object Name,LogicalProcessorCount,MemoryCapacity,Virtua
 # State is an enum and serialises as its NUMBER, not its name -- a VM that is
 # off arrives as 3. Resolve it PowerShell-side with ToString() rather than
 # keeping an enum table here that drifts the moment Microsoft adds a state.
-$vms = @(Get-VM | Select-Object Name,Status,Generation,ProcessorCount,MemoryAssigned,Uptime,@{n='State';e={$_.State.ToString()}})
+# Uptime is a TimeSpan, which serialises with a dozen fields; send only the
+# one the strict schema takes.
+$vms = @(Get-VM | Select-Object Name,Status,Generation,ProcessorCount,MemoryAssigned,@{n='Uptime';e={ if ($null -eq $_.Uptime) { $null } else { [pscustomobject]@{ TotalSeconds = $_.Uptime.TotalSeconds } } }},@{n='State';e={$_.State.ToString()}})
 $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
 [pscustomobject]@{ host=$h; vms=$vms; switches=$sw } | ConvertTo-Json -Depth 5 -Compress
 `.trim();
@@ -1469,28 +1562,23 @@ async function vmState(
   // every Get-VM failure -- no permission, provider not loaded, WMI broken --
   // into `state: null`, i.e. "that VM does not exist". `delete` verifies
   // itself by asking this exact question, so a host that had stopped
-  // answering would have confirmed a deletion that never happened. Now the
-  // specific "not found" exception answers null and any other error
-  // propagates.
+  // answering would have confirmed a deletion that never happened. Now any
+  // error propagates, and only "no VM has that name" answers null.
+  // List every VM and match by name here, with failures stopping. That
+  // separates "no such VM" (no match) from "the host did not answer" (an
+  // error), without depending on the text or identifier of a not-found error.
+  // `-eq` is case-insensitive like Hyper-V, so two VMs whose names differ only
+  // in case are refused instead of reporting whichever the host returned.
+  const name = psQuote(vmName);
   const ps = `
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
-try {
-  $v = Get-VM -Name ${psQuote(vmName)} -ErrorAction Stop
-  [pscustomobject]@{ state = $v.State.ToString() } | ConvertTo-Json -Compress
-} catch {
-  # ONE condition means absent, and it has to satisfy both halves: the error
-  # must carry Hyper-V's own not-found identifier AND come from Get-VM. The
-  # previous form also caught ItemNotFoundException outright, which any
-  # provider, module or path failure can raise -- and the delete method proves
-  # itself by asking this question, so a broken host would have confirmed a
-  # deletion that never happened. Everything else propagates.
-  $id = $_.FullyQualifiedErrorId
-  $isMissing = ($id -like '*InvalidParameter*') -and ($id -like '*GetVM*')
-  if (-not $isMissing) {
-    $isMissing = ($id -like '*VirtualMachineNotFound*')
-  }
-  if ($isMissing) { '{"state":null}' } else { throw }
+$hits = @(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq ${name} })
+if ($hits.Count -gt 1) {
+  throw "expected at most one VM matching the given name, found $($hits.Count)"
+}
+if ($hits.Count -eq 0) { '{"state":null}' } else {
+  [pscustomobject]@{ state = $hits[0].State.ToString() } | ConvertTo-Json -Compress
 }`.trim();
   const raw = await runPowerShell(g, ps, signal);
   // Strict: `state` must be present, and only an explicit JSON null means
@@ -1579,6 +1667,43 @@ $vm = $hits[0]`;
 }
 
 /**
+ * The same exactly-one-VM guard for scripts that read the name from `$Data`
+ * (stdin requests). `-eq` compares case-insensitively, so two VMs whose names
+ * differ only in case both match and the script refuses. The caller then acts
+ * only on `$vm` or its immutable `$vm.Id`, never on the name again.
+ */
+export const RESOLVE_ONE_VM_FROM_DATA = String
+  .raw`$hits = @(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq $Data.vmName })
+if ($hits.Count -ne 1) {
+  throw "expected exactly one VM matching the given name, found $($hits.Count)"
+}
+$vm = $hits[0]
+`;
+
+/**
+ * Run a mutation whose effect a separate strict read-back proves, and parse
+ * its own reply too: the script must end by emitting the done marker and
+ * nothing else. Warnings are silenced because console warnings are written to
+ * stdout, where they would corrupt the one-envelope reply; the read-back, not
+ * the cmdlet's chatter, decides success.
+ */
+async function runMutation(
+  g: z.infer<typeof GlobalArgsSchema>,
+  ps: string,
+  signal: AbortSignal,
+  what: string,
+): Promise<void> {
+  const raw = await runPowerShell(
+    g,
+    `$WarningPreference = 'SilentlyContinue'
+${ps}
+[pscustomobject]@{ done = $true } | ConvertTo-Json -Compress`,
+    signal,
+  );
+  parseRow(DoneEnvelope, oneEnvelope(raw, what), `${what} reply`);
+}
+
+/**
  * Read a VM's checkpoints, and let a failed read fail.
  *
  * This query previously carried `-ErrorAction SilentlyContinue`, which made
@@ -1643,11 +1768,12 @@ async function start(args: z.infer<typeof VmNameArgs>, ctx: Ctx) {
     ctx.logger.info(`${args.vmName} already running`);
     return [];
   }
-  await runPowerShell(
+  await runMutation(
     g,
     `${resolveOneVm(args.vmName)}
 Start-VM -VM $vm`,
     ctx.signal,
+    "start",
   );
   const after = await vmState(g, args.vmName, ctx.signal);
   if (after !== "Running") {
@@ -1675,11 +1801,12 @@ async function stop(args: z.infer<typeof StopArgsSchema>, ctx: Ctx) {
         `same risk as pulling the plug`,
     );
   }
-  await runPowerShell(
+  await runMutation(
     g,
     `${resolveOneVm(args.vmName)}
 Stop-VM -VM $vm${args.force ? " -TurnOff -Force" : ""}`,
     ctx.signal,
+    "stop",
   );
   const after = await vmState(g, args.vmName, ctx.signal);
   if (after !== "Off") {
@@ -1711,7 +1838,7 @@ async function checkpoint(
     );
   }
 
-  await runPowerShell(
+  await runMutation(
     g,
     `${resolveOneVm(args.vmName)}
 # Refuse a duplicate in the same call that creates, not one round trip earlier.
@@ -1737,6 +1864,7 @@ if ($existing.Count -ne 0) {
 }
 Checkpoint-VM -VM $vm -SnapshotName ${psQuote(args.name)}`,
     ctx.signal,
+    "checkpoint",
   );
 
   // Read back, and look for THIS checkpoint. The old check was
@@ -1780,7 +1908,7 @@ async function restoreCheckpoint(
         `work to discard`,
     );
   }
-  await runPowerShell(
+  await runMutation(
     g,
     `${resolveOneVm(args.vmName)}
 # Uniqueness is settled HERE, in the call that mutates. Deciding it in an
@@ -1794,6 +1922,7 @@ if ($snaps.Count -ne 1) {
 }
 Restore-VMSnapshot -VMSnapshot $snaps[0] -Confirm:$false`,
     ctx.signal,
+    "restoreCheckpoint",
   );
   ctx.logger.info(`${args.vmName}: restored to ${args.name}`);
   ctx.logger.warning(
@@ -1828,7 +1957,7 @@ async function removeCheckpoint(
     );
   }
 
-  await runPowerShell(
+  await runMutation(
     g,
     `${resolveOneVm(args.vmName)}
 # Same reason as restore: the check and the deletion have to be one operation.
@@ -1839,6 +1968,7 @@ if ($snaps.Count -ne 1) {
 }
 Remove-VMSnapshot -VMSnapshot $snaps[0]`,
     ctx.signal,
+    "removeCheckpoint",
   );
 
   // And confirm it actually went. Now that the query fails loudly instead of
@@ -1857,9 +1987,9 @@ const DiskDeleteSchema = z.object({
   path: DeleteDiskPath,
   vhdType: RemoteText(64),
   parentPath: WindowsPath.nullable(),
-});
+}).strict();
 
-const ImageSchema = z.object({
+const ImageFields = {
   path: VhdxPath,
   sizeGb: z.number().int().min(32).max(2048),
   isoPath: WindowsPath,
@@ -1869,14 +1999,36 @@ const ImageSchema = z.object({
   editionIndex: z.number().int().positive(),
   buildNumber: RemoteText(64),
   buildDurationMs: z.number().nonnegative(),
-});
+};
+export const ImageSchema = z.object(ImageFields).strict();
 
-const ExecSchema = z.object({
-  vmName: SafeName,
+/** The three replies buildWindowsImage can send; parsed whole, then branched. */
+export const BuildImageResponse = z.union([
+  z.object({ owner: SafeName }).strict(),
+  z.object({ editions: z.array(RemoteText(128)).max(256) }).strict(),
+  ImageSchema,
+]);
+
+/**
+ * Methods whose effect is proven by a separate strict read-back end with this
+ * marker, so even their own reply is parsed rather than discarded unread.
+ */
+export const DoneEnvelope = z.object({ done: z.literal(true) }).strict();
+
+/** guestExec's reply, exactly as the guest-side script emits it. */
+export const ExecReply = z.object({
   output: z.string().max(MAX_OUTPUT_BYTES),
-  exitStatus: z.number().int(),
+  exitStatus: z.number().int().min(-2147483648).max(4294967295),
   truncated: z.boolean(),
-});
+}).strict();
+
+export const ExecSchema = z.object({
+  vmName: SafeName,
+  output: z.string().max(MAX_OUTPUT_BYTES).optional(),
+  // A Windows exit code is a 32-bit value, reported signed or unsigned.
+  exitStatus: z.number().int().min(-2147483648).max(4294967295),
+  truncated: z.boolean(),
+}).strict();
 
 // This walk uses the same depth bound and fail-closed semantics as delete.
 const FindAttachedDisk = String.raw`
@@ -1923,7 +2075,7 @@ if ($disk.VhdType -ne 'Differencing' -and -not $Data.allowBaseDisk) { throw 'bas
 if ((Get-VHD -Path $path).Attached -or (Find-AttachedDisk $path)) { throw 'disk is attached' }
 Remove-Item -LiteralPath $path
 if (Test-Path -LiteralPath $path) { throw 'disk remains present' }
-@{ path = $path; vhdType = $disk.VhdType.ToString(); parentPath = $disk.ParentPath } |
+@{ path = $path; vhdType = $disk.VhdType.ToString(); parentPath = $(if ($disk.ParentPath) { [string]$disk.ParentPath } else { $null }) } |
   ConvertTo-Json -Compress
 `,
   };
@@ -1954,7 +2106,9 @@ async function buildWindowsImage(
     "image",
     args.outputPath.toLowerCase(),
   );
-  const prior = ImageSchema.safeParse(await ctx.readResource?.(id));
+  // Our own stored record, possibly from an earlier version: read leniently and
+  // pass on only the declared fields. The host's reply is parsed strictly.
+  const prior = z.object(ImageFields).safeParse(await ctx.readResource?.(id));
   const request = {
     data: { ...args, prior: prior.success ? prior.data : null },
     script: FindAttachedDisk + String.raw`
@@ -2067,44 +2221,81 @@ $record | ConvertTo-Json -Compress
 `,
   };
   const raw = await runPowerShell(g, "", ctx.signal, request);
-  const result = oneEnvelope(raw, "buildWindowsImage");
-  if ("owner" in result) {
-    const owner = parseRow(SafeName, result.owner, "image owner");
-    throw new Error(`image is in use by VM ${owner}`);
-  }
+  // Parsed whole before any field is read. The owner and edition names are
+  // validated but stay out of the messages: they are host-supplied.
+  const result = parseRow(
+    BuildImageResponse,
+    oneEnvelope(raw, "buildWindowsImage"),
+    "buildWindowsImage reply",
+  );
+  if ("owner" in result) throw new Error("image is in use by a VM");
   if ("editions" in result) {
-    const editions = parseRow(
-      z.array(RemoteText(128)).max(256),
-      result.editions,
-      "editions",
-    );
     throw new Error(
-      `edition must match exactly once. Available editions: ${
-        editions.join(", ")
-      }`,
+      "edition must match exactly one edition in the ISO; list them on the " +
+        "host with Get-WindowsImage",
     );
   }
-  return [
-    await ctx.writeResource(
-      "image",
-      id,
-      parseRow(ImageSchema, result, "image"),
-    ),
-  ];
+  return [await ctx.writeResource("image", id, result)];
 }
 
-const ProvisionVmRecord = VmSchema.extend({
+/**
+ * A VM result from createVm, provisionWindows or waitReady, held to the same
+ * rules as discovery: a safe name, a known state, bounded remote text, a real
+ * generation and physical measurements. Every field is parsed before any ID,
+ * tag or resource is built from it, and unknown fields are refused.
+ */
+/** Heartbeats that mean the guest is up; waitReady stops on these. */
+export const READY_HEARTBEATS = [
+  "OkApplicationsHealthy",
+  "OkApplicationsUnknown",
+] as const;
+/** Heartbeats that waiting cannot fix; waitReady fails on these. */
+export const FAILED_HEARTBEATS = [
+  "OkApplicationsCritical",
+  "Error",
+  "Paused",
+  "Disabled",
+] as const;
+
+export const VmResultRecord = z.object({
+  name: SafeName,
+  state: RemoteText(64).refine((v) => KNOWN_VM_STATES.has(v), {
+    message: "unknown VM state",
+  }),
+  status: RemoteText(256),
+  generation: z.union([z.literal(1), z.literal(2)]),
+  cpuCount: z.number().int().positive().max(4096),
+  memoryAssignedBytes: Measure(0, 1.2e15),
+  uptimeSeconds: Measure(0, 3.2e9),
   diskPath: WindowsPath.nullable(),
   parentPath: WindowsPath.nullable(),
   ipv4: z.ipv4().optional(),
-});
+  heartbeat: z.enum(READY_HEARTBEATS).optional(),
+  elapsedMs: Measure(0, 1e7).optional(),
+}).strict();
+
+/** createVm's and provisionWindows's success reply: no readiness fields. */
+export const VmCreatedRecord = VmResultRecord.omit({
+  ipv4: true,
+  heartbeat: true,
+  elapsedMs: true,
+}).strict();
+
+/** waitReady's ready reply: the readiness fields are all required. */
+export const VmReadyRecord = VmResultRecord.extend({
+  ipv4: z.ipv4(),
+  heartbeat: z.enum(READY_HEARTBEATS),
+  elapsedMs: Measure(0, 1e7),
+}).strict();
 
 const VmResultScript = String.raw`
 @{
   name = $vm.Name; state = $vm.State.ToString(); status = [string]$vm.Status
   generation = $vm.Generation; cpuCount = $vm.ProcessorCount
   memoryAssignedBytes = $vm.MemoryAssigned; uptimeSeconds = $vm.Uptime.TotalSeconds
-  diskPath = $diskPath; parentPath = $parentPath
+  # Get-VHD reports an empty ParentPath for a disk with no parent: null, not "".
+  diskPath = if ($diskPath) { [string]$diskPath } else { $null }
+  parentPath = if ($parentPath) { [string]$parentPath } else { $null }
 } + $additional | ConvertTo-Json -Compress
 `;
 
@@ -2120,7 +2311,15 @@ export function createVmRequest(input: unknown): StdinRequest {
           setupComplete: renderSetupComplete(guest),
         }),
     },
-    script: String.raw`
+    script: CreateVmScript + "\n$additional = @{}\n" + VmResultScript,
+  };
+}
+
+/**
+ * Create the VM and its disk, writing any first-boot files into the disk.
+ * On failure it removes what it created and rethrows.
+ */
+const CreateVmScript = String.raw`
 $ProgressPreference = 'SilentlyContinue'
 $name = $Data.vmName
 if (Get-VM | Where-Object { $_.Name -eq $name }) { throw 'VM already exists' }
@@ -2179,29 +2378,29 @@ try {
   }
   throw
 }
-$additional = @{}
-` + VmResultScript,
-  };
-}
+`;
 
-async function createVm(input: z.infer<typeof CreateVmArgsSchema>, ctx: Ctx) {
-  const args = CreateVmArgsSchema.parse(input);
+async function createVm(
+  input: z.infer<typeof CreateBareVmArgsSchema>,
+  ctx: Ctx,
+) {
+  const args = CreateBareVmArgsSchema.parse(input);
   const g = GlobalArgsSchema.parse(ctx.globalArgs);
   const raw = await runPowerShell(g, "", ctx.signal, createVmRequest(args));
-  return await writeProvisionVm(g, args.vmName, raw, ctx);
+  const record = parseRow(
+    VmCreatedRecord,
+    oneEnvelope(raw, "createVm"),
+    "createVm reply",
+  );
+  return await writeProvisionVm(g, args.vmName, record, ctx);
 }
 
 async function writeProvisionVm(
   g: z.infer<typeof GlobalArgsSchema>,
   name: string,
-  raw: string,
+  record: z.infer<typeof VmResultRecord>,
   ctx: Ctx,
 ) {
-  const record = parseRow(
-    ProvisionVmRecord,
-    oneEnvelope(raw, "VM result"),
-    "VM result",
-  );
   if (record.name.toLowerCase() !== name.toLowerCase()) {
     throw new Error("VM result target mismatch");
   }
@@ -2215,23 +2414,358 @@ async function writeProvisionVm(
   ];
 }
 
-const ReadyHeartbeats: readonly unknown[] = [
-  "OkApplicationsHealthy",
-  "OkApplicationsUnknown",
-];
-const FailedHeartbeats: readonly unknown[] = [
-  "OkApplicationsCritical",
-  "Error",
-  "Paused",
-  "Disabled",
+/** Where a provisionWindows run stopped. Fixed names only. */
+export const ProvisionStage = z.enum([
+  "configure",
+  "start",
+  "oobe-signal",
+  "otp-login",
+  "auth-cap",
+  "checkpoint-present",
+  "rotate",
+  "prove",
+  "setup-complete",
+]);
+
+/** What a failed run did with the VM it created. */
+export const ProvisionCleanup = z.enum([
+  "none",
+  "removed",
+  "disk-left",
+  "turned-off",
+  "left-running",
+]);
+
+/** provisionWindows's two replies: the created VM, or a closed failure. */
+export const ProvisionResponse = z.union([
+  z.object({
+    failed: ProvisionStage,
+    rotated: z.boolean(),
+    cleanup: ProvisionCleanup,
+  }).strict(),
+  VmCreatedRecord,
+]);
+
+/** The cap on failed one-time-password logons, well below any lockout threshold. */
+export const AUTH_FAILURE_CAP = 3;
+
+/**
+ * The cap on failed logon attempts of any kind after the guest's signal.
+ *
+ * Recognising an authentication failure depends on error text, which is
+ * localised and not exhaustive (a locked-out account matches none of the
+ * words). So unrecognised failures count too: the cap fails closed whatever
+ * the host's language, and stays below the usual lockout threshold of 10.
+ */
+export const LOGON_ATTEMPT_CAP = 5;
+
+const OTP_CLASSES = [
+  "ABCDEFGHJKLMNPQRSTUVWXYZ",
+  "abcdefghijkmnopqrstuvwxyz",
+  "23456789",
+  "-_.!#%+=",
 ];
 
-/** Classify only exact Hyper-V heartbeat names. */
+function randomIndex(n: number): number {
+  // Rejection sampling, so every index is equally likely.
+  const limit = Math.floor(0x100000000 / n) * n;
+  const buf = new Uint32Array(1);
+  while (true) {
+    crypto.getRandomValues(buf);
+    if (buf[0] < limit) return buf[0] % n;
+  }
+}
+
+/**
+ * A random one-time administrator password: 32 characters with every
+ * Windows complexity class present. It lives only in this process and in the
+ * host request, and is rotated away before provisionWindows succeeds.
+ */
+export function oneTimePassword(): string {
+  const all = OTP_CLASSES.join("");
+  const chars = OTP_CLASSES.map((c) => c[randomIndex(c.length)]);
+  while (chars.length < 32) chars.push(all[randomIndex(all.length)]);
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomIndex(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join("");
+}
+
+/** A fresh per-run nonce binding the guest's signals to this run. */
+export function provisionNonce(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Everything after the VM exists: boot, wait for the guest's credential-free
+ * signal, log in with the one-time password, rotate to the caller's password,
+ * prove the one-time password is rejected, then wait for setup to finish.
+ *
+ * Secrets travel only in $Data and reach the guest only through -ArgumentList,
+ * never in script text, so script-block logging cannot capture them. Until
+ * rotation is proven, any failure removes the VM and its disk, because the
+ * one-time password is valid on that disk; the outcome is reported as fixed
+ * names, never as remote text.
+ */
+const ProvisionScript = String.raw`
+$stage = 'configure'
+$rotated = $false
+function Invoke-Guest($cred, [scriptblock]$block, [object[]]$argList) {
+  try {
+    $value = Invoke-Command -VMId $vm.Id -Credential $cred -ScriptBlock $block -ArgumentList $argList -ErrorAction Stop
+    return @{ kind = 'ok'; value = @($value) }
+  } catch {
+    $text = [string]$_.FullyQualifiedErrorId + ' ' + [string]$_.Exception.Message
+    if ($text -match '(?i)credential|password|logon failure|user name') { return @{ kind = 'auth' } }
+    return @{ kind = 'transport' }
+  }
+}
+try {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  Set-VM -VM $vm -AutomaticCheckpointsEnabled $false
+  Enable-VMIntegrationService -VM $vm -Name 'Key-Value Pair Exchange'
+  $stage = 'start'
+  Start-VM -VM $vm
+  $stage = 'oobe-signal'
+  $system = Get-CimInstance -Namespace 'root\virtualization\v2' -ClassName Msvm_ComputerSystem -Filter ("Name='" + $vm.Id.Guid + "'")
+  $seen = $false
+  while (-not $seen -and $timer.Elapsed.TotalSeconds -lt $Data.timeoutSec) {
+    $exchange = Get-CimAssociatedInstance -InputObject $system -ResultClassName Msvm_KvpExchangeComponent
+    foreach ($item in @($exchange.GuestExchangeItems)) {
+      try {
+        $props = ([xml]$item).INSTANCE.PROPERTY
+        $itemName = ($props | Where-Object { $_.NAME -ceq 'Name' }).VALUE
+        $itemData = ($props | Where-Object { $_.NAME -ceq 'Data' }).VALUE
+        if ($itemName -ceq $Data.kvpName -and $itemData -ceq $Data.nonce) { $seen = $true }
+      } catch { }
+    }
+    if (-not $seen) { Start-Sleep -Seconds 5 }
+  }
+  if (-not $seen) { throw 'stage' }
+  $stage = 'otp-login'
+  $otp = [pscredential]::new('Administrator', [Net.NetworkCredential]::new('', [string]$Data.otp).SecurePassword)
+  $authFailures = 0
+  $failures = 0
+  $loggedIn = $false
+  while (-not $loggedIn -and $timer.Elapsed.TotalSeconds -lt $Data.timeoutSec) {
+    $attempt = Invoke-Guest $otp { $true } @()
+    if ($attempt.kind -eq 'ok') { $loggedIn = $true; break }
+    $failures++
+    if ($attempt.kind -eq 'auth') { $authFailures++ }
+    if ($authFailures -ge $Data.authFailureCap -or $failures -ge $Data.logonAttemptCap) {
+      $stage = 'auth-cap'; throw 'stage'
+    }
+    Start-Sleep -Seconds (15 * $failures)
+  }
+  if (-not $loggedIn) { throw 'stage' }
+  $stage = 'checkpoint-present'
+  if (@(Get-VMSnapshot -VM $vm).Count -ne 0) { throw 'stage' }
+  $stage = 'rotate'
+  $current = [pscredential]::new('Administrator', [Net.NetworkCredential]::new('', [string]$Data.adminPassword).SecurePassword)
+  # Only a SecureString crosses to the guest: PowerShell Direct encrypts it in
+  # transit, and no cmdlet on either side is handed the plaintext.
+  $set = Invoke-Guest $otp {
+    param([securestring]$pw)
+    $ErrorActionPreference = 'Stop'
+    $admin = @(Get-LocalUser | Where-Object { $_.SID.Value -match '^S-1-5-21-.+-500$' })
+    if ($admin.Count -ne 1) { throw 'administrator' }
+    Set-LocalUser -SID $admin[0].SID -Password $pw
+    $true
+  } @($current.Password)
+  if ($set.kind -ne 'ok') { throw 'stage' }
+  $stage = 'prove'
+  $probe = Invoke-Guest $otp { $true } @()
+  if ($probe.kind -ne 'auth') { throw 'stage' }
+  $check = Invoke-Guest $current { $true } @()
+  if ($check.kind -ne 'ok') { throw 'stage' }
+  $rotated = $true
+  $stage = 'setup-complete'
+  $done = $false
+  while (-not $done -and $timer.Elapsed.TotalSeconds -lt $Data.timeoutSec) {
+    $state = Invoke-Guest $current {
+      param([string]$nonce, [string]$marker)
+      $scripts = Join-Path $env:WINDIR 'Setup\Scripts'
+      $path = Join-Path $scripts $marker
+      (Test-Path -LiteralPath $path) -and ([IO.File]::ReadAllText($path) -ceq $nonce) -and
+        -not (Test-Path -LiteralPath (Join-Path $scripts 'SetupComplete.ps1'))
+    } @($Data.nonce, $Data.doneMarker)
+    if ($state.kind -eq 'auth') { throw 'stage' }
+    if ($state.kind -eq 'ok' -and ($state.value | Select-Object -Last 1) -eq $true) { $done = $true }
+    else { Start-Sleep -Seconds 5 }
+  }
+  if (-not $done) { throw 'stage' }
+} catch {
+  $cleanup = 'none'
+  if (-not $rotated) {
+    $cleanup = 'left-running'
+    try { Stop-VM -VM $vm -TurnOff -Force -ErrorAction Stop; $cleanup = 'turned-off' } catch { }
+    try {
+      Remove-VM -Force -VM $vm -ErrorAction Stop
+      $cleanup = 'disk-left'
+      Remove-Item -LiteralPath $diskPath -ErrorAction Stop
+      $left = @(Get-ChildItem -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -in '.vhdx', '.avhdx' })
+      if ($left.Count -eq 0) {
+        $cleanup = 'removed'
+        if (@([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0) { [IO.Directory]::Delete($folder, $false) }
+      }
+    } catch { }
+  }
+  @{ failed = $stage; rotated = $rotated; cleanup = $cleanup } | ConvertTo-Json -Compress
+  return
+}
+$vm = Get-VM -Id $vm.Id
+$additional = @{}
+`;
+
+/** Build the provisionWindows host request. Secrets go only in data. */
+export function provisionWindowsRequest(
+  input: unknown,
+  otp: string,
+  nonce: string,
+): StdinRequest {
+  const { guest, timeoutSec, ...vm } = ProvisionWindowsArgsSchema.parse(input);
+  const run = { nonce: ProvisionNonce.parse(nonce) };
+  const oneTime = AdminPassword.parse(otp);
+  if (oneTime === guest.adminPassword) {
+    throw new Error("one-time password must differ from adminPassword");
+  }
+  return {
+    data: {
+      ...vm,
+      unattend: renderUnattend({ ...guest, adminPassword: oneTime }),
+      setupComplete: renderSetupComplete(guest, run),
+      timeoutSec,
+      nonce: run.nonce,
+      kvpName: KVP_NONCE_NAME,
+      doneMarker: DONE_MARKER,
+      authFailureCap: AUTH_FAILURE_CAP,
+      logonAttemptCap: LOGON_ATTEMPT_CAP,
+      otp: oneTime,
+      adminPassword: guest.adminPassword,
+    },
+    script: CreateVmScript + ProvisionScript + VmResultScript,
+  };
+}
+
+const STAGE_TEXT: Record<z.infer<typeof ProvisionStage>, string> = {
+  "configure": "configuring the new VM",
+  "start": "starting the VM",
+  "oobe-signal": "waiting for the guest's setup signal",
+  "otp-login": "logging in with the one-time password",
+  "auth-cap":
+    "logging in with the one-time password (failed-logon cap reached)",
+  "checkpoint-present": "checking for checkpoints (one exists)",
+  "rotate": "setting the administrator password",
+  "prove": "proving the one-time password is rejected",
+  "setup-complete": "waiting for first-boot setup to finish",
+};
+
+const REMEDY = "Delete that VM and its system.vhdx: the one-time password " +
+  "set during setup is valid on that disk.";
+
+/** The fixed error text for a failed provisionWindows result. */
+export function provisionFailureMessage(
+  stage: z.infer<typeof ProvisionStage>,
+  cleanup: z.infer<typeof ProvisionCleanup>,
+  rotated: boolean,
+): string {
+  const at = STAGE_TEXT[stage];
+  if (rotated) {
+    return `provisionWindows: the administrator password was rotated, but ` +
+      `${at} did not complete. The VM is kept for inspection.`;
+  }
+  if (cleanup === "removed") {
+    return `provisionWindows failed while ${at}, before the administrator ` +
+      `password was rotated. The VM and its disk were removed.`;
+  }
+  if (cleanup === "disk-left") {
+    return `provisionWindows failed while ${at}, before the administrator ` +
+      `password was rotated. The VM was removed, but a virtual disk in its ` +
+      `folder could not be. Delete that VM's system.vhdx and any .avhdx ` +
+      `beside it: the one-time password set during setup is valid on that ` +
+      `disk.`;
+  }
+  const state = cleanup === "turned-off"
+    ? "The VM was turned off but could not be removed."
+    : "The VM could not be turned off or removed.";
+  return `provisionWindows failed while ${at}, before the administrator ` +
+    `password was rotated. ${state} ${REMEDY}`;
+}
+
+async function provisionWindows(
+  input: z.infer<typeof ProvisionWindowsArgsSchema>,
+  ctx: Ctx,
+) {
+  const args = ProvisionWindowsArgsSchema.parse(input);
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const request = provisionWindowsRequest(
+    args,
+    oneTimePassword(),
+    provisionNonce(),
+  );
+  let raw: string;
+  try {
+    raw = await runPowerShell(
+      { ...g, timeoutSec: args.timeoutSec + 300 },
+      "",
+      ctx.signal,
+      request,
+    );
+  } catch (e) {
+    throw new Error(
+      `${e instanceof Error ? e.message : "provisionWindows failed"}. If the ` +
+        `VM was created, provisioning may have stopped before the ` +
+        `administrator password was rotated. ${REMEDY}`,
+    );
+  }
+  // Success and failure are parsed whole, as one closed union, before any
+  // field is read: a missing or mistyped field is a protocol error, never a
+  // defaulted cleanup outcome.
+  const result = parseRow(
+    ProvisionResponse,
+    oneEnvelope(raw, "provisionWindows"),
+    "provisionWindows reply",
+  );
+  if ("failed" in result) {
+    throw new Error(
+      provisionFailureMessage(result.failed, result.cleanup, result.rotated),
+    );
+  }
+  return await writeProvisionVm(g, args.vmName, result, ctx);
+}
+
+/**
+ * waitReady's three replies. Each is closed, and their keys differ, so exactly
+ * one can match: ready (a full VM record), a failed heartbeat (one of the
+ * failure names only), or a timeout (which condition, and the last heartbeat
+ * seen, which may be any bounded text or none).
+ */
+export const WaitReadyResponse = z.union([
+  VmReadyRecord,
+  z.object({
+    failed: z.literal(true),
+    heartbeat: z.enum(FAILED_HEARTBEATS),
+  }).strict(),
+  z.object({
+    timeout: z.enum(["heartbeat", "ipv4", "tcp"]),
+    heartbeat: RemoteText(64).nullable(),
+  }).strict(),
+]);
+
+/**
+ * Classify only exact Hyper-V heartbeat names, from the same lists the
+ * waitReady script and its strict reply schema use.
+ */
 export function classifyHeartbeat(
   value: unknown,
 ): "ready" | "waiting" | "failed" {
-  if (ReadyHeartbeats.includes(value)) return "ready";
-  if (FailedHeartbeats.includes(value)) return "failed";
+  if ((READY_HEARTBEATS as readonly unknown[]).includes(value)) return "ready";
+  if ((FAILED_HEARTBEATS as readonly unknown[]).includes(value)) {
+    return "failed";
+  }
   return "waiting";
 }
 
@@ -2241,15 +2775,16 @@ async function waitReady(input: z.infer<typeof WaitReadyArgsSchema>, ctx: Ctx) {
   const request = {
     data: {
       ...args,
-      readyHeartbeats: ReadyHeartbeats,
-      failedHeartbeats: FailedHeartbeats,
+      readyHeartbeats: READY_HEARTBEATS,
+      failedHeartbeats: FAILED_HEARTBEATS,
     },
     script: String.raw`
 $ProgressPreference = 'SilentlyContinue'
+` + RESOLVE_ONE_VM_FROM_DATA + String.raw`$vmId = $vm.Id
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $condition = 'heartbeat'
 while ($timer.Elapsed.TotalSeconds -lt $Data.timeoutSec) {
-  $vm = Get-VM -Name $Data.vmName
+  $vm = Get-VM -Id $vmId
   $heartbeat = [string]$vm.Heartbeat
   if ($heartbeat -cin $Data.failedHeartbeats) {
     @{ heartbeat = $heartbeat; failed = $true } | ConvertTo-Json -Compress
@@ -2281,27 +2816,20 @@ if (-not $additional) { @{ timeout = $condition; heartbeat = $heartbeat } | Conv
     ctx.signal,
     request,
   );
-  const record = oneEnvelope(raw, "waitReady");
-  const heartbeat = classifyHeartbeat(record.heartbeat);
-  const name = typeof record.heartbeat === "string" &&
-      /^(?:[A-Za-z][A-Za-z0-9]{0,63}|[0-9]{1,10})$/.test(record.heartbeat)
-    ? record.heartbeat
-    : "(empty or invalid)";
-  if (heartbeat === "failed") {
-    throw new Error(`waitReady failed on heartbeat ${name}`);
+  // Parsed whole, as one closed union of mutually exclusive replies, before
+  // anything is classified or written.
+  const result = parseRow(
+    WaitReadyResponse,
+    oneEnvelope(raw, "waitReady"),
+    "waitReady reply",
+  );
+  if ("failed" in result) {
+    throw new Error(`waitReady failed on heartbeat ${result.heartbeat}`);
   }
-  if ("timeout" in record) {
-    const condition = parseRow(
-      z.enum(["heartbeat", "ipv4", "tcp"]),
-      record.timeout,
-      "readiness condition",
-    );
-    throw new Error(`waitReady timed out waiting for ${condition}`);
+  if ("timeout" in result) {
+    throw new Error(`waitReady timed out waiting for ${result.timeout}`);
   }
-  if (heartbeat !== "ready") {
-    throw new Error("waitReady returned an invalid readiness result");
-  }
-  return await writeProvisionVm(g, args.vmName, raw, ctx);
+  return await writeProvisionVm(g, args.vmName, result, ctx);
 }
 
 /** Prepare the PowerShell Direct request, carrying credentials only in data. */
@@ -2309,10 +2837,11 @@ export function guestExecRequest(input: unknown): StdinRequest {
   const args = GuestExecArgsSchema.parse(input);
   return {
     data: args,
-    script: String.raw`
-$secure = ConvertTo-SecureString $Data.password -AsPlainText -Force
+    script: RESOLVE_ONE_VM_FROM_DATA +
+      String
+        .raw`$secure = [Net.NetworkCredential]::new('', [string]$Data.password).SecurePassword
 $cred = [pscredential]::new($Data.user, $secure)
-Invoke-Command -VMName $Data.vmName -Credential $cred -ArgumentList $Data.script -ScriptBlock {
+Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $Data.script -ScriptBlock {
   param([string]$text)
   $status = 0
   $global:LASTEXITCODE = 0
@@ -2338,23 +2867,19 @@ Invoke-Command -VMName $Data.vmName -Credential $cred -ArgumentList $Data.script
   };
 }
 
-async function guestExec(input: z.infer<typeof GuestExecArgsSchema>, ctx: Ctx) {
-  const args = GuestExecArgsSchema.parse(input);
-  const g = GlobalArgsSchema.parse(ctx.globalArgs);
-  const raw = await runPowerShell(
-    { ...g, timeoutSec: args.timeoutSec },
-    "",
-    ctx.signal,
-    guestExecRequest(args),
-  );
-  const result = oneEnvelope(raw, "guestExec");
-  const record = parseRow(
-    ExecSchema,
-    { ...result, vmName: args.vmName },
-    "guest execution",
-  );
+/**
+ * Prepare an exec record for storage: drop the output unless storeOutput is
+ * set, and scrub every recoverable form of the supplied password from it.
+ */
+export function shapeExecRecord(
+  record: { output?: string },
+  args: { password: string; storeOutput: boolean },
+): void {
+  if (!args.storeOutput) {
+    delete record.output;
+  }
   for (
-    const value of [
+    const value of record.output === undefined ? [] : [
       args.password,
       btoa(
         Array.from(
@@ -2367,8 +2892,26 @@ async function guestExec(input: z.infer<typeof GuestExecArgsSchema>, ctx: Ctx) {
       encodeUnattendPassword(args.password, "Password"),
     ]
   ) {
-    record.output = record.output.replaceAll(value, "[redacted]");
+    record.output = record.output!.replaceAll(value, "[redacted]");
   }
+}
+
+async function guestExec(input: z.infer<typeof GuestExecArgsSchema>, ctx: Ctx) {
+  const args = GuestExecArgsSchema.parse(input);
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const raw = await runPowerShell(
+    { ...g, timeoutSec: args.timeoutSec },
+    "",
+    ctx.signal,
+    guestExecRequest(args),
+  );
+  const reply = parseRow(
+    ExecReply,
+    oneEnvelope(raw, "guestExec"),
+    "guestExec reply",
+  );
+  const record = ExecSchema.parse({ ...reply, vmName: args.vmName });
+  shapeExecRecord(record, args);
   return [
     await ctx.writeResource(
       "exec",
@@ -2719,7 +3262,7 @@ async function deleteVm(args: z.infer<typeof DeleteArgsSchema>, ctx: Ctx) {
  */
 export const model = {
   type: "@jpisgeek/hyperv",
-  version: "2026.11.25.1",
+  version: "2026.12.04.1",
   globalArguments: GlobalArgsSchema,
 
   resources: {
@@ -2730,9 +3273,10 @@ export const model = {
       garbageCollection: 10,
     },
     exec: {
-      description: "PowerShell Direct output and status.",
+      description: "PowerShell Direct status, and output only when " +
+        "storeOutput is set. Kept for seven days.",
       schema: ExecSchema,
-      lifetime: "infinite" as const,
+      lifetime: "7d" as const,
       garbageCollection: 10,
     },
     diskDelete: {
@@ -2778,9 +3322,15 @@ export const model = {
     },
     createVm: {
       description:
-        "Create a stopped Generation 2 VM from a Windows image. For a differencing child, leave disks in place when deleting the VM, then remove only its child with deleteDisk.",
-      arguments: CreateVmArgsSchema,
+        "Create a stopped Generation 2 VM from a Windows image, with no guest setup. For a configured Windows guest use provisionWindows. For a differencing child, leave disks in place when deleting the VM, then remove only its child with deleteDisk.",
+      arguments: CreateBareVmArgsSchema,
       execute: createVm,
+    },
+    provisionWindows: {
+      description:
+        "Create, boot and configure a Windows guest in one run. Setup uses a random one-time administrator password, rotated to adminPassword and proven rejected before success; adminPassword is never written to a guest file, but host PowerShell module logging (event 4103), if enabled, can record it: keep it off. A failure before rotation removes the VM and its disk.",
+      arguments: ProvisionWindowsArgsSchema,
+      execute: provisionWindows,
     },
     waitReady: {
       description: "Wait for heartbeat, IPv4, and the optional TCP port.",
@@ -2788,7 +3338,8 @@ export const model = {
       execute: waitReady,
     },
     guestExec: {
-      description: "Execute a PowerShell script inside the VM.",
+      description: "Execute a PowerShell script inside the VM. Output is " +
+        "stored only when storeOutput is set.",
       arguments: GuestExecArgsSchema,
       execute: guestExec,
     },

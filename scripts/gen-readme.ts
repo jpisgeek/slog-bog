@@ -71,8 +71,10 @@ function toJson(schema: unknown): Json | undefined {
 
 function schemaType(p: Json): string {
   if (Array.isArray(p.enum)) return p.enum.map((e) => `\`${e}\``).join(" \\| ");
-  if (Array.isArray(p.anyOf)) {
-    return (p.anyOf as Json[]).map((x) => schemaType(x)).join(" \\| ");
+  // zod emits anyOf for unions and oneOf for discriminated unions.
+  const union = p.anyOf ?? p.oneOf;
+  if (Array.isArray(union)) {
+    return (union as Json[]).map((x) => schemaType(x)).join(" \\| ");
   }
   const t = Array.isArray(p.type) ? p.type.join("\\|") : p.type;
   if (t === "array") {
