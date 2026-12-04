@@ -76,6 +76,19 @@ const HOSTLIKE =
 const USERLIKE = /^[A-Za-z0-9._][A-Za-z0-9._-]*$/;
 
 /**
+ * True if the text holds a C0 or C1 control character (U+0000-U+001F,
+ * U+007F-U+009F). Checked by code point so the source carries no control
+ * characters or control escapes of its own.
+ */
+export function hasControlChar(text: string): boolean {
+  for (let k = 0; k < text.length; k++) {
+    const c = text.charCodeAt(k);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/**
  * A name that identifies exactly ONE object on the host.
  *
  * PowerShell's `-Name` parameters accept WILDCARDS. `Remove-VM -Name *`
@@ -114,8 +127,7 @@ export const SafeName = z
       "escape: they select a different or more than one object, and a " +
       "confirmation that repeats a wildcard confirms nothing",
   })
-  // deno-lint-ignore no-control-regex
-  .refine((v) => !/[\u0000-\u001f\u007f-\u009f]/.test(v), {
+  .refine((v) => !hasControlChar(v), {
     message: "name must not contain control characters",
   })
   .refine((v) => !/[\u2028\u2029]/.test(v), {
@@ -160,8 +172,7 @@ export const RemoteText = (max: number) =>
   z
     .string()
     .max(max)
-    // deno-lint-ignore no-control-regex
-    .refine((v) => !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v), {
+    .refine((v) => !hasControlChar(v) && !/[\u2028\u2029]/.test(v), {
       message: "value must not contain control or line-separator characters",
     })
     // The same families SafeName refuses. They were added there and not here,
@@ -415,12 +426,16 @@ export const SshPublicKey = z.string().max(16384).refine((key) => {
       .exec(key);
   if (!fields || fields[0] !== key) return false;
   try {
+    // The key blob opens with a big-endian uint32 length and then the key
+    // type, which must match the type named in front of it. The prefix is
+    // read by code point rather than compared with a literal of NULs.
     const bytes = atob(fields[2]);
-    const embeddedType = fields[1];
-    return bytes.startsWith(
-      "\0\0\0" + String.fromCharCode(embeddedType.length) +
-        embeddedType,
-    ) && bytes.length > 4 + embeddedType.length;
+    const type = fields[1];
+    if (bytes.length <= 4 + type.length) return false;
+    const declared = ((bytes.charCodeAt(0) << 24) |
+      (bytes.charCodeAt(1) << 16) | (bytes.charCodeAt(2) << 8) |
+      bytes.charCodeAt(3)) >>> 0;
+    return declared === type.length && bytes.slice(4, 4 + type.length) === type;
   } catch {
     return false;
   }
@@ -899,7 +914,10 @@ export async function runPowerShell(
       () => false,
     )
     : Promise.resolve(true);
-  const [stdoutRaw, stderrRaw, status, inputWritten] = await Promise.all([
+  // Settle all four before judging any. With Promise.all, a stream read that
+  // our own abort broke could reject first and be reported as a transport
+  // failure, skipping the cancellation and timeout classification below.
+  const [stdoutRes, stderrRes, statusRes, inputRes] = await Promise.allSettled([
     readCapped(child.stdout, kill, () => killed),
     readCapped(child.stderr, kill, () => killed),
     child.status,
@@ -924,7 +942,13 @@ export async function runPowerShell(
   // nothing about the remote work, which demonstrably completed. Claiming
   // "cancelled before the remote command completed" would then be specifically
   // false, and for a mutation it would throw away the proof that it succeeded.
-  if (status.code !== 0) {
+  //
+  // A failed stream read or a failed wait also means the response is not
+  // whole, so our abort is checked for those too before either is reported.
+  const status = statusRes.status === "fulfilled" ? statusRes.value : null;
+  const readFailed = stdoutRes.status === "rejected" ||
+    stderrRes.status === "rejected";
+  if (readFailed || status === null || status.code !== 0) {
     if (signal.aborted) {
       throw new Error("cancelled before the remote command completed");
     }
@@ -934,6 +958,14 @@ export async function runPowerShell(
       );
     }
   }
+  // Neither abort caused it: report the genuine failure. readCapped's errors
+  // name only the error type; a failed wait is reported without its reason.
+  if (stdoutRes.status === "rejected") throw stdoutRes.reason;
+  if (stderrRes.status === "rejected") throw stderrRes.reason;
+  if (status === null) throw new Error("waiting for ssh to exit failed");
+  const inputWritten = inputRes.status === "fulfilled" && inputRes.value;
+  const stdoutRaw = stdoutRes.value;
+  const stderrRaw = stderrRes.value;
   const stdout = new TextDecoder().decode(stdoutRaw).trim();
   if (status.code !== 0) {
     throw new Error(
