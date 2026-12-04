@@ -338,7 +338,7 @@ also logs script blocks it judges suspicious as warning-level 4104 events even
 when script-block logging is not configured. Treat both machines' PowerShell
 logs as able to hold any script you run.
 
-**Accepted by the operator.** Three trade-offs are deliberate and accepted:
+**Accepted by the operator.** Four trade-offs are deliberate and accepted:
 
 - **The one-time password is on the guest disk.** Unattended Windows setup reads
   it from the answer file, and deleting that file does not erase its bytes. Once
@@ -352,6 +352,11 @@ logs as able to hold any script you run.
   personal data the script read.
 - Resource IDs and tags expose the login user, host address and VM, switch,
   checkpoint and path names (see "What the identifiers themselves reveal").
+- **ssh chooses the key.** Authentication is restricted to public keys, but
+  which of your keys ssh offers is left to your ssh agent and configuration, so
+  the model cannot guarantee it uses only the one you intend. To pin it, run
+  swamp with an ssh agent or configuration that holds only the intended identity
+  for this host (see "Authentication is public-key only, and left to ssh").
 
 **What the identifiers themselves reveal.** Resource IDs are not opaque. Each is
 built as `<kind>--<target>--<name>[--<name>]-<sha256>`, where `<target>` is the
