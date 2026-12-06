@@ -15,7 +15,11 @@ import {
   DELETE_REFUSALS,
   DeleteArgsSchema,
   DiskDeleteSchema,
+  encodeCommand,
+  MAX_ARGV_COMMAND,
   renderDeleteScript,
+  runPowerShell,
+  sshArgs,
 } from "./hyperv.ts";
 
 const base = {
@@ -225,5 +229,51 @@ Deno.test("deleteDisk's script sends null for an empty ParentPath", async () => 
   assertStringIncludes(
     fn,
     "parentPath = $(if ($disk.ParentPath) { [string]$disk.ParentPath } else { $null })",
+  );
+});
+
+// --- 4. the delete script must reach PowerShell at all ----------------------
+
+// Found on the host run: cmd.exe refused the deleteDisks script with "The
+// command line is too long." before PowerShell started, in every version. So
+// delete now goes over stdin, and runPowerShell refuses a long argument
+// command locally instead of letting a host reject it.
+
+const G = { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 };
+
+Deno.test("the deleteDisks script is too long for the Windows command line", () => {
+  const remote = sshArgs(G, encodeCommand(withDisks)).at(-1)!;
+  assert(remote.length > 8191, "this test documents why delete uses stdin");
+});
+
+Deno.test("delete is sent over stdin, with no data", async () => {
+  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const fn = src.slice(
+    src.indexOf("async function deleteVm("),
+    src.indexOf("return [];", src.indexOf("async function deleteVm(")),
+  );
+  assertStringIncludes(
+    fn,
+    'await runPowerShell(g, "", ctx.signal, { script: ps, data: {} })',
+  );
+  assertEquals(fn.includes("runPowerShell(g, ps,"), false);
+});
+
+Deno.test("a long argument command is refused before ssh starts", async () => {
+  const ps = "#".repeat(MAX_ARGV_COMMAND);
+  let message = "";
+  try {
+    await runPowerShell(G, ps, new AbortController().signal);
+  } catch (e) {
+    message = e instanceof Error ? e.message : String(e);
+  }
+  assertStringIncludes(message, "it must be sent over stdin");
+  assertEquals(message.includes("hv.example"), false);
+});
+
+Deno.test("cmd.exe's refusal is classified", () => {
+  assertEquals(
+    classifyRemote("The command line is too long.\r\n"),
+    "command-line-too-long",
   );
 });

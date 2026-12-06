@@ -44,6 +44,11 @@ caveats: |
   - **`delete` names the guard that refused**, such as `shared-disk`,
     `base-disk-in-chain` or `disk-chain-unreadable`, instead of
     `unclassified`. A refused delete no longer powers off a running VM first.
+  - **`delete` with `deleteDisks` now runs.** Its script was longer than the
+    Windows command line accepts, so `cmd.exe` refused it before PowerShell
+    started, in every earlier version, and the method failed as
+    `unclassified` without touching anything. It is now sent over stdin, and
+    any command too long for an argument is refused locally.
   - **`deleteDisk` on a dynamic base disk no longer reports a completed
     delete as a failure.** Get-VHD reports "no parent" as an empty
     `ParentPath`, which the reply check used to reject.

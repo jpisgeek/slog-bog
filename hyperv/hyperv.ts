@@ -880,6 +880,12 @@ export function invocation(
   };
 }
 
+/**
+ * The longest remote command sent as an argument. cmd.exe's limit is 8191
+ * characters for the whole line; the margin covers its own wrapping.
+ */
+export const MAX_ARGV_COMMAND = 8000;
+
 /** Run a PowerShell command with optional JSON request data over SSH stdin. */
 export async function runPowerShell(
   g: z.infer<typeof GlobalArgsSchema>,
@@ -888,6 +894,22 @@ export async function runPowerShell(
   input?: StdinRequest,
 ): Promise<string> {
   const request = input === undefined ? undefined : invocation(g, input);
+  if (request === undefined) {
+    // The Windows sshd hands the command to cmd.exe, which refuses anything
+    // over 8191 characters with "The command line is too long." and never
+    // starts PowerShell. delete with deleteDisks hit this (about 26,000
+    // characters) and failed as "unclassified" without running a line. Refuse
+    // here, before connecting, so a long script is moved to stdin rather than
+    // discovered on a host.
+    const length = sshArgs(g, encodeCommand(ps)).at(-1)!.length;
+    if (length > MAX_ARGV_COMMAND) {
+      throw new Error(
+        `powershell command is ${length} characters, over the ` +
+          `${MAX_ARGV_COMMAND} the Windows command line accepts; it must be ` +
+          `sent over stdin`,
+      );
+    }
+  }
   const timedOut = AbortSignal.timeout((g.timeoutSec + 10) * 1000);
   const cmd = new Deno.Command("ssh", {
     args: request?.argv ?? sshArgs(g, encodeCommand(ps)),
@@ -1085,6 +1107,7 @@ export function classifyRemote(stderr: string): string {
   if (refusal) return refusal[1];
   const patterns: [RegExp, string][] = [
     [/base disk refused/i, "base-disk-refused"],
+    [/command line is too long/i, "command-line-too-long"],
     [/disk is missing/i, "disk-missing"],
     [/disk remains present/i, "disk-remains-present"],
     [/disk chain too deep/i, "disk-chain-too-deep"],
@@ -3306,10 +3329,16 @@ async function deleteVm(args: z.infer<typeof DeleteArgsSchema>, ctx: Ctx) {
     );
   }
 
+  // Over stdin, through the fixed launcher: with deleteDisks the script is
+  // far longer than the Windows command line accepts. It carries no secrets,
+  // so the request has no data.
   const ps = renderDeleteScript(args);
   const envelope = parseRow(
     DiskDeleteEnvelope,
-    oneEnvelope(await runPowerShell(g, ps, ctx.signal), "disk deletion"),
+    oneEnvelope(
+      await runPowerShell(g, "", ctx.signal, { script: ps, data: {} }),
+      "disk deletion",
+    ),
     "disk deletion envelope",
   );
 
