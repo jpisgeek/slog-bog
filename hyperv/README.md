@@ -175,16 +175,18 @@ state of the VM.
 #### `delete`
 
 Delete a VM. DESTRUCTIVE: confirmName must exactly equal vmName. Disks are LEFT
-IN PLACE unless deleteDisks is set, matching Hyper-V's default. For a
-differencing VM from createVm, leave disks in place and use deleteDisk on its
-child.
+IN PLACE unless deleteDisks is set, matching Hyper-V's default. With
+deleteDisks, a base image behind a differencing disk makes it refuse
+(base-disk-in-chain) unless allowBaseDisk is set. For a differencing VM, leave
+disks in place and use deleteDisk on its child.
 
-| argument               | type    | required | default | description                                                                                                                                                                                                                                                                                                                |
-| ---------------------- | ------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vmName`               | string  | yes      |         |                                                                                                                                                                                                                                                                                                                            |
-| `confirmName`          | string  | yes      |         | Must exactly equal vmName. Deleting removes the machine and its checkpoints; a vmName arriving from a workflow input is not something to take on trust.                                                                                                                                                                    |
-| `confirmForcePowerOff` | boolean | no       | `false` | Required when the VM is RUNNING. Deleting a running machine cuts its power -- there is no graceful shutdown in this path and the guest filesystem takes the same risk as pulling the plug. Deletion of a running VM is refused unless this is set, so the power-off is a decision rather than a side effect of the delete. |
-| `deleteDisks`          | boolean | no       | `false` | Also delete the VHDX files. Off by default: Hyper-V's own Remove-VM leaves disks behind, and silently destroying them would be a harsher default than the platform's own.                                                                                                                                                  |
+| argument               | type    | required | default | description                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------- | ------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vmName`               | string  | yes      |         |                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `confirmName`          | string  | yes      |         | Must exactly equal vmName. Deleting removes the machine and its checkpoints; a vmName arriving from a workflow input is not something to take on trust.                                                                                                                                                                                                                                                     |
+| `confirmForcePowerOff` | boolean | no       | `false` | Required when the VM is RUNNING. Deleting a running machine cuts its power -- there is no graceful shutdown in this path and the guest filesystem takes the same risk as pulling the plug. Deletion of a running VM is refused unless this is set, so the power-off is a decision rather than a side effect of the delete.                                                                                  |
+| `deleteDisks`          | boolean | no       | `false` | Also delete the VHDX files. Off by default: Hyper-V's own Remove-VM leaves disks behind, and silently destroying them would be a harsher default than the platform's own.                                                                                                                                                                                                                                   |
+| `allowBaseDisk`        | boolean | no       | `false` | With deleteDisks, also delete a base disk the VM's chain leads to. Off by default: a parent is treated as this VM's own only when the child is a checkpoint disk (.avhdx) in the same folder. Any other parent, such as a golden image behind a differencing disk, makes the delete refuse (base-disk-in-chain) before anything is touched. Unattached children of that base are not visible to this check. |
 
 ### Data written
 
@@ -229,6 +231,17 @@ globalArguments:
   redacts the guest account name.
 - **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
   refused instead of leaving SSH calls without a usable timeout.
+- **`delete` with `deleteDisks` no longer deletes a base image.** It used to
+  follow a differencing disk to its root and add every parent to the deletion
+  set, so a golden image that no other VM had attached would have gone with the
+  VM. It now refuses with `base-disk-in-chain` before anything is touched,
+  unless `allowBaseDisk` is set. See "Base images".
+- **`delete` names the guard that refused**, such as `shared-disk`,
+  `base-disk-in-chain` or `disk-chain-unreadable`, instead of `unclassified`. A
+  refused delete no longer powers off a running VM first.
+- **`deleteDisk` on a dynamic base disk no longer reports a completed delete as
+  a failure.** Get-VHD reports "no parent" as an empty `ParentPath`, which the
+  reply check used to reject.
 
 **Windows guest (`provisionWindows`).** One run creates the VM, boots it, waits
 for first-boot setup, and sets the administrator password:
@@ -451,6 +464,27 @@ removed, with paths normalised so two spellings of one file are not treated as
 two files. A residual window remains: another VM can attach a disk between the
 last check and the delete. Over SSH that window can be narrowed, not closed, and
 it is stated here rather than papered over.
+
+**Base images are refused.** A chain does not only lead to storage the VM owns.
+With `deleteDisks`, a parent counts as the VM's own only when the child is a
+checkpoint disk (`.avhdx`) in the same folder, which is how Hyper-V makes them.
+Any other parent, such as the golden image behind a differencing disk from
+`createVm` or `provisionWindows`, makes `delete` refuse with
+`base-disk-in-chain` before the VM is powered off or removed. `allowBaseDisk`
+lets the base go too, but nothing here can see a base's unattached children, so
+prefer this sequence:
+
+1. `delete` with `deleteDisks: false`;
+2. `deleteDisk` on the VM's own `.vhdx`;
+3. only for an orphan base, after checking that no disk names it as a parent and
+   no VM has it attached: `deleteDisk` with `allowBaseDisk: true`.
+
+**Every refusal is named.** Before `Remove-VM`, each guard in `delete` fails
+with a fixed verdict: `vm-not-unique`, `vm-running-unconfirmed`,
+`power-off-failed`, `disk-chain-too-deep`, `disk-chain-unreadable`,
+`base-disk-in-chain`, `shared-disk`, `disk-attached-twice`, or
+`pre-check-failed` for anything else. `remove-vm-failed` means `Remove-VM`
+itself failed. Only the verdict leaves the host.
 
 **Names must identify one object.** PowerShell's `-Name` parameters accept
 wildcards, so `*` is a well-formed argument that means _every_ machine. Every

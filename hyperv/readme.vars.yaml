@@ -36,6 +36,17 @@ caveats: |
     Swamp redacts the guest account name.
   - **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
     refused instead of leaving SSH calls without a usable timeout.
+  - **`delete` with `deleteDisks` no longer deletes a base image.** It used
+    to follow a differencing disk to its root and add every parent to the
+    deletion set, so a golden image that no other VM had attached would have
+    gone with the VM. It now refuses with `base-disk-in-chain` before
+    anything is touched, unless `allowBaseDisk` is set. See "Base images".
+  - **`delete` names the guard that refused**, such as `shared-disk`,
+    `base-disk-in-chain` or `disk-chain-unreadable`, instead of
+    `unclassified`. A refused delete no longer powers off a running VM first.
+  - **`deleteDisk` on a dynamic base disk no longer reports a completed
+    delete as a failure.** Get-VHD reports "no parent" as an empty
+    `ParentPath`, which the reply check used to reject.
 
   **Windows guest (`provisionWindows`).** One run creates the VM, boots it,
   waits for first-boot setup, and sets the administrator password:
@@ -268,6 +279,28 @@ security: |
   A residual window remains: another VM can attach a disk between the last
   check and the delete. Over SSH that window can be narrowed, not closed, and
   it is stated here rather than papered over.
+
+  **Base images are refused.** A chain does not only lead to storage the VM
+  owns. With `deleteDisks`, a parent counts as the VM's own only when the
+  child is a checkpoint disk (`.avhdx`) in the same folder, which is how
+  Hyper-V makes them. Any other parent, such as the golden image behind a
+  differencing disk from `createVm` or `provisionWindows`, makes `delete`
+  refuse with `base-disk-in-chain` before the VM is powered off or removed.
+  `allowBaseDisk` lets the base go too, but nothing here can see a base's
+  unattached children, so prefer this sequence:
+
+  1. `delete` with `deleteDisks: false`;
+  2. `deleteDisk` on the VM's own `.vhdx`;
+  3. only for an orphan base, after checking that no disk names it as a
+     parent and no VM has it attached: `deleteDisk` with
+     `allowBaseDisk: true`.
+
+  **Every refusal is named.** Before `Remove-VM`, each guard in `delete`
+  fails with a fixed verdict: `vm-not-unique`, `vm-running-unconfirmed`,
+  `power-off-failed`, `disk-chain-too-deep`, `disk-chain-unreadable`,
+  `base-disk-in-chain`, `shared-disk`, `disk-attached-twice`, or
+  `pre-check-failed` for anything else. `remove-vm-failed` means `Remove-VM`
+  itself failed. Only the verdict leaves the host.
 
   **Names must identify one object.** PowerShell's `-Name` parameters accept
   wildcards, so `*` is a well-formed argument that means *every* machine.

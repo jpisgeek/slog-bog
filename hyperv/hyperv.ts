@@ -360,6 +360,14 @@ export const DeleteArgsSchema = z.object({
       "leaves disks behind, and silently destroying them would be a harsher " +
       "default than the platform's own.",
   ),
+  allowBaseDisk: z.boolean().default(false).describe(
+    "With deleteDisks, also delete a base disk the VM's chain leads to. Off " +
+      "by default: a parent is treated as this VM's own only when the child " +
+      "is a checkpoint disk (.avhdx) in the same folder. Any other parent, " +
+      "such as a golden image behind a differencing disk, makes the delete " +
+      "refuse (base-disk-in-chain) before anything is touched. Unattached " +
+      "children of that base are not visible to this check.",
+  ),
 });
 
 const VmHostSchema = z.object({
@@ -1034,6 +1042,20 @@ async function readCapped(
   return out;
 }
 
+/** The fixed verdicts the delete script can refuse with. */
+export const DELETE_REFUSALS = [
+  "vm-not-unique",
+  "vm-running-unconfirmed",
+  "power-off-failed",
+  "disk-chain-too-deep",
+  "disk-chain-unreadable",
+  "base-disk-in-chain",
+  "shared-disk",
+  "disk-attached-twice",
+  "pre-check-failed",
+  "remove-vm-failed",
+] as const;
+
 /**
  * Turn remote stderr into one of a fixed set of verdicts, and let nothing
  * else out.
@@ -1054,8 +1076,19 @@ export function classifyRemote(stderr: string): string {
     /win-image-stage:(mount-iso|resolve-media|select-edition|prepare-output|create-vhd|mount-vhd|partition-vhd|apply-image|install-boot-files|record-image)\b/,
   );
   if (stage) return "win-image-" + stage[1];
+  // Every refusal in the delete script names its guard with this marker, so
+  // the operator learns which check fired. The alternation is the fixed list
+  // DELETE_REFUSALS; nothing else from the text is returned.
+  const refusal = stderr.match(
+    new RegExp(`hyperv-delete:(${DELETE_REFUSALS.join("|")})\\b`),
+  );
+  if (refusal) return refusal[1];
   const patterns: [RegExp, string][] = [
     [/base disk refused/i, "base-disk-refused"],
+    [/disk is missing/i, "disk-missing"],
+    [/disk remains present/i, "disk-remains-present"],
+    [/disk chain too deep/i, "disk-chain-too-deep"],
+    [/disk chain is cyclic/i, "disk-chain-cyclic"],
     [/VM already exists/i, "vm-already-exists"],
     [/disk is attached|image is attached/i, "disk-attached"],
     [
@@ -2066,10 +2099,19 @@ Remove-VMSnapshot -VMSnapshot $snaps[0]`,
   return await collectCheckpoints(g, args.vmName, ctx);
 }
 
-const DiskDeleteSchema = z.object({
+/**
+ * deleteDisk's reply. Get-VHD reports a disk with no parent as ParentPath "",
+ * not null (seen on a dynamic base disk, Windows PowerShell 5.1). The script
+ * already sends null for that, and the parser also reads "" as null, so an
+ * older or hand-run script cannot turn a completed delete into a failure.
+ */
+export const DiskDeleteSchema = z.object({
   path: DeleteDiskPath,
   vhdType: RemoteText(64),
-  parentPath: WindowsPath.nullable(),
+  parentPath: z.preprocess(
+    (v) => v === "" ? null : v,
+    WindowsPath.nullable(),
+  ),
 }).strict();
 
 const ImageFields = {
@@ -3012,9 +3054,16 @@ export function renderDeleteScript(input: unknown): string {
   // SilentlyContinue while the method logged "disks removed" and threw the
   // result object away, so a disk that could not be deleted -- locked, in use,
   // on a disconnected volume -- was indistinguishable from one that was.
-  return `${resolveOneVm(args.vmName)}
+  return `# Everything before Remove-VM runs in one try. Each guard throws a fixed
+# verdict, hyperv-delete:<code>, and the catch below passes only that code on
+# (any other failure becomes pre-check-failed), so classifyRemote can tell the
+# operator which guard fired. Before this, every refusal here reached the
+# caller as "unclassified".
+try {
+${resolveOneVm(args.vmName)}
 $name = $vm.Name
 $allowForce = ${args.confirmForcePowerOff ? "$true" : "$false"}
+$allowBase = ${args.allowBaseDisk ? "$true" : "$false"}
 ${
     args.deleteDisks
       ? `# Get-VMHardDiskDrive reports the file the drive is CURRENTLY attached to.
@@ -3031,6 +3080,23 @@ ${
 # storage this VM actually owns. Shared and self-duplicate checks below then
 # apply to the whole chain, which is what stops a base disk another VM
 # depends on from going with it.
+#
+# But a chain does not only lead to storage this VM owns. A differencing disk
+# made from a golden image names that image as its parent, and when no other
+# VM had the image attached, nothing here protected it: it joined the
+# deletion set (seen live, 2026-12-06). So a parent counts as this VM's own
+# only when Hyper-V made the child as a checkpoint disk (.avhdx) and it sits
+# in the same folder. Any other parent is a base disk: the delete refuses,
+# before anything is touched, unless allowBaseDisk was given.
+function Normalise-Path([string]$p) {
+  try { return [System.IO.Path]::GetFullPath($p) } catch { return $p }
+}
+function Test-OwnParent([string]$child, [string]$parent) {
+  if ([System.IO.Path]::GetExtension($child) -ne '.avhdx') { return $false }
+  $childDir = [System.IO.Path]::GetDirectoryName((Normalise-Path $child))
+  $parentDir = [System.IO.Path]::GetDirectoryName((Normalise-Path $parent))
+  return [string]::Equals($childDir, $parentDir, [StringComparison]::OrdinalIgnoreCase)
+}
 $disks = @()
 foreach ($attached in @(Get-VMHardDiskDrive -VM $vm | Select-Object -ExpandProperty Path)) {
   if (-not $attached) { continue }
@@ -3039,12 +3105,15 @@ foreach ($attached in @(Get-VMHardDiskDrive -VM $vm | Select-Object -ExpandPrope
   while ($cur) {
     $disks += $cur
     if ($depth -ge 32) {
-      throw "differencing chain deeper than 32 links; refusing to judge disk ownership"
+      throw "hyperv-delete:disk-chain-too-deep"
     }
     $next = $null
     try { $next = (Get-VHD -Path $cur -ErrorAction Stop).ParentPath }
-    catch { throw "cannot inspect this VM's disk chain; refusing to delete disks" }
+    catch { throw "hyperv-delete:disk-chain-unreadable" }
     if (-not $next -or $next -eq $cur) { break }
+    if (-not $allowBase -and -not (Test-OwnParent $cur $next)) {
+      throw "hyperv-delete:base-disk-in-chain"
+    }
     $cur = $next
     $depth++
   }
@@ -3084,7 +3153,7 @@ function Get-OtherDiskSet {
         # A chain this long is either corrupt or something nobody intended.
         # Refusing is the only safe answer: continuing would mean deleting
         # from a set we know is incomplete.
-        throw "differencing chain deeper than 32 links; refusing to judge disk ownership"
+        throw "hyperv-delete:disk-chain-too-deep"
       }
       $next = $null
       try { $next = (Get-VHD -Path $cur -ErrorAction Stop).ParentPath }
@@ -3092,7 +3161,7 @@ function Get-OtherDiskSet {
         # Fail CLOSED. A chain we cannot read is a chain we cannot clear, and
         # treating an unreadable parent as "no parent" is how a base disk
         # another VM depends on gets deleted.
-        throw "cannot inspect a disk chain; refusing to judge disk ownership"
+        throw "hyperv-delete:disk-chain-unreadable"
       }
       if (-not $next -or $next -eq $cur) { break }
       $cur = $next
@@ -3105,9 +3174,6 @@ function Get-OtherDiskSet {
   # array is case-SENSITIVE, which silently undoes the normalisation this
   # function exists for. Wrapping in a single-element array suppresses that.
   return ,$set
-}
-function Normalise-Path([string]$p) {
-  try { return [System.IO.Path]::GetFullPath($p) } catch { return $p }
 }
 $othersDisks = Get-OtherDiskSet
 $shared = @($disks | Where-Object { $othersDisks.Contains((Normalise-Path $_)) })
@@ -3123,7 +3189,17 @@ foreach ($d in $disks) {
 }
 # Collapse only NOW, after the guard above has had a chance to see the
 # duplicates. The removal loop should then visit each file once.
-$disks = @($disks | Select-Object -Unique)`
+$disks = @($disks | Select-Object -Unique)
+# Order matters: once Remove-VM has run, the attachment information this
+# check depends on no longer exists, so a shared disk would be undetectable
+# at exactly the moment it is about to be deleted. It also runs before the
+# power-off, so a refused delete no longer cuts a running VM's power first.
+if ($shared.Count -gt 0) {
+  throw "hyperv-delete:shared-disk"
+}
+if ($selfDup.Count -gt 0) {
+  throw "hyperv-delete:disk-attached-twice"
+}`
       : "# Disks are staying: no chain is walked and no ownership judged. An\n# unreadable VHD chain must not block an operation that never asked to\n# touch a disk."
   }
 $state = $vm.State.ToString()
@@ -3134,24 +3210,17 @@ $state = $vm.State.ToString()
 # with the state it has at that instant.
 if ($state -ne 'Off') {
   if (-not $allowForce) {
-    throw "refusing to delete a VM that is $state without confirmForcePowerOff"
+    throw "hyperv-delete:vm-running-unconfirmed"
   }
-  Stop-VM -VM $vm -TurnOff -Force
+  try { Stop-VM -VM $vm -TurnOff -Force } catch { throw "hyperv-delete:power-off-failed" }
 }
-# Order matters: once Remove-VM has run, the attachment information this
-# check depends on no longer exists, so a shared disk would be undetectable
-# at exactly the moment it is about to be deleted.
-${
-    args.deleteDisks
-      ? `if ($shared.Count -gt 0) {
-  throw "refusing to delete: $($shared.Count) of $($disks.Count) disk(s) are attached to another VM"
+} catch {
+  $why = [string]$_.Exception.Message
+  if ($why -match '^hyperv-delete:([a-z-]+)$') { throw $why }
+  if ($why -like 'expected exactly one VM*') { throw "hyperv-delete:vm-not-unique" }
+  throw "hyperv-delete:pre-check-failed"
 }
-if ($selfDup.Count -gt 0) {
-  throw "refusing to delete: $($selfDup.Count) disk path(s) are attached to this VM more than once"
-}`
-      : ""
-  }
-Remove-VM -VM $vm -Force
+try { Remove-VM -VM $vm -Force } catch { throw "hyperv-delete:remove-vm-failed" }
 $results = @()
 ${
     args.deleteDisks
@@ -3472,7 +3541,10 @@ export const model = {
     delete: {
       description: "Delete a VM. DESTRUCTIVE: confirmName must exactly " +
         "equal vmName. Disks are LEFT IN PLACE unless deleteDisks is set, " +
-        "matching Hyper-V's default. For a differencing VM from createVm, leave disks in place and use deleteDisk on its child.",
+        "matching Hyper-V's default. With deleteDisks, a base image behind a " +
+        "differencing disk makes it refuse (base-disk-in-chain) unless " +
+        "allowBaseDisk is set. For a differencing VM, leave disks in place " +
+        "and use deleteDisk on its child.",
       arguments: DeleteArgsSchema,
       execute: deleteVm,
     },
