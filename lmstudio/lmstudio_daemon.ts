@@ -615,12 +615,16 @@ async function observe(
 /** LM Studio headless-daemon and loaded-model observation. */
 export const model = {
   type: "@jpisgeek/lmstudio/daemon",
-  version: "2026.09.05.1",
+  version: "2026.12.07.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.09.05.1",
     description:
       "Preserve daemon configuration while advancing its version; remote host values still require current loopback validation and are never silently redirected",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.07.1",
+    description: "No configuration change: release with a declared MIT license",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   resources: {

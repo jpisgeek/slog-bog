@@ -8,7 +8,7 @@ every device it has ever seen, including ones offline right now. One `device`
 resource per device, one `machine` per deduplicated host (NICs collapsed), one
 `inventory` roll-up.
 
-**Version** `2026.09.05.1` · **License** MIT · **Source**
+**Version** `2026.12.07.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/firewalla
 
 ## Install

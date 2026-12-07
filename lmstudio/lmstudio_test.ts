@@ -247,12 +247,15 @@ Deno.test("the two model types are distinct", () => {
 
 Deno.test("published models migrate existing arguments without mutation", () => {
   for (const model of [endpoint, probe]) {
-    assertEquals(model.version, "2026.09.05.1");
+    assertEquals(model.version, "2026.12.07.1");
     assertEquals(model.upgrades.map((upgrade) => upgrade.toVersion), [
       "2026.08.25.1",
+      "2026.09.05.1",
       model.version,
     ]);
-    for (const sourceVersion of ["2026.08.23.1", "2026.08.25.1"]) {
+    for (
+      const sourceVersion of ["2026.08.23.1", "2026.08.25.1", "2026.09.05.1"]
+    ) {
       const old = Object.freeze({ ...OK, timeoutSec: 30 });
       const applicable = model.upgrades.filter((upgrade) =>
         upgrade.toVersion > sourceVersion
@@ -266,7 +269,7 @@ Deno.test("published models migrate existing arguments without mutation", () => 
       assertEquals(model.globalArguments.safeParse(migrated).success, true);
     }
   }
-  assertEquals(daemon.version, "2026.09.05.1");
+  assertEquals(daemon.version, "2026.12.07.1");
   assertEquals(daemon.upgrades.at(-1)?.toVersion, daemon.version);
 });
 

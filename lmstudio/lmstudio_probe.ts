@@ -1694,7 +1694,7 @@ async function capabilities(
  */
 export const model = {
   type: "@jpisgeek/lmstudio/probe",
-  version: "2026.09.05.1",
+  version: "2026.12.07.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.08.25.1",
@@ -1704,6 +1704,10 @@ export const model = {
     toVersion: "2026.09.05.1",
     description:
       "Security hardening without renaming arguments or changing destinations; existing values are preserved and must pass current validation",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.07.1",
+    description: "No configuration change: release with a declared MIT license",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
 

@@ -1811,8 +1811,13 @@ async function syncDevices(
  */
 export const model = {
   type: "@jpisgeek/firewalla",
-  version: "2026.09.05.1",
+  version: "2026.12.07.1",
   globalArguments: GlobalArgsSchema,
+  upgrades: [{
+    toVersion: "2026.12.07.1",
+    description: "No configuration change: release with a declared MIT license",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
 
   checks: {
     "full-sync-prunes-departed-records": {
