@@ -495,6 +495,14 @@ with a fixed verdict: `vm-not-unique`, `vm-running-unconfirmed`,
 `pre-check-failed` for anything else. `remove-vm-failed` means `Remove-VM`
 itself failed. Only the verdict leaves the host.
 
+**After `delete`, run `discover` before trusting other records.** Swamp treats a
+method named `delete` as deleting the whole behavior's resources, so a
+successful `delete` of one VM marks every `vm`, `vmHost`, `vmSwitch` and
+`diskDelete` record of that behavior as deleted. On the host only the named VM
+is removed. Until the next `discover`, an expression such as `data.latest(...)`
+for another VM can read a record marked deleted. This is true of earlier
+versions too.
+
 **Names must identify one object.** PowerShell's `-Name` parameters accept
 wildcards, so `*` is a well-formed argument that means _every_ machine. Every
 name this model accepts is refused if it contains `*`, `?`, `[` or `]`, or the
