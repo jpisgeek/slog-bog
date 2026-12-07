@@ -200,8 +200,8 @@ const DeviceSchema = z.object({
   deviceType: z.string(),
   network: z.string(),
   /**
-   * Omitted when the MSP does not report it: unknown, not offline (Jason,
-   * 2026-12-07, gate-6 operator decision on 2026.12.07.1). The `online` tag
+   * Omitted when the MSP does not report it: unknown, not offline (operator
+   * decision, 2026-12-07, on the gate-6 review of 2026.12.07.1). The `online` tag
    * reads "unknown" for such a device.
    */
   online: z.boolean().optional(),
@@ -1226,7 +1226,7 @@ async function syncDevices(
     if (reservedFlag === undefined) reservedUnknown++;
     const routerFlag = raw.isRouter;
     // `online` absent is recorded as UNKNOWN: the key is left off the
-    // record, like the other unreported flags (Jason, 2026-12-07). It used to
+    // record, like the other unreported flags (operator decision, 2026-12-07). It used to
     // be recorded as offline so that a renamed field failed loud, but that
     // stored a claim nobody measured. The loud signal is now the warning
     // below and `inventory.onlineUnknown`, not a false outage.
@@ -1664,7 +1664,7 @@ async function syncDevices(
     pruneBlockedBy = baselineUnknown;
   }
 
-  // Gate-6 operator decision 4 (Jason, 2026-12-07): the roll-up says whether
+  // Operator decision, 2026-12-07 (gate-6 item 4): the roll-up says whether
   // it can be trusted. `representative` is judged on the evidence alone, NOT
   // on `forcePrune`: a forced prune is the operator vouching for a fetch the
   // guards doubted, and the record should still show that the guards doubted

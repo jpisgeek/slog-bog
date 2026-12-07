@@ -634,7 +634,7 @@ async function observe(
 /** LM Studio headless-daemon and loaded-model observation. */
 export const model = {
   type: "@jpisgeek/lmstudio/daemon",
-  version: "2026.12.07.1",
+  version: "2026.12.07.2",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.09.05.1",
@@ -644,6 +644,11 @@ export const model = {
   }, {
     toVersion: "2026.12.07.1",
     description: "No configuration change: release with a declared MIT license",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.07.2",
+    description:
+      "No configuration change: code comments no longer name a person",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   resources: {

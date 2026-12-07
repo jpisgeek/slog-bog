@@ -41,7 +41,7 @@ function isLoopbackHostname(hostname: string): boolean {
 }
 
 /**
- * Gate-6 operator decision (Jason, 2026-12-07): HTTPS by default. Plain HTTP
+ * Operator decision, 2026-12-07 (gate-6 item 2): HTTPS by default. Plain HTTP
  * is accepted without opt-in only for a loopback host -- the local end of an
  * ssh -L forward, a WireGuard or stunnel endpoint, or LM Studio on this
  * machine. Plain HTTP to any other host needs `allowInsecureHttp: true`,
@@ -920,7 +920,7 @@ async function health(
  */
 export const model = {
   type: "@jpisgeek/lmstudio/endpoint",
-  version: "2026.12.07.1",
+  version: "2026.12.07.2",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.08.25.1",
@@ -935,6 +935,11 @@ export const model = {
     toVersion: "2026.12.07.1",
     description:
       "Adds allowInsecureHttp (default false). Existing values are preserved; a plain http:// baseUrl to a non-loopback host now fails validation until allowInsecureHttp: true is set",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.07.2",
+    description:
+      "No configuration change: code comments no longer name a person",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
 

@@ -126,7 +126,7 @@ function isLoopbackHostname(hostname: string): boolean {
 }
 
 /**
- * Gate-6 operator decision (Jason, 2026-12-07): HTTPS by default. Plain HTTP
+ * Operator decision, 2026-12-07 (gate-6 item 2): HTTPS by default. Plain HTTP
  * is accepted without opt-in only for a loopback host -- the local end of an
  * ssh -L forward, a WireGuard or stunnel endpoint, or LM Studio on this
  * machine. Plain HTTP to any other host needs `allowInsecureHttp: true`,
@@ -859,8 +859,8 @@ function classifyHttpError(
   status: number,
   bodyText: string,
   /**
-   * false = the stored message is fixed text only (gate-6 operator decision
-   * 4, Jason 2026-12-07). The completion and capability probes send a
+   * false = the stored message is fixed text only (gate-6 item 4,
+   * operator decision, 2026-12-07). The completion and capability probes send a
    * caller prompt, and an endpoint can echo it inside its error body; the
    * body is still read to CLASSIFY, but none of it is stored.
    */
@@ -903,7 +903,7 @@ function classifyHttpError(
 
 /**
  * Embedding-probe statuses that describe the REQUEST, not the endpoint's
- * capability (gate-6 operator decision 5, Jason 2026-12-07). Each keeps its
+ * capability (gate-6 item 5, operator decision, 2026-12-07). Each keeps its
  * own kind and is never stored as `no_embedding_capability`.
  */
 const REQUEST_STATUS_KINDS: Record<number, { kind: string; what: string }> = {
@@ -1797,7 +1797,7 @@ async function capabilities(
  */
 export const model = {
   type: "@jpisgeek/lmstudio/probe",
-  version: "2026.12.07.1",
+  version: "2026.12.07.2",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.08.25.1",
@@ -1812,6 +1812,11 @@ export const model = {
     toVersion: "2026.12.07.1",
     description:
       "Adds allowInsecureHttp (default false). Existing values are preserved; a plain http:// baseUrl to a non-loopback host now fails validation until allowInsecureHttp: true is set",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.07.2",
+    description:
+      "No configuration change: code comments no longer name a person",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
 

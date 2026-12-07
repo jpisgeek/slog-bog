@@ -1301,7 +1301,7 @@ Deno.test('narrowing: the JSON string "false" is not a truthy boolean', async ()
 });
 
 Deno.test("narrowing: a device with no online field is recorded as unknown and reported", async () => {
-  // Jason, 2026-12-07: a missing presence signal is unknown, not offline.
+  // Operator decision, 2026-12-07: a missing presence signal is unknown, not offline.
   // The key is left off the record, the tag reads "unknown", the roll-up
   // counts it in onlineUnknown (not offline), and the log names the count.
   const m = mockCtx({});
@@ -2202,7 +2202,7 @@ Deno.test("gate-6 block 3: a blanked id cannot re-key a device and prune the old
   assertEquals(inventoryOf(m).invalidEntries, 1);
 });
 
-// Gate-6 operator decision 4 (Jason, 2026-12-07): the roll-up marks itself.
+// Operator decision, 2026-12-07 (gate-6 item 4): the roll-up marks itself.
 Deno.test("decision 4: a plausible full sync is representative, with no pruneBlockedBy", async () => {
   const m = await syncWith(
     [

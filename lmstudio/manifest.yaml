@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@jpisgeek/lmstudio"
-version: 2026.12.07.1
+version: 2026.12.07.2
 license: MIT
 description: >
   Probe and validate an OpenAI-compatible inference endpoint before you trust it.

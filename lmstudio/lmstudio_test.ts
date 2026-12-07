@@ -30,7 +30,7 @@ const OK = {
 // ---------------------------------------------------------------------------
 
 for (const [label, m] of [["endpoint", endpoint], ["probe", probe]] as const) {
-  // Gate-6 operator decision (Jason, 2026-12-07): HTTPS by default, plain
+  // Operator decision, 2026-12-07 (gate-6 item 2): HTTPS by default, plain
   // HTTP to loopback, remote plain HTTP only with allowInsecureHttp: true.
   Deno.test(`${label}: baseUrl accepts https and loopback http by default`, () => {
     for (
@@ -295,14 +295,20 @@ Deno.test("the two model types are distinct", () => {
 
 Deno.test("published models migrate existing arguments without mutation", () => {
   for (const model of [endpoint, probe]) {
-    assertEquals(model.version, "2026.12.07.1");
+    assertEquals(model.version, "2026.12.07.2");
     assertEquals(model.upgrades.map((upgrade) => upgrade.toVersion), [
       "2026.08.25.1",
       "2026.09.05.1",
+      "2026.12.07.1",
       model.version,
     ]);
     for (
-      const sourceVersion of ["2026.08.23.1", "2026.08.25.1", "2026.09.05.1"]
+      const sourceVersion of [
+        "2026.08.23.1",
+        "2026.08.25.1",
+        "2026.09.05.1",
+        "2026.12.07.1",
+      ]
     ) {
       const old = Object.freeze({ ...OK, timeoutSec: 30 });
       const applicable = model.upgrades.filter((upgrade) =>
@@ -317,7 +323,7 @@ Deno.test("published models migrate existing arguments without mutation", () => 
       assertEquals(model.globalArguments.safeParse(migrated).success, true);
     }
   }
-  assertEquals(daemon.version, "2026.12.07.1");
+  assertEquals(daemon.version, "2026.12.07.2");
   assertEquals(daemon.upgrades.at(-1)?.toVersion, daemon.version);
 });
 
@@ -2043,7 +2049,7 @@ Deno.test("daemon: injected success cannot contaminate a later production observ
 });
 
 // ---------------------------------------------------------------------------
-// Gate-6 operator decisions 4 and 5 (Jason, 2026-12-07).
+// Operator decision, 2026-12-07 (gate-6 items 4 and 5).
 // ---------------------------------------------------------------------------
 
 Deno.test("completion: an echoed prompt never reaches the stored error (decision 4)", async () => {
