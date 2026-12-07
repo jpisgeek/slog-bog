@@ -110,12 +110,15 @@ caveats: >-
   `ipReserved` is counted in `inventory.reservedUnknown` rather than folded
   into `inventory.reserved`, so a fleet whose reservation flag was never
   reported cannot render as the measured fact `reserved: 0`; `reserved` is a
-  count of measured reservations only. `online` is the
-  deliberate exception. It stays a required boolean and an absent value is
-  recorded as offline, because every consumer of this model asks a two-state
-  question and an absent presence signal should fail loudly (a fleet that
-  reports down gets looked at) rather than quietly green. A run that had to
-  do this logs a warning naming the count.
+  count of measured reservations only. `online` follows the same rule since
+  2026.12.07.2: an unreported value is unknown, never offline. The key is
+  left off the device record and the `online` tag reads `unknown`. A machine
+  is online when any interface is reported online, offline when every
+  interface is reported offline, and unknown otherwise. The roll-up counts
+  unknown devices in `inventory.onlineUnknown`, not in `offline`, so
+  `online + offline + onlineUnknown = total`. A run with unknown values logs
+  a warning naming the count. Consumers that test `online == false` for an
+  outage should also handle the key being absent.
   Each `/v2/devices` entry is parsed against a declared schema before use.
   `id`, `name`, `deviceType` and `network` are required; every other consumed
   field is optional but must have the right type when present. An entry that

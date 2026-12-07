@@ -199,7 +199,12 @@ const DeviceSchema = z.object({
   macVendor: z.string().optional(),
   deviceType: z.string(),
   network: z.string(),
-  online: z.boolean(),
+  /**
+   * Omitted when the MSP does not report it: unknown, not offline (Jason,
+   * 2026-12-07, gate-6 operator decision on 2026.12.07.1). The `online` tag
+   * reads "unknown" for such a device.
+   */
+  online: z.boolean().optional(),
   /**
    * Omitted, not `false`, when the MSP does not report the field — the same
    * rule `ip` follows above, and for a sharper reason. These used to be
@@ -248,6 +253,11 @@ const DeviceSchema = z.object({
  */
 type DeviceRecord = z.infer<typeof DeviceSchema>;
 
+/** Tag value for a three-state presence flag: "true", "false" or "unknown". */
+function onlineTag(v: boolean | undefined): string {
+  return v === undefined ? "unknown" : String(v);
+}
+
 /**
  * A physical/logical machine, collapsed from one or more Firewalla devices.
  * A multi-homed Mac shows up as several devices (one per NIC). It is one
@@ -271,7 +281,12 @@ const MachineSchema = z.object({
   macVendor: z.string().optional(),
   tier: z.string(),
   sshCandidate: z.boolean(),
-  online: z.boolean(),
+  /**
+   * true when any interface is reported online; false when every interface
+   * is reported offline; omitted when none is online and at least one is
+   * unknown.
+   */
+  online: z.boolean().optional(),
   networks: z.array(z.string()),
   interfaces: z.array(z.object({
     name: z.string(),
@@ -279,7 +294,8 @@ const MachineSchema = z.object({
     ip: z.string().optional(),
     mac: z.string(),
     network: z.string(),
-    online: z.boolean(),
+    /** Omitted when the MSP did not report this interface's presence. */
+    online: z.boolean().optional(),
   })),
   interfaceCount: z.number(),
   /** Omitted when no dependency is configured for this machine. */
@@ -299,8 +315,15 @@ const InventorySchema = z.object({
    * blocks pruning rather than opening it.
    */
   baselineTotal: z.number().optional(),
+  /** Devices reported online. */
   online: z.number(),
+  /** Devices reported offline. Measured only; unknown is not offline. */
   offline: z.number(),
+  /**
+   * Devices whose `online` field the MSP did not report. Counted here, not
+   * in `offline` (2026.12.07.2); `online + offline + onlineUnknown = total`.
+   */
+  onlineUnknown: z.number(),
   deep: z.number(),
   presence: z.number(),
   /** Devices the firewall reported as `ipReserved: true`. Measured only. */
@@ -1080,6 +1103,7 @@ async function syncDevices(
   // Counted, not logged per record: a systemic MSP field rename would
   // otherwise emit one warning line per device.
   let invalid = 0, missingOnline = 0, missingIsFirewalla = 0;
+  let offline = 0, onlineUnknown = 0;
   // Devices the MSP told us nothing about, as opposed to devices it told us
   // are unreserved. `reserved + reservedUnknown` is never assumed to be the
   // fleet: it is reported so a consumer can see that `reserved` is a floor.
@@ -1120,7 +1144,7 @@ async function syncDevices(
     macVendor: string | undefined;
     tier: string;
     sshCandidate: boolean;
-    online: boolean;
+    online: boolean | undefined;
     networks: Set<string>;
     interfaces: Array<
       {
@@ -1129,7 +1153,7 @@ async function syncDevices(
         ip: string | undefined;
         mac: string;
         network: string;
-        online: boolean;
+        online: boolean | undefined;
       }
     >;
   }>();
@@ -1177,8 +1201,8 @@ async function syncDevices(
     const dropped = isExcluded(rawName, g.exclude);
     if (dropped) excluded++;
 
-    // SECURITY-RELEVANT BOOLEAN, and the reason this is three-state where
-    // `online` below is deliberately two-state.
+    // SECURITY-RELEVANT BOOLEAN, and the reason this is three-state (as
+    // `online` below now is too).
     //
     // This was `optBool(raw.isFirewalla) ?? false`, which does not mean "we
     // do not know"; it means "we checked, and this is definitely not the
@@ -1201,19 +1225,13 @@ async function syncDevices(
     const reservedFlag = raw.ipReserved;
     if (reservedFlag === undefined) reservedUnknown++;
     const routerFlag = raw.isRouter;
-    // `online` absent is recorded as false, deliberately, and NOT made
-    // optional the way the traffic counters were. Every consumer of this
-    // model -- the machine-wide OR, the roll-up counts, the `online` tag,
-    // downstream CEL -- asks a two-state question, and a third state would
-    // have to be handled correctly in all of them or it is worse than useless.
-    // The direction of error matters too: reading an absent field as offline
-    // fails LOUD (the whole fleet reports down, alerts fire, someone looks)
-    // where reading it as online fails silent-and-green, which is the failure
-    // a presence tier exists to prevent. The count below names the reason in
-    // the log so the loud failure is diagnosable in one line.
+    // `online` absent is recorded as UNKNOWN: the key is left off the
+    // record, like the other unreported flags (Jason, 2026-12-07). It used to
+    // be recorded as offline so that a renamed field failed loud, but that
+    // stored a claim nobody measured. The loud signal is now the warning
+    // below and `inventory.onlineUnknown`, not a false outage.
     const onlineFlag = raw.online;
     if (onlineFlag === undefined) missingOnline++;
-    const isOnline = onlineFlag ?? false;
     const totalDownload = raw.totalDownload;
     const totalUpload = raw.totalUpload;
     const device: DeviceRecord = {
@@ -1228,7 +1246,7 @@ async function syncDevices(
       ...(raw.macVendor === undefined ? {} : { macVendor: raw.macVendor }),
       deviceType,
       network,
-      online: isOnline,
+      ...(onlineFlag === undefined ? {} : { online: onlineFlag }),
       // Spread rather than assigned, for the same reason the traffic counters
       // below are: an unreported flag leaves the key OFF the record entirely.
       // `ipReserved: undefined` would still be a present key, and a consumer
@@ -1259,7 +1277,9 @@ async function syncDevices(
 
     typeCounts[device.deviceType] = (typeCounts[device.deviceType] ?? 0) + 1;
     networks.add(network);
-    if (device.online) online++;
+    if (device.online === true) online++;
+    else if (device.online === false) offline++;
+    else onlineUnknown++;
     if (tier === "deep") deep++;
     // `=== true`, so that a device whose flag is unknown is counted in
     // `reservedUnknown` (above) rather than silently treated as unreserved.
@@ -1293,9 +1313,9 @@ async function syncDevices(
   }
   if (missingOnline > 0) {
     ctx.logger.warning(
-      "{n} device(s) had no usable `online` field and were recorded as " +
-        "offline. If that is most of the fleet, the MSP has probably " +
-        "renamed the field rather than everything having gone down.",
+      "{n} device(s) had no usable `online` field and were recorded with " +
+        'online unknown (key omitted, tag "unknown"). If that is most of ' +
+        "the fleet, the MSP has probably renamed the field.",
       { n: missingOnline },
     );
   }
@@ -1402,8 +1422,8 @@ async function syncDevices(
    * wired NIC (2) still outranks an online wireless one (1). Devices with no
    * address are not candidates at all.
    */
-  const ipRank = (name: string, isUp: boolean) =>
-    (isWired(name, g.wiredSuffixes) ? 2 : 0) + (isUp ? 1 : 0);
+  const ipRank = (name: string, isUp: boolean | undefined) =>
+    (isWired(name, g.wiredSuffixes) ? 2 : 0) + (isUp === true ? 1 : 0);
 
   let ambiguousGroups = 0;
   for (const stripped of [...byStripped.keys()].sort()) {
@@ -1459,7 +1479,13 @@ async function syncDevices(
         // OR across the cluster, as before. In an ambiguous group a cluster is
         // one device, so this is that device's own flag.
         sshCandidate: cluster.some((r) => r.device.sshCandidate),
-        online: cluster.some((r) => r.device.online),
+        // Three-state OR: any reported online wins; all reported offline is
+        // offline; otherwise (no online, at least one unknown) unknown.
+        online: cluster.some((r) => r.device.online === true)
+          ? true
+          : cluster.every((r) => r.device.online === false)
+          ? false
+          : undefined,
         networks: new Set(cluster.map((r) => r.device.network)),
         interfaces: cluster.map((r) => ({
           name: r.device.name,
@@ -1522,7 +1548,7 @@ async function syncDevices(
           tier: rec.device.tier,
           network: rec.device.network,
           deviceType: rec.device.deviceType,
-          online: String(rec.device.online),
+          online: onlineTag(rec.device.online),
           sshCandidate: String(rec.device.sshCandidate),
           // Empty for an excluded device: there is no machine resource to
           // point at any more, and a tag naming one that was never written is
@@ -1557,21 +1583,21 @@ async function syncDevices(
         ...(m.macVendor === undefined ? {} : { macVendor: m.macVendor }),
         tier: m.tier,
         sshCandidate: m.sshCandidate,
-        online: m.online,
+        ...(m.online === undefined ? {} : { online: m.online }),
         networks: [...m.networks].sort(),
         interfaces: m.interfaces.map((i) => ({
           name: i.name,
           ...(i.ip === undefined ? {} : { ip: i.ip }),
           mac: i.mac,
           network: i.network,
-          online: i.online,
+          ...(i.online === undefined ? {} : { online: i.online }),
         })),
         interfaceCount: m.interfaces.length,
         ...(dependsOn ? { dependsOn } : {}),
       }, {
         tags: {
           tier: m.tier,
-          online: String(m.online),
+          online: onlineTag(m.online),
           sshCandidate: String(m.sshCandidate),
           multiHomed: String(m.interfaces.length > 1),
           dependsOn: dependsOn ?? "",
@@ -1661,7 +1687,8 @@ async function syncDevices(
       total: counted,
       ...(baselineTotal === null ? {} : { baselineTotal }),
       online,
-      offline: counted - online,
+      offline,
+      onlineUnknown,
       deep,
       presence: counted - deep,
       reserved,
@@ -1873,11 +1900,16 @@ async function syncDevices(
  */
 export const model = {
   type: "@jpisgeek/firewalla",
-  version: "2026.12.07.1",
+  version: "2026.12.07.2",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.12.07.1",
     description: "No configuration change: release with a declared MIT license",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.07.2",
+    description:
+      "No configuration change: a missing online field is stored as unknown (key omitted) instead of false; inventory adds onlineUnknown",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
 
@@ -1924,7 +1956,8 @@ export const model = {
       description:
         "One record per device known to the Firewalla, including devices " +
         "that are currently offline. Tagged with tier, network, deviceType, " +
-        "online, and sshCandidate so workflow CEL can select subsets.",
+        "online (true, false or unknown), and sshCandidate so workflow CEL " +
+        "can select subsets.",
       schema: DeviceSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
@@ -1934,7 +1967,8 @@ export const model = {
         "One record per machine, collapsed from the device list so a " +
         "multi-homed host is checked once rather than once per NIC. This is " +
         "the correct source for generating an SSH fleet. Tagged with tier, " +
-        "online, sshCandidate, multiHomed, and dependsOn.",
+        "online (true, false or unknown), sshCandidate, multiHomed, and " +
+        "dependsOn.",
       schema: MachineSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,

@@ -1300,11 +1300,10 @@ Deno.test('narrowing: the JSON string "false" is not a truthy boolean', async ()
   assertEquals(inv.online, 0);
 });
 
-Deno.test("narrowing: a device with no online field is recorded offline and reported", async () => {
-  // The deliberate exception to "absent stays absent": `online` remains a
-  // required boolean because every consumer asks a two-state question, and
-  // reading an absent presence signal as offline fails loudly rather than
-  // silently green. The warning is what makes that loud failure diagnosable.
+Deno.test("narrowing: a device with no online field is recorded as unknown and reported", async () => {
+  // Jason, 2026-12-07: a missing presence signal is unknown, not offline.
+  // The key is left off the record, the tag reads "unknown", the roll-up
+  // counts it in onlineUnknown (not offline), and the log names the count.
   const m = mockCtx({});
   const raw = DEV({ id: "aa:bb:cc:dd:ee:01", name: "mystery" });
   delete raw.online;
@@ -1314,9 +1313,20 @@ Deno.test("narrowing: a device with no online field is recorded offline and repo
   } finally {
     f.restore();
   }
-  assertEquals(m.written.find((w) => w.spec === "device")!.data.online, false);
+  const dev = m.written.find((w) => w.spec === "device")!;
   assertEquals(
-    m.warnings.some((w) => w.includes("`online`")),
+    "online" in dev.data,
+    false,
+    "unknown must not be stored as false",
+  );
+  assertEquals((dev.opts?.tags as Record<string, string>).online, "unknown");
+  const mach = m.written.find((w) => w.spec === "machine")!;
+  assertEquals("online" in mach.data, false);
+  assertEquals((mach.opts?.tags as Record<string, string>).online, "unknown");
+  const inv = m.written.find((w) => w.spec === "inventory")!.data;
+  assertEquals([inv.online, inv.offline, inv.onlineUnknown], [0, 0, 1]);
+  assertEquals(
+    m.warnings.some((w) => w.includes("`online`") && w.includes("unknown")),
     true,
     "an absent presence signal must name itself in the log",
   );
@@ -2262,4 +2272,56 @@ Deno.test("decision 4: forcePrune prunes but a doubtful fetch stays unrepresenta
   assertEquals(m.deleted.includes("device-gone-33333333"), true, "forced");
   assertEquals(inventoryOf(m).representative, false);
   assertEquals("pruneBlockedBy" in inventoryOf(m), false, "pruning did run");
+});
+
+Deno.test("online unknown: machine presence is three-state across interfaces", async () => {
+  const nic = (name: string, mac: string, online: boolean | undefined) => {
+    const d = DEV({ id: mac, name, network: "LAN" });
+    if (online === undefined) delete d.online;
+    else d.online = online;
+    return d;
+  };
+  const cases: [string, (boolean | undefined)[], boolean | undefined][] = [
+    ["any online wins over unknown", [true, undefined], true],
+    ["all offline is offline", [false, false], false],
+    ["offline plus unknown is unknown", [false, undefined], undefined],
+    ["all unknown is unknown", [undefined, undefined], undefined],
+  ];
+  for (const [label, flags, want] of cases) {
+    const m = await syncWith([
+      nic("box-eth", "aa:bb:cc:dd:ee:01", flags[0]),
+      nic("box-wifi", "aa:bb:cc:dd:ee:02", flags[1]),
+    ]);
+    const mach = m.written.filter((w) => w.spec === "machine");
+    assertEquals(mach.length, 1, label);
+    assertEquals(mach[0].data.online, want, label);
+    assertEquals(
+      (mach[0].opts?.tags as Record<string, string>).online,
+      want === undefined ? "unknown" : String(want),
+      label,
+    );
+    const ifaces = mach[0].data.interfaces as Record<string, unknown>[];
+    for (const [k, f] of flags.entries()) {
+      assertEquals("online" in ifaces[k], f !== undefined, `${label} nic ${k}`);
+    }
+  }
+});
+
+Deno.test("online unknown: roll-up counts add up and unknown is never offline", async () => {
+  const a = DEV({ id: "aa:bb:cc:dd:ee:01", name: "a", online: true });
+  const b = DEV({ id: "aa:bb:cc:dd:ee:02", name: "b", online: false });
+  const c = DEV({ id: "aa:bb:cc:dd:ee:03", name: "c" });
+  delete c.online;
+  const m = await syncWith([a, b, c]);
+  const inv = inventoryOf(m);
+  assertEquals([inv.online, inv.offline, inv.onlineUnknown], [1, 1, 1]);
+  assertEquals(
+    Number(inv.online) + Number(inv.offline) + Number(inv.onlineUnknown),
+    inv.total,
+  );
+});
+
+Deno.test("online unknown: the model version and upgrade chain end at 2026.12.07.2", () => {
+  assertEquals(model.version, "2026.12.07.2");
+  assertEquals(model.upgrades.at(-1)!.toVersion, model.version);
 });

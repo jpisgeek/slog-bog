@@ -8,7 +8,7 @@ every device it has ever seen, including ones offline right now. One `device`
 resource per device, one `machine` per deduplicated host (NICs collapsed), one
 `inventory` roll-up.
 
-**Version** `2026.12.07.1` · **License** MIT · **Source**
+**Version** `2026.12.07.2` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/firewalla
 
 ## Install
@@ -59,11 +59,11 @@ sync, or one whose device count looks unrepresentative, does not.
 
 ### Data written
 
-| resource    | lifetime | fields                                                                                                                                                                                                                                                                                      | description                                                                                                                                                                                                                                       |
-| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `device`    | infinite | `id`, `gid`, `name`, `ip`, `mac`, `macVendor`, `deviceType`, `network`, `online`, `ipReserved`, `isRouter`, `isFirewalla`, `totalDownload`, `totalUpload`, `tier`, `sshCandidate`, `excluded`                                                                                               | One record per device known to the Firewalla, including devices that are currently offline. Tagged with tier, network, deviceType, online, and sshCandidate so workflow CEL can select subsets.                                                   |
-| `machine`   | infinite | `name`, `primaryIp`, `deviceType`, `macVendor`, `tier`, `sshCandidate`, `online`, `networks`, `interfaces`, `interfaceCount`, `dependsOn`                                                                                                                                                   | One record per machine, collapsed from the device list so a multi-homed host is checked once rather than once per NIC. This is the correct source for generating an SSH fleet. Tagged with tier, online, sshCandidate, multiHomed, and dependsOn. |
-| `inventory` | infinite | `mspDomain`, `total`, `baselineTotal`, `online`, `offline`, `deep`, `presence`, `reserved`, `reservedUnknown`, `invalidEntries`, `representative`, `pruneBlockedBy`, `skippedByNetwork`, `excludedNetworks`, `machines`, `sshCandidates`, `excluded`, `networks`, `deviceTypes`, `syncedAt` | Single roll-up of the most recent sync: totals by tier and state, the network list, and a deviceType histogram.                                                                                                                                   |
+| resource    | lifetime | fields                                                                                                                                                                                                                                                                                                       | description                                                                                                                                                                                                                                                                |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `device`    | infinite | `id`, `gid`, `name`, `ip`, `mac`, `macVendor`, `deviceType`, `network`, `online`, `ipReserved`, `isRouter`, `isFirewalla`, `totalDownload`, `totalUpload`, `tier`, `sshCandidate`, `excluded`                                                                                                                | One record per device known to the Firewalla, including devices that are currently offline. Tagged with tier, network, deviceType, online (true, false or unknown), and sshCandidate so workflow CEL can select subsets.                                                   |
+| `machine`   | infinite | `name`, `primaryIp`, `deviceType`, `macVendor`, `tier`, `sshCandidate`, `online`, `networks`, `interfaces`, `interfaceCount`, `dependsOn`                                                                                                                                                                    | One record per machine, collapsed from the device list so a multi-homed host is checked once rather than once per NIC. This is the correct source for generating an SSH fleet. Tagged with tier, online (true, false or unknown), sshCandidate, multiHomed, and dependsOn. |
+| `inventory` | infinite | `mspDomain`, `total`, `baselineTotal`, `online`, `offline`, `onlineUnknown`, `deep`, `presence`, `reserved`, `reservedUnknown`, `invalidEntries`, `representative`, `pruneBlockedBy`, `skippedByNetwork`, `excludedNetworks`, `machines`, `sshCandidates`, `excluded`, `networks`, `deviceTypes`, `syncedAt` | Single roll-up of the most recent sync: totals by tier and state, the network list, and a deviceType histogram.                                                                                                                                                            |
 
 ## Example
 
@@ -153,23 +153,27 @@ warning names the count, which is the loud direction of failure. An unknown
 `ipReserved` is counted in `inventory.reservedUnknown` rather than folded into
 `inventory.reserved`, so a fleet whose reservation flag was never reported
 cannot render as the measured fact `reserved: 0`; `reserved` is a count of
-measured reservations only. `online` is the deliberate exception. It stays a
-required boolean and an absent value is recorded as offline, because every
-consumer of this model asks a two-state question and an absent presence signal
-should fail loudly (a fleet that reports down gets looked at) rather than
-quietly green. A run that had to do this logs a warning naming the count. Each
-`/v2/devices` entry is parsed against a declared schema before use. `id`,
-`name`, `deviceType` and `network` are required; every other consumed field is
-optional but must have the right type when present. An entry that is not an
-object, lacks a required field, or has a mistyped field is skipped, never
-written with a placeholder, and counted in `inventory.invalidEntries`. Any
-invalid entry blocks pruning for that run, even with `forcePrune`, because a
-record whose entry was rejected is absent for a reason other than departure; the
-pruning baseline is not moved either, `representative` is false, and
-`pruneBlockedBy` names the count. An unreported `macVendor` leaves the key off
-the device and machine records. A field the MSP _adds_ is stripped, not treated
-as an error: an inventory model going dark because the vendor shipped a new
-attribute would be a worse failure than the one strict parsing prevents.
+measured reservations only. `online` follows the same rule since 2026.12.07.2:
+an unreported value is unknown, never offline. The key is left off the device
+record and the `online` tag reads `unknown`. A machine is online when any
+interface is reported online, offline when every interface is reported offline,
+and unknown otherwise. The roll-up counts unknown devices in
+`inventory.onlineUnknown`, not in `offline`, so
+`online + offline + onlineUnknown = total`. A run with unknown values logs a
+warning naming the count. Consumers that test `online == false` for an outage
+should also handle the key being absent. Each `/v2/devices` entry is parsed
+against a declared schema before use. `id`, `name`, `deviceType` and `network`
+are required; every other consumed field is optional but must have the right
+type when present. An entry that is not an object, lacks a required field, or
+has a mistyped field is skipped, never written with a placeholder, and counted
+in `inventory.invalidEntries`. Any invalid entry blocks pruning for that run,
+even with `forcePrune`, because a record whose entry was rejected is absent for
+a reason other than departure; the pruning baseline is not moved either,
+`representative` is false, and `pruneBlockedBy` names the count. An unreported
+`macVendor` leaves the key off the device and machine records. A field the MSP
+_adds_ is stripped, not treated as an error: an inventory model going dark
+because the vendor shipped a new attribute would be a worse failure than the one
+strict parsing prevents.
 
 ## Security
 
