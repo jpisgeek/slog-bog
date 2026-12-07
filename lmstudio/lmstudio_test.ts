@@ -2101,9 +2101,14 @@ Deno.test("embedding: 408/409/413/422 keep distinct kinds, never no_embedding_ca
   const expected: Record<number, string> = {
     408: "request_timeout",
     409: "conflict",
-    413: "input_rejected",
-    422: "input_rejected",
+    413: "payload_too_large",
+    422: "unprocessable_input",
   };
+  assertEquals(
+    new Set(Object.values(expected)).size,
+    4,
+    "each status keeps its own kind",
+  );
   for (const [status, kind] of Object.entries(expected)) {
     const { written, calls } = await runEmbedding([
       () => new Response("request problem", { status: Number(status) }),

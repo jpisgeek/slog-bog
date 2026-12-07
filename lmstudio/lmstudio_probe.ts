@@ -300,7 +300,7 @@ const EmbeddingProbeSchema = z.object({
   dimensionKnown: z.boolean(),
   latencyMs: z.number(),
   httpStatus: z.number(),
-  /** "" | "model_not_found" | "no_embedding_capability" | "rate_limited" | "server_error" | "request_timeout" (HTTP 408) | "conflict" (HTTP 409) | "input_rejected" (HTTP 413/422) | "empty_response" | "malformed_response" | "unreachable" | "timeout" | "http_error" -- "unauthorized" and cancellation are never stored here; both throw instead (see chatCompletion/embedding). "rate_limited" and "server_error" are deliberately NOT folded into "no_embedding_capability": they mean the endpoint never answered the capability question, not that it answered no. */
+  /** "" | "model_not_found" | "no_embedding_capability" | "rate_limited" | "server_error" | "request_timeout" (HTTP 408) | "conflict" (HTTP 409) | "payload_too_large" (HTTP 413) | "unprocessable_input" (HTTP 422) | "empty_response" | "malformed_response" | "unreachable" | "timeout" | "http_error" -- "unauthorized" and cancellation are never stored here; both throw instead (see chatCompletion/embedding). "rate_limited" and "server_error" are deliberately NOT folded into "no_embedding_capability": they mean the endpoint never answered the capability question, not that it answered no. */
   errorKind: z.string(),
   error: z.string(),
   checkedAt: z.string(),
@@ -1389,14 +1389,14 @@ async function embedding(
           errorKind = "conflict";
           error = `endpoint reported a conflict (HTTP 409), so embedding ` +
             `support is unmeasured: ${c.message}`;
-        } else if (
-          c.kind === "http_error" &&
-          (response.status === 413 || response.status === 422)
-        ) {
-          errorKind = "input_rejected";
-          error = `endpoint rejected the probe input (HTTP ` +
-            `${response.status}), so embedding support is unmeasured: ` +
-            `${c.message}`;
+        } else if (c.kind === "http_error" && response.status === 413) {
+          errorKind = "payload_too_large";
+          error = `endpoint refused the probe input as too large (HTTP ` +
+            `413), so embedding support is unmeasured: ${c.message}`;
+        } else if (c.kind === "http_error" && response.status === 422) {
+          errorKind = "unprocessable_input";
+          error = `endpoint could not process the probe input (HTTP 422), ` +
+            `so embedding support is unmeasured: ${c.message}`;
         } else if (c.kind === "http_error") {
           errorKind = "no_embedding_capability";
           error = `endpoint likely has no embedding model loaded: ${c.message}`;

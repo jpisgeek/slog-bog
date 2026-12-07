@@ -213,11 +213,12 @@ the embedding probe a rate limit or a 5xx that survives the retry is recorded as
 `rate_limited` / `server_error`, never as `no_embedding_capability` -- the
 endpoint declined to answer the capability question rather than answering no.
 Statuses that describe the request rather than the endpoint keep their own
-kinds: 408 is `request_timeout`, 409 is `conflict`, and 413 and 422 are
-`input_rejected`; none of them is stored as a capability finding. Every other
-non-2xx (for example 400, 405 or 501) is labelled `no_embedding_capability`, on
-the assumption that an endpoint which understood the request and refused it has
-no embedding model loaded; read `httpStatus` alongside the label.
+kinds: 408 is `request_timeout`, 409 is `conflict`, 413 is `payload_too_large`,
+and 422 is `unprocessable_input`; none of them is stored as a capability
+finding. Every other non-2xx (for example 400, 405 or 501) is labelled
+`no_embedding_capability`, on the assumption that an endpoint which understood
+the request and refused it has no embedding model loaded; read `httpStatus`
+alongside the label.
 
 Probe instance names are `<method>-<slug-of-model-id>-<128-bit hash>`, so look
 them up after a run. The hash widened and the slug became bounded in this

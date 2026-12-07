@@ -578,6 +578,19 @@ Deno.test("prune: an unreadable previous roll-up refuses to prune", async () => 
     true,
     "and the refusal, with its reason, has to be visible",
   );
+  // Gate-6 decision 4 (r4 check): the roll-up marks itself, and the stored
+  // reason is fixed text -- the driver's message stays in the log.
+  const inv = m.written.find((w) => w.spec === "inventory")!.data;
+  assertEquals(inv.representative, false);
+  assertEquals(
+    inv.pruneBlockedBy,
+    "the previous inventory roll-up could not be read",
+  );
+  assertEquals(
+    JSON.stringify(inv).includes("temporarily unavailable"),
+    false,
+    "exception text reached a stored resource",
+  );
 });
 
 Deno.test("prune: a filtered sync does not move the pruning baseline", async () => {

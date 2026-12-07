@@ -1016,9 +1016,14 @@ async function syncDevices(
     }
   } catch (e) {
     previousTotal = null;
-    baselineUnknown = `the previous inventory roll-up could not be read: ${
-      redact((e as Error).message)
-    }`;
+    // Fixed text only: this reason is stored in `inventory.pruneBlockedBy`,
+    // and a datastore driver's message is foreign text. The detail goes to
+    // the log, screened and redacted, and never into a resource.
+    baselineUnknown = "the previous inventory roll-up could not be read";
+    ctx.logger.warning(
+      "could not read the previous inventory roll-up: {detail}",
+      { detail: redact((e as Error).message) },
+    );
   }
 
   /** Wraps writeResource failures with which resource was being written. */
