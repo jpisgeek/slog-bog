@@ -621,7 +621,7 @@ const CREATE_WITH_GUEST = {
 
 Deno.test("STDIN_LAUNCHER is a fixed, ASCII, secret-free reader of stdin", () => {
   assertMatch(STDIN_LAUNCHER, ASCII_ONLY);
-  assertStringIncludes(STDIN_LAUNCHER, "[Console]::In.ReadToEnd()");
+  assertStringIncludes(STDIN_LAUNCHER, "[Console]::In.ReadLine()");
   assertStringIncludes(STDIN_LAUNCHER, "ConvertFrom-Json");
   assertFalse(STDIN_LAUNCHER.includes(PASSWORD));
 });
@@ -722,12 +722,12 @@ Deno.test("request builders refuse what the schemas refuse", () => {
 // ---------------------------------------------------------------------------
 // Revision 2: deleteDisk.
 //
-// The existing `delete` treats a VM's whole disk chain as VM-owned, so with
-// deleteDisks it would remove the golden parent of a differencing VM (or
-// refuse outright when another VM shares it). `delete` keeps that reviewed
-// contract unchanged. A VM made by createVm is removed with deleteDisks false,
-// and its run-owned child disk is removed by deleteDisk, whose defaults refuse
-// base disks, so a golden image cannot go through it by accident.
+// With deleteDisks, `delete` refuses (base-disk-in-chain) when the VM's disk
+// chain leads to a parent that is not the VM's own, such as the golden parent
+// of a differencing VM, unless allowBaseDisk is set. A VM made by createVm is
+// removed with deleteDisks false, and its run-owned child disk is removed by
+// deleteDisk, whose defaults refuse base disks, so a golden image cannot go
+// through it by accident.
 // ---------------------------------------------------------------------------
 
 const CHILD = "C:\\source\\e2e-win01\\e2e-win01.vhdx";

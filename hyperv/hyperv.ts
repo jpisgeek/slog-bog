@@ -841,7 +841,7 @@ export const SECRET_DATA_KEYS = [
 export const STDIN_LAUNCHER = `$ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$raw = [Console]::In.ReadToEnd()
+$raw = [Console]::In.ReadLine()
 Add-Type -AssemblyName System.Web.Extensions
 $json = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
 $json.MaxJsonLength = [int]::MaxValue
@@ -864,9 +864,16 @@ foreach ($key in $lifted.Keys) {
 
 type StdinRequest = { script: string; data: unknown };
 
-/** Serialize one request without a byte order mark. */
+/**
+ * Serialize one request as a single line, without a byte order mark.
+ *
+ * The launcher reads one line, not to the end of input: Windows OpenSSH does
+ * not always pass stdin's end to the remote PowerShell for requests of about
+ * 6 KB and up, so a read to the end can wait forever. JSON.stringify escapes
+ * every newline inside the request, so the only newline is the final one.
+ */
 export function stdinRequest(script: string, data: unknown): string {
-  return JSON.stringify({ script, data });
+  return JSON.stringify({ script, data }) + "\n";
 }
 
 /** Use the fixed command line for every stdin request. */

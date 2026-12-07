@@ -247,6 +247,10 @@ globalArguments:
 - **`deleteDisk` on a dynamic base disk no longer reports a completed delete as
   a failure.** Get-VHD reports "no parent" as an empty `ParentPath`, which the
   reply check used to reject.
+- **Requests over stdin no longer hang.** Windows OpenSSH did not always pass
+  the end of stdin to PowerShell for requests of about 6 KB and up, so
+  `provisionWindows`, `createVm`, `guestExec` and `delete` could wait until they
+  timed out. The launcher now reads one newline-terminated line.
 
 **Windows guest (`provisionWindows`).** One run creates the VM, boots it, waits
 for first-boot setup, and sets the administrator password:

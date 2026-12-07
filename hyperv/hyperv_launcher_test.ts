@@ -21,6 +21,7 @@ import {
   provisionWindowsRequest,
   SECRET_DATA_KEYS,
   STDIN_LAUNCHER,
+  stdinRequest,
 } from "./hyperv.ts";
 
 const ADMIN_FIXTURE = "Fixture-Admin-Value-42!";
@@ -113,7 +114,8 @@ Deno.test("the launcher lifts exactly SECRET_DATA_KEYS", () => {
 
 Deno.test("the launcher stays within the pinned acceptance constraints", () => {
   assertMatch(STDIN_LAUNCHER, /^[\x00-\x7f]*$/);
-  assertStringIncludes(STDIN_LAUNCHER, "[Console]::In.ReadToEnd()");
+  assertStringIncludes(STDIN_LAUNCHER, "[Console]::In.ReadLine()");
+  assertFalse(STDIN_LAUNCHER.includes("ReadToEnd"));
   assertStringIncludes(STDIN_LAUNCHER, "ConvertFrom-Json");
   for (const f of [...forms(ADMIN_FIXTURE), ...forms(OTP)]) {
     assertFalse(STDIN_LAUNCHER.includes(f));
@@ -206,4 +208,30 @@ Deno.test("scripts read the lifted fields only through .NET, and never pass $Dat
   // and every other use reads a single field.
   const whole = code.filter((l) => /\$Data(?![.\w])/.test(l));
   assertEquals(whole.map((l) => l.trim()), ["$Data = $request.data"]);
+});
+
+// Found on the host run, 2026-12-06: Windows OpenSSH did not always pass the
+// end of stdin to PowerShell for requests of about 6 KB and up, so a launcher
+// that read to the end waited forever. The launcher reads one line, so every
+// request must be exactly one line that ends in a newline.
+Deno.test("every stdin request is exactly one line", () => {
+  const tricky = "a\nb\r\nc\rd\u2028e\u2029f\u0085g";
+  const requests = [
+    stdinRequest(tricky, { s: tricky, n: [tricky] }),
+    stdinRequest("x".repeat(60_000), {}),
+  ];
+  const provision = provisionWindowsRequest(
+    { ...VM, guest: GUEST },
+    OTP,
+    NONCE,
+  );
+  requests.push(stdinRequest(provision.script, provision.data));
+  for (const r of requests) {
+    assert(r.endsWith("\n"), "request must end in a newline");
+    const body = r.slice(0, -1);
+    // .NET TextReader.ReadLine ends a line at CR, LF or CRLF only.
+    assertFalse(/[\r\n]/.test(body), "a line break inside the request");
+    assertEquals(JSON.parse(body), JSON.parse(r));
+  }
+  assertEquals(JSON.parse(requests[0]).script, tricky);
 });
