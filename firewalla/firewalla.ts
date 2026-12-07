@@ -1416,9 +1416,11 @@ async function syncDevices(
    * a MAX over the group rather than a sequence of pairwise updates whose
    * outcome depended on the order the updates arrived in.
    *
-   * Strongest first: wired beats wireless, then online beats offline, then any
-   * address beats none. Wired is worth 2 and online 1 precisely so that a
-   * wired address is only ever displaced by another wired one -- an offline
+   * Strongest first: wired beats wireless, then a NIC reported online beats
+   * one that is not (reported offline and unknown rank the same: only an
+   * explicit `online: true` earns the bonus), then any address beats none.
+   * Wired is worth 2 and reported-online 1 precisely so that a wired address
+   * is only ever displaced by another wired one -- an offline or unknown
    * wired NIC (2) still outranks an online wireless one (1). Devices with no
    * address are not candidates at all.
    */
