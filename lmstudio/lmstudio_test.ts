@@ -547,6 +547,8 @@ Deno.test("daemon: a directly named remote host is refused, loopback is not", ()
       "localhost:",
       "localhost:abc",
       "localhost:99999",
+      "localhost:0000",
+      "localhost:0065536",
       "127.0.0.1:0",
       "127.0.0.1/evil",
       "localhost?x",
@@ -573,6 +575,9 @@ Deno.test("daemon: a directly named remote host is refused, loopback is not", ()
       "[::1]:1234",
       "[::1]:65535",
       "127.0.0.1:1",
+      // Zero-padded ports name the same decimal port and passed before.
+      "[::1]:001234",
+      "localhost:001234",
     ]
   ) {
     assertEquals(

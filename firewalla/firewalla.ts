@@ -614,18 +614,21 @@ function unwrapDevices(payload: unknown): unknown[] {
  * invalid. An invalid entry is counted, never written, and it blocks pruning
  * (see `invalidEntries`).
  *
- * Required: `id`, `name`, `deviceType` (non-empty strings) and `network` (a
- * non-empty string or `{ name }`). There are no placeholders for them
+ * Required: `id`, `name`, `deviceType` (strings with non-whitespace content)
+ * and `network` (such a string, or `{ name }` with one). There are no placeholders for them
  * (gate-6 block 2): an entry without one is invalid, not "(unnamed)".
- * Optional: everything else. `null` and `""` on an optional text field mean
+ * Optional: everything else. `null`, `""` and whitespace-only text mean
  * "not reported" and leave the key off the record. Booleans accept JSON
  * booleans and the strings "true"/"false" (some MSP builds send strings);
  * counters accept finite numbers and numeric strings, for the same reason.
  * Numbers are NOT accepted where text is expected.
  */
-const MspText = z.string().min(1);
+// Required text must carry non-whitespace content: a blank `id` would pass
+// as an identity, write a different resource name and let the old record be
+// pruned as departed.
+const MspText = z.string().refine((s) => s.trim() !== "");
 const MspOptText = z.string().nullish().transform((v) =>
-  v === null || v === undefined || v === "" ? undefined : v
+  v === null || v === undefined || v.trim() === "" ? undefined : v
 );
 const MspBool = z.union([
   z.boolean(),

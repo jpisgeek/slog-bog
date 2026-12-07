@@ -22,7 +22,9 @@ import { z } from "npm:zod@4";
  * refused, so nothing unchecked ever reaches `lms --host`.
  */
 function isValidPort(port: string): boolean {
-  if (!/^\d{1,5}$/.test(port)) return false;
+  // Decimal digits only; leading zeros are allowed (`001234` is port 1234),
+  // so the range check is on the value, not on the digit count.
+  if (!/^\d+$/.test(port)) return false;
   const n = Number(port);
   return n >= 1 && n <= 65535;
 }

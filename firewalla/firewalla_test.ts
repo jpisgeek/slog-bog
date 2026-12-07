@@ -2062,7 +2062,7 @@ Deno.test("gate-6 block 1: documented loose encodings still parse", async () => 
 
 Deno.test("gate-6 block 2: a missing required field is invalid, never a placeholder", async () => {
   for (const field of ["id", "name", "deviceType", "network"]) {
-    for (const value of [undefined, ""]) {
+    for (const value of [undefined, "", "   ", "\t\n"]) {
       const entry = DEV();
       if (value === undefined) delete entry[field];
       else entry[field] = value;
@@ -2151,4 +2151,30 @@ Deno.test("gate-6 block 3: a fully valid response still prunes", async () => {
   );
   assertEquals(m.deleted.includes("device-gone-33333333"), true);
   assertEquals(inventoryOf(m).invalidEntries, 0);
+});
+
+Deno.test("gate-6 block 2: a whitespace-only network name is invalid", async () => {
+  const m = await syncWith([DEV({ network: { name: "  " } })]);
+  assertEquals(devicesOf(m).length, 0);
+  assertEquals(inventoryOf(m).invalidEntries, 1);
+});
+
+Deno.test("gate-6 block 3: a blanked id cannot re-key a device and prune the old record", async () => {
+  // r2 check: a whitespace id used to pass, write a new identity, and leave
+  // invalidEntries at 0, so the stored record became a prune candidate.
+  const m = await syncWith(
+    [
+      DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" }),
+      DEV({ id: "aa:bb:cc:dd:ee:02", name: "b" }),
+      DEV({ id: "   ", name: "c" }),
+    ],
+    {
+      stored: {
+        "device-gone-33333333": { name: "c" },
+        inventory: { total: 3, baselineTotal: 3 },
+      },
+    },
+  );
+  assertEquals(m.deleted, []);
+  assertEquals(inventoryOf(m).invalidEntries, 1);
 });
