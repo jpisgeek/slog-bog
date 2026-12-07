@@ -215,7 +215,8 @@ endpoint declined to answer the capability question rather than answering no.
 Statuses that describe the request rather than the endpoint keep their own
 kinds: 408 is `request_timeout`, 409 is `conflict`, 413 is `payload_too_large`,
 and 422 is `unprocessable_input`; none of them is stored as a capability
-finding. Every other non-2xx (for example 400, 405 or 501) is labelled
+finding. Every other 4xx that is not an auth failure (401/403, thrown) or an
+unknown model (`model_not_found`), for example 400 or 405, is labelled
 `no_embedding_capability`, on the assumption that an endpoint which understood
 the request and refused it has no embedding model loaded; read `httpStatus`
 alongside the label.
