@@ -323,6 +323,19 @@ const InventorySchema = z.object({
    * rejected is absent from this run for a reason that is not departure.
    */
   invalidEntries: z.number(),
+  /**
+   * True only for a full, unfiltered sync whose fetch passed every
+   * plausibility guard (non-empty, not below the shrink floor, readable
+   * baseline, no invalid entries). Judged on the evidence, not on
+   * `forcePrune`. A consumer must check this before reading a drop in `total`
+   * as a real decommission (gate-6 operator decision 4, 2026-12-07).
+   */
+  representative: z.boolean(),
+  /**
+   * Why departed records were NOT pruned this run; omitted when pruning ran.
+   * Fixed text built by this model, never vendor text.
+   */
+  pruneBlockedBy: z.string().optional(),
   skippedByNetwork: z.number(),
   excludedNetworks: z.array(z.string()),
   machines: z.number(),
@@ -1563,24 +1576,11 @@ async function syncDevices(
   }
 
   // The roll-up is written unconditionally, INCLUDING on a run the prune
-  // guards below judge unrepresentative. That is a deliberate trade and the
-  // review classes it operator-decision, so it is recorded here rather than
-  // changed:
-  //
-  //   Cost: a shrunken or empty fetch overwrites `inventory` with reduced
-  //   counts. A consumer reading the resource cannot tell that from a real
-  //   decommission; only the warning in the log says the fetch looked wrong.
-  //
-  //   Why it is still right for this model: `inventory` is a roll-up of THIS
-  //   run, and `syncedAt` dates it. Retaining the previous roll-up would put a
-  //   number in the datastore that describes a sync that did not happen and
-  //   pair it with a fresh timestamp, which is a worse lie than a low count.
-  //   Failing the method would throw away a device list that is usually fine.
-  //
-  // The honest alternative is a `representative` field consumers must check.
-  // That is a schema addition every downstream reader has to adopt, so it is
-  // the operator's call, not this file's -- and the trade is stated in the
-  // README rather than left for a reader to discover from the logs.
+  // guards below judge unrepresentative: it is a roll-up of THIS run, dated by
+  // `syncedAt`, and retaining the previous one would describe a sync that did
+  // not happen. Since 2026.12.07.1 it also carries `representative` and
+  // `pruneBlockedBy` (gate-6 operator decision 4), so a consumer can tell a
+  // doubtful fetch from a real decommission without reading the log.
   const counted = deviceCount;
 
   // Plausibility guards, evaluated here rather than beside the prune pass
@@ -1631,6 +1631,25 @@ async function syncDevices(
     pruneBlockedBy = baselineUnknown;
   }
 
+  // Gate-6 operator decision 4 (Jason, 2026-12-07): the roll-up says whether
+  // it can be trusted. `representative` is judged on the evidence alone, NOT
+  // on `forcePrune`: a forced prune is the operator vouching for a fetch the
+  // guards doubted, and the record should still show that the guards doubted
+  // it. `pruneBlockedBy` is the reason pruning did not run, or absent when it
+  // did.
+  const guardDoubt = invalid > 0
+    ? pruneBlockedBy
+    : deviceCount === 0
+    ? "this run wrote no device records"
+    : previousTotal !== null && deviceCount < shrinkFloor
+    ? "device count is below the shrink floor"
+    : baselineUnknown;
+  const representative = fullSync && guardDoubt === null;
+  const pruneReason = !fullSync
+    ? "filtered sync (tier or network): only part of the fleet was " +
+      "fetched, so pruning does not apply"
+    : pruneBlockedBy;
+
   handles.push(
     await writeOrThrow("inventory", "inventory", {
       mspDomain: domain,
@@ -1646,6 +1665,8 @@ async function syncDevices(
       // healthy-looking measured fact `reserved: 0`.
       reservedUnknown,
       invalidEntries: invalid,
+      representative,
+      ...(pruneReason === null ? {} : { pruneBlockedBy: pruneReason }),
       skippedByNetwork: skippedNetworks,
       excludedNetworks: g.excludeNetworks,
       machines: machines.size,

@@ -30,11 +30,19 @@ const OK = {
 // ---------------------------------------------------------------------------
 
 for (const [label, m] of [["endpoint", endpoint], ["probe", probe]] as const) {
-  Deno.test(`${label}: baseUrl accepts http(s)`, () => {
+  // Gate-6 operator decision (Jason, 2026-12-07): HTTPS by default, plain
+  // HTTP to loopback, remote plain HTTP only with allowInsecureHttp: true.
+  Deno.test(`${label}: baseUrl accepts https and loopback http by default`, () => {
     for (
       const baseUrl of [
         "https://inference.example.com/v1",
-        "http://inference.example.com:1234/v1",
+        "https://10.0.0.4:1234/v1",
+        "http://localhost:1234/v1",
+        "http://127.0.0.1:1234/v1",
+        "http://127.0.0.2/v1",
+        "http://127.1:1234/v1",
+        "http://[::1]:1234/v1",
+        "http://[0:0:0:0:0:0:0:1]/v1",
       ]
     ) {
       assertEquals(
@@ -43,6 +51,46 @@ for (const [label, m] of [["endpoint", endpoint], ["probe", probe]] as const) {
         `expected ok: ${baseUrl}`,
       );
     }
+  });
+
+  Deno.test(`${label}: remote plain http is refused unless allowInsecureHttp`, () => {
+    for (
+      const baseUrl of [
+        "http://inference.example.com:1234/v1",
+        "http://10.0.0.4:1234/v1",
+        "http://192.168.1.10/v1",
+        "http://localhost.example.com/v1",
+        "http://127.0.0.1.example.com/v1",
+        "http://[2001:db8::1]:1234/v1",
+      ]
+    ) {
+      assertEquals(
+        m.globalArguments.safeParse({ ...OK, baseUrl }).success,
+        false,
+        `CLEARTEXT REMOTE accepted by default: ${baseUrl}`,
+      );
+      assertEquals(
+        m.globalArguments.safeParse({
+          ...OK,
+          baseUrl,
+          allowInsecureHttp: false,
+        })
+          .success,
+        false,
+      );
+      assertEquals(
+        m.globalArguments.safeParse({ ...OK, baseUrl, allowInsecureHttp: true })
+          .success,
+        true,
+        `the explicit opt-in must keep remote http working: ${baseUrl}`,
+      );
+    }
+    const parsed = m.globalArguments.parse({ ...OK });
+    assertEquals(
+      parsed.allowInsecureHttp,
+      false,
+      "the opt-in is off by default",
+    );
   });
 
   Deno.test(`${label}: baseUrl rejects embedded credentials`, () => {
@@ -1135,7 +1183,8 @@ Deno.test("completion: the bearer token never survives an echoed error body", as
   );
   const stored = String(outcome.written?.error ?? "");
   assertEquals(stored.includes(OK.apiToken), false, "TOKEN LEAK into error");
-  assertEquals(stored.includes("[REDACTED]"), true);
+  // Gate-6 operator decision 4: none of the body is stored at all now.
+  assertEquals(stored, "HTTP 500 (response body not stored)");
 });
 
 Deno.test("models: a hostile error body is screened before it reaches the thrown error", async () => {
@@ -1572,7 +1621,8 @@ Deno.test("completion: a token longer than the old 4096-char cut never reaches t
     false,
     "TOKEN LEAK -- a token prefix reached an infinite-lifetime resource",
   );
-  assertEquals(stored.includes("[REDACTED]"), true);
+  // Gate-6 operator decision 4: none of the body is stored at all now.
+  assertEquals(stored, "HTTP 500 (response body not stored)");
 });
 
 Deno.test("completion: a zero-width character inside an echoed token does not defeat redaction", async () => {
@@ -1591,7 +1641,8 @@ Deno.test("completion: a zero-width character inside an echoed token does not de
     false,
     "TOKEN LEAK -- screening reassembled a token that redaction had skipped",
   );
-  assertEquals(stored.includes("[REDACTED]"), true);
+  // Gate-6 operator decision 4: none of the body is stored at all now.
+  assertEquals(stored, "HTTP 500 (response body not stored)");
 });
 
 /**
@@ -1989,4 +2040,81 @@ Deno.test("daemon: injected success cannot contaminate a later production observ
   assertEquals(injectedCalls, 1);
   assertEquals(recorded.daemonRunning, false);
   assertEquals(recorded.errorKind, "command-failed");
+});
+
+// ---------------------------------------------------------------------------
+// Gate-6 operator decisions 4 and 5 (Jason, 2026-12-07).
+// ---------------------------------------------------------------------------
+
+Deno.test("completion: an echoed prompt never reaches the stored error (decision 4)", async () => {
+  const prompt = "my private prompt text 7f3a";
+  for (const status of [400, 422, 500]) {
+    const outcome = await runMethod(
+      probe.methods.completion.execute,
+      { model: "example/chat", prompt, maxTokens: 8, temperature: 0 },
+      [() =>
+        new Response(`cannot complete '${prompt}': context too long`, {
+          status,
+        })],
+    );
+    const stored = String(outcome.written?.error ?? "");
+    assertEquals(
+      stored.includes("7f3a"),
+      false,
+      `PROMPT ECHO stored (${status})`,
+    );
+    assertEquals(stored.includes("cannot complete"), false);
+    assertEquals(stored, `HTTP ${status} (response body not stored)`);
+  }
+});
+
+Deno.test("completion: the body still classifies model_not_found without being stored", async () => {
+  const outcome = await runMethod(
+    probe.methods.completion.execute,
+    { model: "example/chat", prompt: "hi", maxTokens: 8, temperature: 0 },
+    [() =>
+      new Response("model 'example/chat' not found; you asked: hi there", {
+        status: 400,
+      })],
+  );
+  assertEquals(outcome.written?.errorKind, "model_not_found");
+  assertEquals(
+    outcome.written?.error,
+    "endpoint reports the model id is not recognized (HTTP 400)",
+  );
+});
+
+Deno.test("capabilities: an echoed prompt never reaches a stored error (decision 4)", async () => {
+  const outcome = await runMethod(
+    probe.methods.capabilities.execute,
+    { model: "example/chat" },
+    [() => new Response("rejected request: SECRET-ECHO-91", { status: 500 })],
+  );
+  assertEquals(
+    JSON.stringify(outcome.written ?? {}).includes("SECRET-ECHO-91"),
+    false,
+    "a capability probe stored the echoed request body",
+  );
+});
+
+Deno.test("embedding: 408/409/413/422 keep distinct kinds, never no_embedding_capability (decision 5)", async () => {
+  const expected: Record<number, string> = {
+    408: "request_timeout",
+    409: "conflict",
+    413: "input_rejected",
+    422: "input_rejected",
+  };
+  for (const [status, kind] of Object.entries(expected)) {
+    const { written, calls } = await runEmbedding([
+      () => new Response("request problem", { status: Number(status) }),
+    ]);
+    assertEquals(calls, 1, `${status} is not retried`);
+    assertEquals(written.errorKind, kind, `HTTP ${status}`);
+    assertEquals(written.servesEmbeddings, false);
+    assertEquals(
+      String(written.error).includes("unmeasured"),
+      true,
+      `HTTP ${status} must say support is unmeasured`,
+    );
+  }
 });

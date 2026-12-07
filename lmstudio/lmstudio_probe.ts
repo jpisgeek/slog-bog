@@ -110,6 +110,41 @@ const RemoteText = (max: number, min = 0) =>
 /** Longest model id this extension will probe, store, tag, or log. */
 const MAX_MODEL_ID_CHARS = 256;
 
+/**
+ * True for a URL hostname that is loopback: `localhost`, 127.0.0.0/8 or
+ * `[::1]`. `new URL()` has already normalised the spelling (`127.1` becomes
+ * `127.0.0.1`, `[0:0:0:0:0:0:0:1]` becomes `[::1]`), so a plain comparison is
+ * enough here.
+ */
+function isLoopbackHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h === "[::1]") return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false;
+  const parts = m.slice(1).map(Number);
+  return parts.every((o) => o <= 255) && parts[0] === 127;
+}
+
+/**
+ * Gate-6 operator decision (Jason, 2026-12-07): HTTPS by default. Plain HTTP
+ * is accepted without opt-in only for a loopback host -- the local end of an
+ * ssh -L forward, a WireGuard or stunnel endpoint, or LM Studio on this
+ * machine. Plain HTTP to any other host needs `allowInsecureHttp: true`,
+ * which is off by default: the bearer token and every prompt then cross that
+ * hop in cleartext, and this extension cannot verify any tunnel behind it.
+ */
+function insecureHttpRefused(
+  args: { baseUrl: string; allowInsecureHttp: boolean },
+): boolean {
+  try {
+    const u = new URL(args.baseUrl);
+    return u.protocol === "http:" && !isLoopbackHostname(u.hostname) &&
+      !args.allowInsecureHttp;
+  } catch {
+    return false; // the baseUrl refine already reports an unparseable URL
+  }
+}
+
 const GlobalArgsSchema = z.object({
   baseUrl: z
     .string()
@@ -136,10 +171,10 @@ const GlobalArgsSchema = z.object({
       "Base URL of the OpenAI-compatible inference endpoint, including any " +
         "path prefix the server expects (typically ending in /v1), e.g. " +
         "https://inference.example.com/v1. Required -- this extension ships " +
-        "no default endpoint. http:// is accepted for endpoints reachable " +
-        "only over an already-encrypted transport (e.g. a WireGuard tunnel), " +
-        "but the bearer token travels in cleartext over the connection " +
-        "itself -- prefer https:// whenever the endpoint terminates TLS.",
+        "no default endpoint. Use https://. Plain http:// is accepted for a " +
+        "loopback host (the local end of an encrypted tunnel, or LM Studio " +
+        "on this machine); http:// to any other host needs " +
+        "allowInsecureHttp: true.",
     ),
   apiToken: z
     .string()
@@ -156,6 +191,21 @@ const GlobalArgsSchema = z.object({
     .positive()
     .default(30)
     .describe("HTTP timeout in seconds for every request this model makes."),
+  allowInsecureHttp: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Allow a plain http:// baseUrl to a NON-loopback host. Off by default. " +
+        "https:// and http:// to a loopback host (localhost, 127.0.0.0/8, " +
+        "[::1]) need no opt-in. With this set, the bearer token, prompts and " +
+        "responses cross the network unencrypted; set it only when the hop " +
+        "is protected some other way that this extension cannot check.",
+    ),
+}).refine((args) => !insecureHttpRefused(args), {
+  path: ["baseUrl"],
+  message: "plain http:// is accepted only for a loopback host (localhost, " +
+    "127.0.0.0/8, [::1]); use https://, or set allowInsecureHttp: true to " +
+    "accept sending the token and prompts unencrypted",
 });
 
 const EmbeddingArgsSchema = z.object({
@@ -250,7 +300,7 @@ const EmbeddingProbeSchema = z.object({
   dimensionKnown: z.boolean(),
   latencyMs: z.number(),
   httpStatus: z.number(),
-  /** "" | "model_not_found" | "no_embedding_capability" | "rate_limited" | "server_error" | "empty_response" | "malformed_response" | "unreachable" | "timeout" | "http_error" -- "unauthorized" and cancellation are never stored here; both throw instead (see chatCompletion/embedding). "rate_limited" and "server_error" are deliberately NOT folded into "no_embedding_capability": they mean the endpoint never answered the capability question, not that it answered no. */
+  /** "" | "model_not_found" | "no_embedding_capability" | "rate_limited" | "server_error" | "request_timeout" (HTTP 408) | "conflict" (HTTP 409) | "input_rejected" (HTTP 413/422) | "empty_response" | "malformed_response" | "unreachable" | "timeout" | "http_error" -- "unauthorized" and cancellation are never stored here; both throw instead (see chatCompletion/embedding). "rate_limited" and "server_error" are deliberately NOT folded into "no_embedding_capability": they mean the endpoint never answered the capability question, not that it answered no. */
   errorKind: z.string(),
   error: z.string(),
   checkedAt: z.string(),
@@ -808,6 +858,13 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
 function classifyHttpError(
   status: number,
   bodyText: string,
+  /**
+   * false = the stored message is fixed text only (gate-6 operator decision
+   * 4, Jason 2026-12-07). The completion and capability probes send a
+   * caller prompt, and an endpoint can echo it inside its error body; the
+   * body is still read to CLASSIFY, but none of it is stored.
+   */
+  storeBody = true,
 ): { kind: string; message: string } {
   if (status === 401 || status === 403) {
     return {
@@ -829,14 +886,18 @@ function classifyHttpError(
   ) {
     return {
       kind: "model_not_found",
-      message: `endpoint reports the model id is not recognized: ${
-        clampText(bodyText, MAX_ERROR_SNIPPET)
-      }`,
+      message: storeBody
+        ? `endpoint reports the model id is not recognized: ${
+          clampText(bodyText, MAX_ERROR_SNIPPET)
+        }`
+        : `endpoint reports the model id is not recognized (HTTP ${status})`,
     };
   }
   return {
     kind: "http_error",
-    message: `HTTP ${status}: ${clampText(bodyText, MAX_ERROR_SNIPPET)}`,
+    message: storeBody
+      ? `HTTP ${status}: ${clampText(bodyText, MAX_ERROR_SNIPPET)}`
+      : `HTTP ${status} (response body not stored)`,
   };
 }
 
@@ -1010,7 +1071,10 @@ async function chatCompletion(
       MAX_CLASSIFY_SCAN,
       body.truncated,
     );
-    const c = classifyHttpError(finalResponse.status, safeBody);
+    // Fixed text only: this request carries the caller's prompt, and an
+    // endpoint that echoes it in an error body must not park it in an
+    // infinite-lifetime `error` field (gate-6 operator decision 4).
+    const c = classifyHttpError(finalResponse.status, safeBody, false);
     if (c.kind === "unauthorized") {
       // A bad token is a configuration fault, not a measurement, so it is
       // thrown rather than written as data -- same distinction as
@@ -1314,6 +1378,25 @@ async function embedding(
           errorKind = "server_error";
           error = `endpoint failed while serving the request, so embedding ` +
             `support is unmeasured: ${c.message}`;
+        } else if (c.kind === "http_error" && response.status === 408) {
+          // Gate-6 operator decision 5 (Jason, 2026-12-07): these statuses
+          // describe the REQUEST, not the endpoint's capability, so they keep
+          // their own kinds instead of becoming a stored "no capability".
+          errorKind = "request_timeout";
+          error = `endpoint timed out the request (HTTP 408), so embedding ` +
+            `support is unmeasured: ${c.message}`;
+        } else if (c.kind === "http_error" && response.status === 409) {
+          errorKind = "conflict";
+          error = `endpoint reported a conflict (HTTP 409), so embedding ` +
+            `support is unmeasured: ${c.message}`;
+        } else if (
+          c.kind === "http_error" &&
+          (response.status === 413 || response.status === 422)
+        ) {
+          errorKind = "input_rejected";
+          error = `endpoint rejected the probe input (HTTP ` +
+            `${response.status}), so embedding support is unmeasured: ` +
+            `${c.message}`;
         } else if (c.kind === "http_error") {
           errorKind = "no_embedding_capability";
           error = `endpoint likely has no embedding model loaded: ${c.message}`;
@@ -1707,7 +1790,8 @@ export const model = {
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }, {
     toVersion: "2026.12.07.1",
-    description: "No configuration change: release with a declared MIT license",
+    description:
+      "Adds allowInsecureHttp (default false). Existing values are preserved; a plain http:// baseUrl to a non-loopback host now fails validation until allowInsecureHttp: true is set",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
 

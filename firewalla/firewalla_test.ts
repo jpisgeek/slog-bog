@@ -2178,3 +2178,75 @@ Deno.test("gate-6 block 3: a blanked id cannot re-key a device and prune the old
   assertEquals(m.deleted, []);
   assertEquals(inventoryOf(m).invalidEntries, 1);
 });
+
+// Gate-6 operator decision 4 (Jason, 2026-12-07): the roll-up marks itself.
+Deno.test("decision 4: a plausible full sync is representative, with no pruneBlockedBy", async () => {
+  const m = await syncWith(
+    [
+      DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" }),
+      DEV({ id: "aa:bb:cc:dd:ee:02", name: "b" }),
+    ],
+    { stored: { inventory: { total: 2, baselineTotal: 2 } } },
+  );
+  assertEquals(inventoryOf(m).representative, true);
+  assertEquals("pruneBlockedBy" in inventoryOf(m), false);
+});
+
+Deno.test("decision 4: each guard marks the roll-up unrepresentative and names why", async () => {
+  const cases: [string, unknown[], Record<string, Json>, Json, string][] = [
+    [
+      "empty",
+      [],
+      { inventory: { total: 2, baselineTotal: 2 } },
+      {},
+      "no device records",
+    ],
+    [
+      "shrink",
+      [DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" })],
+      { inventory: { total: 10, baselineTotal: 10 } },
+      {},
+      "shrink floor",
+    ],
+    [
+      "invalid",
+      [DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" }), DEV({ id: "  " })],
+      { inventory: { total: 1, baselineTotal: 1 } },
+      {},
+      "failed validation",
+    ],
+    [
+      "filtered",
+      [DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" })],
+      { inventory: { total: 1, baselineTotal: 1 } },
+      { tier: "deep" },
+      "filtered sync",
+    ],
+  ];
+  for (const [label, results, stored, args, reason] of cases) {
+    const m = await syncWith(results, { stored, args });
+    const inv = inventoryOf(m);
+    assertEquals(inv.representative, false, label);
+    assertEquals(
+      String(inv.pruneBlockedBy ?? "").includes(reason),
+      true,
+      `${label}: pruneBlockedBy=${inv.pruneBlockedBy}`,
+    );
+  }
+});
+
+Deno.test("decision 4: forcePrune prunes but a doubtful fetch stays unrepresentative", async () => {
+  const m = await syncWith(
+    [DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" })],
+    {
+      stored: {
+        "device-gone-33333333": { name: "gone" },
+        inventory: { total: 10, baselineTotal: 10 },
+      },
+      args: { forcePrune: true },
+    },
+  );
+  assertEquals(m.deleted.includes("device-gone-33333333"), true, "forced");
+  assertEquals(inventoryOf(m).representative, false);
+  assertEquals("pruneBlockedBy" in inventoryOf(m), false, "pruning did run");
+});

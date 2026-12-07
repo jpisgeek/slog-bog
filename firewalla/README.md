@@ -59,11 +59,11 @@ sync, or one whose device count looks unrepresentative, does not.
 
 ### Data written
 
-| resource    | lifetime | fields                                                                                                                                                                                                                                                  | description                                                                                                                                                                                                                                       |
-| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `device`    | infinite | `id`, `gid`, `name`, `ip`, `mac`, `macVendor`, `deviceType`, `network`, `online`, `ipReserved`, `isRouter`, `isFirewalla`, `totalDownload`, `totalUpload`, `tier`, `sshCandidate`, `excluded`                                                           | One record per device known to the Firewalla, including devices that are currently offline. Tagged with tier, network, deviceType, online, and sshCandidate so workflow CEL can select subsets.                                                   |
-| `machine`   | infinite | `name`, `primaryIp`, `deviceType`, `macVendor`, `tier`, `sshCandidate`, `online`, `networks`, `interfaces`, `interfaceCount`, `dependsOn`                                                                                                               | One record per machine, collapsed from the device list so a multi-homed host is checked once rather than once per NIC. This is the correct source for generating an SSH fleet. Tagged with tier, online, sshCandidate, multiHomed, and dependsOn. |
-| `inventory` | infinite | `mspDomain`, `total`, `baselineTotal`, `online`, `offline`, `deep`, `presence`, `reserved`, `reservedUnknown`, `invalidEntries`, `skippedByNetwork`, `excludedNetworks`, `machines`, `sshCandidates`, `excluded`, `networks`, `deviceTypes`, `syncedAt` | Single roll-up of the most recent sync: totals by tier and state, the network list, and a deviceType histogram.                                                                                                                                   |
+| resource    | lifetime | fields                                                                                                                                                                                                                                                                                      | description                                                                                                                                                                                                                                       |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `device`    | infinite | `id`, `gid`, `name`, `ip`, `mac`, `macVendor`, `deviceType`, `network`, `online`, `ipReserved`, `isRouter`, `isFirewalla`, `totalDownload`, `totalUpload`, `tier`, `sshCandidate`, `excluded`                                                                                               | One record per device known to the Firewalla, including devices that are currently offline. Tagged with tier, network, deviceType, online, and sshCandidate so workflow CEL can select subsets.                                                   |
+| `machine`   | infinite | `name`, `primaryIp`, `deviceType`, `macVendor`, `tier`, `sshCandidate`, `online`, `networks`, `interfaces`, `interfaceCount`, `dependsOn`                                                                                                                                                   | One record per machine, collapsed from the device list so a multi-homed host is checked once rather than once per NIC. This is the correct source for generating an SSH fleet. Tagged with tier, online, sshCandidate, multiHomed, and dependsOn. |
+| `inventory` | infinite | `mspDomain`, `total`, `baselineTotal`, `online`, `offline`, `deep`, `presence`, `reserved`, `reservedUnknown`, `invalidEntries`, `representative`, `pruneBlockedBy`, `skippedByNetwork`, `excludedNetworks`, `machines`, `sshCandidates`, `excluded`, `networks`, `deviceTypes`, `syncedAt` | Single roll-up of the most recent sync: totals by tier and state, the network list, and a deviceType histogram.                                                                                                                                   |
 
 ## Example
 
@@ -96,80 +96,80 @@ and when that baseline cannot be established at all — the stored roll-up could
 not be read, or predates this field. The baseline is not `total`: it moves only
 on a full, unfiltered sync that passed those guards, so a filtered run's small
 total can never become the floor a later full sync is measured against. Pass
-`forcePrune: true` after a genuine mass decommission. Know the limit of that
-guard: a run that refuses to prune still SUCCEEDS and still overwrites the
-`inventory` roll-up with the reduced counts it saw. The `inventory` resource
-carries no representative-or-degraded marker, so a consumer reading it cannot
-tell a suspicious fetch from a real decommission — only the warning in the log
-says the run was judged unrepresentative. Retaining the previous roll-up under a
-fresh `syncedAt` would be a worse lie than a low count, and failing the whole
-sync would discard a device list that is usually fine, so this is the trade the
-model makes. If your consumers need the distinction in data rather than in logs,
-gate on the warning or compare `total` against the previous run yourself. Every
-operator-supplied name is matched case- and whitespace-insensitively against
-what the MSP reports — `excludeNetworks`, `exclude`, `apiManaged`, the `network`
-method argument, and the `dependencies` keys all fold the same way, and two
-`dependencies` keys that fold together are reported rather than silently merged.
-Machines are grouped in one pass over the whole response rather than as devices
-stream past, so machine identity never depends on the order the MSP returned its
-array in. Two devices reported under the same name are kept as separate machines
-even when both names carry a NIC suffix, and when one name is reported for more
-than one host, NIC deduplication is not applied to that name at all: the API
-carries no host identifier, so nothing reliably says which `nas-eth` belongs
-with which `nas-wifi`. Every device under a colliding name becomes its own
-machine named `<name>-<mac>` — none of them keeps the bare name — so a
-multi-homed host caught by this is reported once per interface. That is logged,
-and so is a `dependencies` edge left pointing at a name that has become
-ambiguous. The `machine` list, not the raw `device` list, is the correct source
-for generating an SSH fleet. A device matched by `exclude` is written as a
-`device` record flagged `excluded` and is not aggregated into a machine at all:
-no `machine` resource, no entry in `inventory.machines`, no SSH candidacy. Only
-the device record remains, which is where a Thunderbolt dock belongs.
-`excludeNetworks` is enforced in both directions. Devices on an off-limits
-network are skipped before anything is written, and any record already in the
-datastore whose own networks are all off limits is deleted on the next sync,
-including runs that are `tier`- or `network`-filtered and runs whose device
-count tripped a prune guard. That deletion is deliberately outside those guards:
-pruning acts on an absence that a bad fetch makes meaningless, while this acts
-on the stored record's own network, which a bad fetch does not change. A machine
-with even one interface on an in-scope network is kept. A record the datastore
-cannot return is left alone rather than deleted on a guess, so excluding a
-network you have never synced does nothing. Resource names are a bounded
-readability slug plus 128 bits of SHA-256 over the record's full identity tuple,
-making accidental collisions unlikely without claiming a mathematical guarantee.
-Changing `interfaceSuffixes` changes machine identity by design, and the old
-records are pruned as departed on the next full, representative sync. Fields the
-MSP omits are omitted from the record rather than defaulted: `ip`, `primaryIp`,
-the machine interface `ip`, `totalDownload`, `totalUpload`, `ipReserved`,
-`isRouter` and `isFirewalla` are simply absent when unknown, so a missing
-counter never reads as measured zero traffic and a host with no known address
-never produces an SSH target pointing at the empty string. The three booleans
-matter for a sharper reason: a defaulted `false` is not "unknown", it is the
-positive claim that the field was checked. An unknown `isFirewalla` therefore
-WITHHOLDS SSH candidacy rather than granting it — `sshCandidate` is "deep tier
-and not the firewall", and the Firewalla's own deviceType is deep tier, so a
-defaulted `false` put the firewall itself into the generated SSH fleet. If the
-MSP renames that field the fleet goes empty and a warning names the count, which
-is the loud direction of failure. An unknown `ipReserved` is counted in
-`inventory.reservedUnknown` rather than folded into `inventory.reserved`, so a
-fleet whose reservation flag was never reported cannot render as the measured
-fact `reserved: 0`; `reserved` is a count of measured reservations only.
-`online` is the deliberate exception. It stays a required boolean and an absent
-value is recorded as offline, because every consumer of this model asks a
-two-state question and an absent presence signal should fail loudly (a fleet
-that reports down gets looked at) rather than quietly green. A run that had to
-do this logs a warning naming the count. Each `/v2/devices` entry is parsed
-against a declared schema before use. `id`, `name`, `deviceType` and `network`
-are required; every other consumed field is optional but must have the right
-type when present. An entry that is not an object, lacks a required field, or
-has a mistyped field is skipped, never written with a placeholder, and counted
-in `inventory.invalidEntries`. Any invalid entry blocks pruning for that run,
-even with `forcePrune`, because a record whose entry was rejected is absent for
-a reason other than departure; the pruning baseline is not moved either. An
-unreported `macVendor` leaves the key off the device and machine records. A
-field the MSP _adds_ is stripped, not treated as an error: an inventory model
-going dark because the vendor shipped a new attribute would be a worse failure
-than the one strict parsing prevents.
+`forcePrune: true` after a genuine mass decommission. A run that refuses to
+prune still SUCCEEDS and still overwrites the `inventory` roll-up with the
+counts it saw, so the roll-up marks itself: `inventory.representative` is true
+only for a full, unfiltered sync whose fetch passed every guard (devices
+written, not below the shrink floor, a readable baseline, no invalid entries).
+It is judged on the evidence, not on `forcePrune`, so a forced prune of a
+doubtful fetch still records `representative: false`. `inventory.pruneBlockedBy`
+names why pruning did not run, and is absent when it did; a `tier`- or
+`network`-filtered run says it was filtered. Check `representative` before
+reading a drop in `total` as a real decommission. Every operator-supplied name
+is matched case- and whitespace-insensitively against what the MSP reports —
+`excludeNetworks`, `exclude`, `apiManaged`, the `network` method argument, and
+the `dependencies` keys all fold the same way, and two `dependencies` keys that
+fold together are reported rather than silently merged. Machines are grouped in
+one pass over the whole response rather than as devices stream past, so machine
+identity never depends on the order the MSP returned its array in. Two devices
+reported under the same name are kept as separate machines even when both names
+carry a NIC suffix, and when one name is reported for more than one host, NIC
+deduplication is not applied to that name at all: the API carries no host
+identifier, so nothing reliably says which `nas-eth` belongs with which
+`nas-wifi`. Every device under a colliding name becomes its own machine named
+`<name>-<mac>` — none of them keeps the bare name — so a multi-homed host caught
+by this is reported once per interface. That is logged, and so is a
+`dependencies` edge left pointing at a name that has become ambiguous. The
+`machine` list, not the raw `device` list, is the correct source for generating
+an SSH fleet. A device matched by `exclude` is written as a `device` record
+flagged `excluded` and is not aggregated into a machine at all: no `machine`
+resource, no entry in `inventory.machines`, no SSH candidacy. Only the device
+record remains, which is where a Thunderbolt dock belongs. `excludeNetworks` is
+enforced in both directions. Devices on an off-limits network are skipped before
+anything is written, and any record already in the datastore whose own networks
+are all off limits is deleted on the next sync, including runs that are `tier`-
+or `network`-filtered and runs whose device count tripped a prune guard. That
+deletion is deliberately outside those guards: pruning acts on an absence that a
+bad fetch makes meaningless, while this acts on the stored record's own network,
+which a bad fetch does not change. A machine with even one interface on an
+in-scope network is kept. A record the datastore cannot return is left alone
+rather than deleted on a guess, so excluding a network you have never synced
+does nothing. Resource names are a bounded readability slug plus 128 bits of
+SHA-256 over the record's full identity tuple, making accidental collisions
+unlikely without claiming a mathematical guarantee. Changing `interfaceSuffixes`
+changes machine identity by design, and the old records are pruned as departed
+on the next full, representative sync. Fields the MSP omits are omitted from the
+record rather than defaulted: `ip`, `primaryIp`, the machine interface `ip`,
+`totalDownload`, `totalUpload`, `ipReserved`, `isRouter` and `isFirewalla` are
+simply absent when unknown, so a missing counter never reads as measured zero
+traffic and a host with no known address never produces an SSH target pointing
+at the empty string. The three booleans matter for a sharper reason: a defaulted
+`false` is not "unknown", it is the positive claim that the field was checked.
+An unknown `isFirewalla` therefore WITHHOLDS SSH candidacy rather than granting
+it — `sshCandidate` is "deep tier and not the firewall", and the Firewalla's own
+deviceType is deep tier, so a defaulted `false` put the firewall itself into the
+generated SSH fleet. If the MSP renames that field the fleet goes empty and a
+warning names the count, which is the loud direction of failure. An unknown
+`ipReserved` is counted in `inventory.reservedUnknown` rather than folded into
+`inventory.reserved`, so a fleet whose reservation flag was never reported
+cannot render as the measured fact `reserved: 0`; `reserved` is a count of
+measured reservations only. `online` is the deliberate exception. It stays a
+required boolean and an absent value is recorded as offline, because every
+consumer of this model asks a two-state question and an absent presence signal
+should fail loudly (a fleet that reports down gets looked at) rather than
+quietly green. A run that had to do this logs a warning naming the count. Each
+`/v2/devices` entry is parsed against a declared schema before use. `id`,
+`name`, `deviceType` and `network` are required; every other consumed field is
+optional but must have the right type when present. An entry that is not an
+object, lacks a required field, or has a mistyped field is skipped, never
+written with a placeholder, and counted in `inventory.invalidEntries`. Any
+invalid entry blocks pruning for that run, even with `forcePrune`, because a
+record whose entry was rejected is absent for a reason other than departure; the
+pruning baseline is not moved either, `representative` is false, and
+`pruneBlockedBy` names the count. An unreported `macVendor` leaves the key off
+the device and machine records. A field the MSP _adds_ is stripped, not treated
+as an error: an inventory model going dark because the vendor shipped a new
+attribute would be a worse failure than the one strict parsing prevents.
 
 ## Security
 
@@ -199,6 +199,12 @@ identity hashing, or writes. An exact, case-folded, or invisibly split
 credential echo aborts the call instead of storing a redacted value as a device
 identity. Unknown fields are included in this check, and JSON string escapes are
 decoded first.
+
+**Accepted by the operator.** One trade-off is deliberate and accepted: -
+**Unknown response fields are stripped, not rejected.** Every field this model
+reads is validated by type, but a field the MSP adds is dropped silently. An
+incompatible change that only ADDS fields therefore goes unnoticed instead of
+failing the sync.
 
 See [SECURITY.md](https://github.com/jpisgeek/slog-bog/blob/main/SECURITY.md)
 for the repository's security review requirements. This version is shared as
