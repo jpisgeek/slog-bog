@@ -15,20 +15,37 @@ import { z } from "npm:zod@4";
  * listener. All of those present as a loopback address, and everything else
  * is refused at config-parse time rather than silently downgraded.
  *
- * Accepts the bare host, `host:port`, and the bracketed IPv6 form.
+ * Accepts the bare host, `host:port`, and the bracketed IPv6 form, and
+ * nothing else. The WHOLE value is parsed: after the host there may be only
+ * the end of the string or `:` and a decimal port in 1-65535. Any other
+ * suffix -- a path, userinfo, a query, a second bracket, text after `]` -- is
+ * refused, so nothing unchecked ever reaches `lms --host`.
  */
+function isValidPort(port: string): boolean {
+  if (!/^\d{1,5}$/.test(port)) return false;
+  const n = Number(port);
+  return n >= 1 && n <= 65535;
+}
+
 function isLoopbackHost(value: string): boolean {
-  let host = value;
-  if (host.startsWith("[")) {
+  let host: string;
+  if (value.startsWith("[")) {
     // [::1] or [::1]:1234 -- the brackets exist precisely so the colons
     // inside the address are not read as a port separator.
-    const end = host.indexOf("]");
-    host = end === -1 ? host.slice(1) : host.slice(1, end);
-  } else if ((host.match(/:/g) ?? []).length === 1) {
+    const m = /^\[([^\[\]]+)\](?::([^:]*))?$/.exec(value);
+    if (!m) return false;
+    if (m[2] !== undefined && !isValidPort(m[2])) return false;
+    host = m[1];
+  } else if ((value.match(/:/g) ?? []).length === 1) {
     // Exactly one colon is host:port. More than one is a bare IPv6 literal,
     // which has no port to strip.
-    host = host.slice(0, host.indexOf(":"));
+    const [name, port] = value.split(":");
+    if (!isValidPort(port)) return false;
+    host = name;
+  } else {
+    host = value;
   }
+  if (/[\[\]\/@?#%\\]/.test(host)) return false;
   host = host.toLowerCase();
   if (host === "localhost" || host === "::1" || host === "0:0:0:0:0:0:0:1") {
     return true;

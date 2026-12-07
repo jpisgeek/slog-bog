@@ -116,11 +116,18 @@ caveats: >-
   question and an absent presence signal should fail loudly (a fleet that
   reports down gets looked at) rather than quietly green. A run that had to
   do this logs a warning naming the count.
-  The response is validated field by field rather than parsed strictly:
-  entries that are not objects are skipped and counted, but a field the MSP
-  *adds* is ignored, not treated as an error. An inventory model going dark
-  because the vendor shipped a new attribute would be a worse failure than the
-  one strict parsing prevents.
+  Each `/v2/devices` entry is parsed against a declared schema before use.
+  `id`, `name`, `deviceType` and `network` are required; every other consumed
+  field is optional but must have the right type when present. An entry that
+  is not an object, lacks a required field, or has a mistyped field is
+  skipped, never written with a placeholder, and counted in
+  `inventory.invalidEntries`. Any invalid entry blocks pruning for that run,
+  even with `forcePrune`, because a record whose entry was rejected is absent
+  for a reason other than departure; the pruning baseline is not moved
+  either. An unreported `macVendor` leaves the key off the device and machine
+  records. A field the MSP *adds* is stripped, not treated as an error: an
+  inventory model going dark because the vendor shipped a new attribute would
+  be a worse failure than the one strict parsing prevents.
 security: >-
   `mspDomain` is parsed as a URL and must be a bare `*.firewalla.net`
   hostname (no path, query, fragment, port, or userinfo) because that is

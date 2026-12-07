@@ -59,11 +59,11 @@ sync, or one whose device count looks unrepresentative, does not.
 
 ### Data written
 
-| resource    | lifetime | fields                                                                                                                                                                                                                                | description                                                                                                                                                                                                                                       |
-| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `device`    | infinite | `id`, `gid`, `name`, `ip`, `mac`, `macVendor`, `deviceType`, `network`, `online`, `ipReserved`, `isRouter`, `isFirewalla`, `totalDownload`, `totalUpload`, `tier`, `sshCandidate`, `excluded`                                         | One record per device known to the Firewalla, including devices that are currently offline. Tagged with tier, network, deviceType, online, and sshCandidate so workflow CEL can select subsets.                                                   |
-| `machine`   | infinite | `name`, `primaryIp`, `deviceType`, `macVendor`, `tier`, `sshCandidate`, `online`, `networks`, `interfaces`, `interfaceCount`, `dependsOn`                                                                                             | One record per machine, collapsed from the device list so a multi-homed host is checked once rather than once per NIC. This is the correct source for generating an SSH fleet. Tagged with tier, online, sshCandidate, multiHomed, and dependsOn. |
-| `inventory` | infinite | `mspDomain`, `total`, `baselineTotal`, `online`, `offline`, `deep`, `presence`, `reserved`, `reservedUnknown`, `skippedByNetwork`, `excludedNetworks`, `machines`, `sshCandidates`, `excluded`, `networks`, `deviceTypes`, `syncedAt` | Single roll-up of the most recent sync: totals by tier and state, the network list, and a deviceType histogram.                                                                                                                                   |
+| resource    | lifetime | fields                                                                                                                                                                                                                                                  | description                                                                                                                                                                                                                                       |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `device`    | infinite | `id`, `gid`, `name`, `ip`, `mac`, `macVendor`, `deviceType`, `network`, `online`, `ipReserved`, `isRouter`, `isFirewalla`, `totalDownload`, `totalUpload`, `tier`, `sshCandidate`, `excluded`                                                           | One record per device known to the Firewalla, including devices that are currently offline. Tagged with tier, network, deviceType, online, and sshCandidate so workflow CEL can select subsets.                                                   |
+| `machine`   | infinite | `name`, `primaryIp`, `deviceType`, `macVendor`, `tier`, `sshCandidate`, `online`, `networks`, `interfaces`, `interfaceCount`, `dependsOn`                                                                                                               | One record per machine, collapsed from the device list so a multi-homed host is checked once rather than once per NIC. This is the correct source for generating an SSH fleet. Tagged with tier, online, sshCandidate, multiHomed, and dependsOn. |
+| `inventory` | infinite | `mspDomain`, `total`, `baselineTotal`, `online`, `offline`, `deep`, `presence`, `reserved`, `reservedUnknown`, `invalidEntries`, `skippedByNetwork`, `excludedNetworks`, `machines`, `sshCandidates`, `excluded`, `networks`, `deviceTypes`, `syncedAt` | Single roll-up of the most recent sync: totals by tier and state, the network list, and a deviceType histogram.                                                                                                                                   |
 
 ## Example
 
@@ -158,11 +158,18 @@ fact `reserved: 0`; `reserved` is a count of measured reservations only.
 value is recorded as offline, because every consumer of this model asks a
 two-state question and an absent presence signal should fail loudly (a fleet
 that reports down gets looked at) rather than quietly green. A run that had to
-do this logs a warning naming the count. The response is validated field by
-field rather than parsed strictly: entries that are not objects are skipped and
-counted, but a field the MSP _adds_ is ignored, not treated as an error. An
-inventory model going dark because the vendor shipped a new attribute would be a
-worse failure than the one strict parsing prevents.
+do this logs a warning naming the count. Each `/v2/devices` entry is parsed
+against a declared schema before use. `id`, `name`, `deviceType` and `network`
+are required; every other consumed field is optional but must have the right
+type when present. An entry that is not an object, lacks a required field, or
+has a mistyped field is skipped, never written with a placeholder, and counted
+in `inventory.invalidEntries`. Any invalid entry blocks pruning for that run,
+even with `forcePrune`, because a record whose entry was rejected is absent for
+a reason other than departure; the pruning baseline is not moved either. An
+unreported `macVendor` leaves the key off the device and machine records. A
+field the MSP _adds_ is stripped, not treated as an error: an inventory model
+going dark because the vendor shipped a new attribute would be a worse failure
+than the one strict parsing prevents.
 
 ## Security
 

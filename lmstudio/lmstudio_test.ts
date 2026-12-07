@@ -530,6 +530,27 @@ Deno.test("daemon: a directly named remote host is refused, loopback is not", ()
       "192.168.1.10:1234",
       "127.0.0.1.example.com",
       "[2001:db8::1]:1234",
+      // Gate-6 block 1 (2026.12.07.1): nothing may follow the closing bracket
+      // except a valid decimal port.
+      "[::1]unvalidated-suffix",
+      "[::1]/path",
+      "[::1]@evil.example",
+      "[::1]:1234/path",
+      "[::1]:",
+      "[::1]:0",
+      "[::1]:65536",
+      "[::1]:12ab",
+      "[::1]:1234:5",
+      "[::1]]",
+      "[[::1]]",
+      "[::1",
+      "localhost:",
+      "localhost:abc",
+      "localhost:99999",
+      "127.0.0.1:0",
+      "127.0.0.1/evil",
+      "localhost?x",
+      "localhost#x",
     ]
   ) {
     assertEquals(
@@ -548,7 +569,10 @@ Deno.test("daemon: a directly named remote host is refused, loopback is not", ()
       "127.0.0.1:1234",
       "127.0.0.2:1234",
       "::1",
+      "[::1]",
       "[::1]:1234",
+      "[::1]:65535",
+      "127.0.0.1:1",
     ]
   ) {
     assertEquals(
