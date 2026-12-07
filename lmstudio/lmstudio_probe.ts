@@ -902,6 +902,24 @@ function classifyHttpError(
 }
 
 /**
+ * Embedding-probe statuses that describe the REQUEST, not the endpoint's
+ * capability (gate-6 operator decision 5, Jason 2026-12-07). Each keeps its
+ * own kind and is never stored as `no_embedding_capability`.
+ */
+const REQUEST_STATUS_KINDS: Record<number, { kind: string; what: string }> = {
+  408: { kind: "request_timeout", what: "endpoint timed out the request" },
+  409: { kind: "conflict", what: "endpoint reported a conflict" },
+  413: {
+    kind: "payload_too_large",
+    what: "endpoint refused the probe input as too large",
+  },
+  422: {
+    kind: "unprocessable_input",
+    what: "endpoint could not process the probe input",
+  },
+};
+
+/**
  * One POST, with the bounded 429/503 retry every probe in this file needs.
  *
  * The retry used to live inside chatCompletion(), which meant completion() and
@@ -1322,8 +1340,20 @@ async function embedding(
         // the no_embedding_capability relabel below, and inventing one from
         // a failed read is exactly the transient-fault-stored-as-a-permanent-
         // finding mistake that scoping the relabel already exists to prevent.
-        errorKind = body.failed.kind;
-        error = body.failed.message;
+        //
+        // Gate-6 decision 5 (r5 check): 408/409/413/422 are classified from
+        // the STATUS, which arrived intact, so a body that then fails to read
+        // still gets its own kind. Nothing from the body is needed or stored.
+        const byStatus = REQUEST_STATUS_KINDS[response.status];
+        if (byStatus) {
+          errorKind = byStatus.kind;
+          error = `${byStatus.what} (HTTP ${response.status}), so embedding ` +
+            `support is unmeasured; the response body could not be read ` +
+            `(${body.failed.kind})`;
+        } else {
+          errorKind = body.failed.kind;
+          error = body.failed.message;
+        }
       } else {
         // Redaction and screening point: strip the token, bound, and screen
         // before any response body reaches a classification or a stored error
@@ -1378,25 +1408,15 @@ async function embedding(
           errorKind = "server_error";
           error = `endpoint failed while serving the request, so embedding ` +
             `support is unmeasured: ${c.message}`;
-        } else if (c.kind === "http_error" && response.status === 408) {
-          // Gate-6 operator decision 5 (Jason, 2026-12-07): these statuses
-          // describe the REQUEST, not the endpoint's capability, so they keep
-          // their own kinds instead of becoming a stored "no capability".
-          errorKind = "request_timeout";
-          error = `endpoint timed out the request (HTTP 408), so embedding ` +
+        } else if (
+          c.kind === "http_error" && REQUEST_STATUS_KINDS[response.status]
+        ) {
+          // Gate-6 operator decision 5: these statuses describe the REQUEST,
+          // not the endpoint's capability, so each keeps its own kind.
+          const byStatus = REQUEST_STATUS_KINDS[response.status];
+          errorKind = byStatus.kind;
+          error = `${byStatus.what} (HTTP ${response.status}), so embedding ` +
             `support is unmeasured: ${c.message}`;
-        } else if (c.kind === "http_error" && response.status === 409) {
-          errorKind = "conflict";
-          error = `endpoint reported a conflict (HTTP 409), so embedding ` +
-            `support is unmeasured: ${c.message}`;
-        } else if (c.kind === "http_error" && response.status === 413) {
-          errorKind = "payload_too_large";
-          error = `endpoint refused the probe input as too large (HTTP ` +
-            `413), so embedding support is unmeasured: ${c.message}`;
-        } else if (c.kind === "http_error" && response.status === 422) {
-          errorKind = "unprocessable_input";
-          error = `endpoint could not process the probe input (HTTP 422), ` +
-            `so embedding support is unmeasured: ${c.message}`;
         } else if (c.kind === "http_error") {
           errorKind = "no_embedding_capability";
           error = `endpoint likely has no embedding model loaded: ${c.message}`;

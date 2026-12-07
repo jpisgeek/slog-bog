@@ -2123,3 +2123,61 @@ Deno.test("embedding: 408/409/413/422 keep distinct kinds, never no_embedding_ca
     );
   }
 });
+
+Deno.test("embedding: 408/409/413/422 keep their kinds when the body read fails (decision 5, r5)", async () => {
+  const expected: Record<number, string> = {
+    408: "request_timeout",
+    409: "conflict",
+    413: "payload_too_large",
+    422: "unprocessable_input",
+  };
+  for (const [status, kind] of Object.entries(expected)) {
+    const { written, calls } = await runEmbedding([
+      () =>
+        failingBody(
+          new TypeError("connection reset"),
+          undefined,
+          Number(status),
+        ),
+    ]);
+    assertEquals(calls, 1);
+    assertEquals(written.errorKind, kind, `HTTP ${status} with a failed body`);
+    assertEquals(written.httpStatus, Number(status));
+    assertEquals(String(written.error).includes("connection reset"), false);
+  }
+});
+
+Deno.test("embedding: a cancelled body read after a 413 still throws, not stored", async () => {
+  const controller = new AbortController();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () =>
+    Promise.resolve(
+      failingBody(
+        new DOMException("aborted", "AbortError"),
+        () => controller.abort(),
+        413,
+      ),
+    );
+  let thrown: Error | undefined;
+  let written: unknown;
+  try {
+    await probe.methods.embedding.execute(
+      { model: "example/embed", input: "probe" },
+      {
+        globalArgs: OK,
+        signal: controller.signal,
+        logger: { info() {}, warning() {}, error() {}, debug() {} },
+        writeResource: (_s: string, _n: string, d: unknown) => {
+          written = d;
+          return Promise.resolve({ name: "x" });
+        },
+      } as never,
+    );
+  } catch (e) {
+    thrown = e as Error;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assertEquals(written, undefined, "a cancelled run must not be stored");
+  assertEquals(thrown?.message.startsWith("CANCELLED"), true);
+});
