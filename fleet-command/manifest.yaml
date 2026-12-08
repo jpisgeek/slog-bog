@@ -1,0 +1,24 @@
+manifestVersion: 1
+name: "@jpisgeek/fleet-command"
+version: 2026.12.08.1
+description: >
+  Fleet Command: one read-only page that tells you what needs you across your
+  Swamp. It reads your own fleet-status, host-health and quest-board records by
+  type, ranks what needs action, and never shows stale data as healthy.
+repository: https://github.com/jpisgeek/slog-bog/tree/main/fleet-command
+license: MIT
+paths:
+  base: manifest
+apps:
+  - fleet-command
+workflows: []
+vaults: []
+drivers: []
+datastores: []
+reports: []
+additionalFiles:
+  - README.md
+  - LICENSE
+platforms: []
+labels: [app, dashboard, fleet, health, monitoring]
+dependencies: []

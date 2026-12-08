@@ -1,0 +1,23 @@
+# Hand-written inputs for scripts/gen-readme.ts. Placeholders only.
+package: "@jpisgeek/quest-board"
+purpose: >-
+  Your standing on the Swamp Club leaderboards, as data. Each run looks up the
+  username you configure on the four public boards and writes one rankings
+  record: rank and score (or streak) per board, or an explicit "unavailable"
+  when the lookup fails. Fleet Command (`@jpisgeek/fleet-command`) shows the
+  newest record in its Quest module.
+example: |
+  # swamp model create @jpisgeek/quest-board quest --global-arg username=example-user --json
+  globalArguments:
+    username: example-user           # required; your Swamp Club username
+  # swamp model method run quest ranks
+caveats: >-
+  The username has no default; the model refuses to run without one. When a
+  board answers and you are not on it, the row says listed false, with no rank
+  and no value: that is an observation. A lookup that fails, times out, answers
+  for a different user, omits a board, or has a listed row without its value is
+  recorded as unavailable with no rows, never as a zero or a null rank.
+security: >-
+  One GET to the public Swamp Club leaderboard endpoint, with no credentials or
+  cookies, no redirects, a 10-second timeout and a 64 KiB response cap. The
+  username is URL-encoded and limited to letters, digits, '.', '_' and '-'.

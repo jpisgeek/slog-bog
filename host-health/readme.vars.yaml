@@ -1,0 +1,30 @@
+# Hand-written inputs for scripts/gen-readme.ts. Placeholders only.
+package: "@jpisgeek/host-health"
+purpose: >-
+  Is this host healthy enough to keep running your Swamp? Three small checks of
+  the host that runs them: memory available, free space on the repository's
+  volume, and whether the top-level repository entries you expect are there.
+  Each check writes one record named after the check, so one instance can run
+  all three on a schedule. Fleet Command (`@jpisgeek/fleet-command`) shows
+  these records in its Hosts module.
+example: |
+  # swamp model create @jpisgeek/host-health health --json
+  globalArguments:
+    hostLabel: example-host          # optional; defaults to the hostname
+    memoryMinAvailableBytes: 268435456
+    diskMinAvailableBytes: 10737418240
+    diskMinAvailableFraction: 0.05
+    workspaceEntries:
+      - { name: .swamp.yaml, kind: file }
+      - { name: extensions, kind: directory }
+  # swamp model method run health memory
+  # swamp model method run health disk
+  # swamp model method run health workspace
+caveats: >-
+  The checks observe only the host that runs them. To cover several hosts, run
+  an instance on each one, with its own hostLabel. The memory and disk checks
+  need Deno's system access, which Swamp grants to models.
+security: >-
+  No network access, no credentials, and no file contents: the workspace check
+  uses lstat on the named top-level entries only, refuses names that are not a
+  single path segment, and counts a symlink as invalid rather than following it.

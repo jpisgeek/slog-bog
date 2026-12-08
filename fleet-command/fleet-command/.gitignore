@@ -1,0 +1,4 @@
+node_modules
+# written by swamp on app init, dev and build
+.swamp-platform
+# dist/ is committed: it is the payload the review hash covers

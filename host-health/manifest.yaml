@@ -1,0 +1,25 @@
+manifestVersion: 1
+name: "@jpisgeek/host-health"
+version: 2026.12.08.1
+description: >
+  Host Health: small, bounded health observations of the host that runs it.
+  Memory, the repository volume's free space, and whether expected top-level
+  repository entries exist. Thresholds and entries are your own settings. No
+  network probes, file contents or directory scans.
+repository: https://github.com/jpisgeek/slog-bog/tree/main/host-health
+license: MIT
+paths:
+  base: manifest
+models:
+  - host_health.ts
+workflows: []
+vaults: []
+drivers: []
+datastores: []
+reports: []
+additionalFiles:
+  - README.md
+  - LICENSE
+platforms: []
+labels: [health, host, disk, memory, monitoring]
+dependencies: []
