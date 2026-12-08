@@ -10,11 +10,16 @@ import {
 type Written = { spec: string; name: string; data: unknown };
 function ctx(globalArgs: Record<string, unknown>, repoDir: string) {
   const written: Written[] = [];
+  const logs: string[] = [];
+  const log = (m: string, p?: Record<string, unknown>) =>
+    logs.push(`${m} ${JSON.stringify(p)}`);
   return {
     written,
+    logs,
     c: {
       repoDir,
       globalArgs,
+      logger: { info: log, warning: log },
       writeResource: (spec: string, name: string, data: unknown) => {
         written.push({ spec, name, data });
         return Promise.resolve({ spec, name });
@@ -80,4 +85,14 @@ Deno.test("workspace: a missing entry and a symlink are unhealthy", async () => 
   const s = SummarySchema.parse(written[0].data);
   assertEquals(s.healthy, false);
   assertEquals(s.facts, { expected: 2, present: 0, missing: 1, invalid: 1 });
+});
+
+Deno.test("logs name the check and result, never the host or path", async () => {
+  const dir = await Deno.makeTempDir();
+  const { c, logs } = ctx({ hostLabel: "example-host" }, dir);
+  await model.methods.workspace.execute({} as Record<string, never>, c);
+  const text = logs.join("\n");
+  assertEquals(text.includes("workspace"), true);
+  assertEquals(text.includes("example-host"), false);
+  assertEquals(text.includes(dir), false);
 });

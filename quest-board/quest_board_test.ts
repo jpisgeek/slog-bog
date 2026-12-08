@@ -81,6 +81,7 @@ Deno.test("a found row without its value is a failure, not a null", () => {
   assertThrows(() => parseRanks(r, "example-user", AT));
 });
 
+const logs: string[] = [];
 async function runWith(fetchImpl: typeof fetch, signal?: AbortSignal) {
   const orig = globalThis.fetch;
   globalThis.fetch = fetchImpl;
@@ -90,6 +91,12 @@ async function runWith(fetchImpl: typeof fetch, signal?: AbortSignal) {
     await model.methods.ranks.execute({} as Record<string, never>, {
       globalArgs: { username: "example-user" },
       signal,
+      logger: {
+        info: (m: string, p?: Record<string, unknown>) =>
+          logs.push(`info ${m} ${JSON.stringify(p)}`),
+        warning: (m: string, p?: Record<string, unknown>) =>
+          logs.push(`warning ${m} ${JSON.stringify(p)}`),
+      },
       writeResource: (_s: string, _n: string, d: unknown) => {
         written.push(d);
         return Promise.resolve({});
@@ -161,4 +168,71 @@ Deno.test("a tier with an unexpected shape fails the response", () => {
   const r = reply("example-user");
   (r.boards.alltime.rows[0] as Record<string, unknown>).tier = { tier: "x" };
   assertThrows(() => parseRanks(r, "example-user", AT));
+});
+
+Deno.test("a non-OK reply cancels the body and logs only a failure class", async () => {
+  logs.length = 0;
+  let cancelled = false;
+  const body = new ReadableStream({
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const { written } = await runWith(() =>
+    Promise.resolve(new Response(body, { status: 503 }))
+  );
+  assertEquals(RankingsSchema.parse(written[0]).state, "unavailable");
+  assertEquals(cancelled, true);
+  assertEquals(logs.some((l) => l.includes('"reason":"http-503"')), true);
+});
+
+Deno.test("a malformed reply is logged as bad-response", async () => {
+  logs.length = 0;
+  await runWith(() => Promise.resolve(new Response('{"query":"x"}')));
+  assertEquals(logs.some((l) => l.includes('"reason":"bad-response"')), true);
+});
+
+Deno.test("a cancel after a successful lookup still writes nothing", async () => {
+  const ac = new AbortController();
+  let wrote = -1, threw = false;
+  try {
+    const r = await runWith(() => {
+      const res = new Response(JSON.stringify(reply("example-user")));
+      ac.abort();
+      return Promise.resolve(res);
+    }, ac.signal);
+    wrote = r.written.length;
+  } catch {
+    threw = true;
+  }
+  assertEquals([threw, wrote], [true, -1]);
+});
+
+Deno.test("the answer must agree with itself and with the query", () => {
+  const ok = reply("example-user");
+  assertThrows(() =>
+    parseRanks({ ...ok, query: "someone-else" }, "example-user", AT)
+  );
+  assertThrows(() => parseRanks({ ...ok, found: false }, "example-user", AT));
+  const r1 = reply("example-user");
+  r1.boards.today = {
+    found: false,
+    rows: [{ username: "example-user", rank: 2, score: 5 }],
+  } as never;
+  assertThrows(() => parseRanks(r1, "example-user", AT));
+  const r2 = reply("example-user");
+  r2.boards.week.rows = [
+    { username: "example-user", rank: 1, score: 40 },
+    { username: "example-user", rank: 2, score: 30 },
+  ] as never;
+  assertThrows(() => parseRanks(r2, "example-user", AT));
+});
+
+Deno.test("logs never carry the username", async () => {
+  logs.length = 0;
+  await runWith(() =>
+    Promise.resolve(new Response(JSON.stringify(reply("example-user"))))
+  );
+  assertEquals(logs.length > 0, true);
+  assertEquals(logs.some((l) => l.includes("example-user")), false);
 });

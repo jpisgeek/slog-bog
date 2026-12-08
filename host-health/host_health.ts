@@ -59,6 +59,10 @@ type Context = {
     name: string,
     data: unknown,
   ) => Promise<unknown>;
+  logger?: {
+    info: (msg: string, props?: Record<string, unknown>) => void;
+    warning: (msg: string, props?: Record<string, unknown>) => void;
+  };
 };
 
 /** Healthy when at least `min` bytes are available out of a positive total. */
@@ -93,6 +97,11 @@ async function save(ctx: Context, value: Omit<Summary, "host">) {
     ...value,
     host: args(ctx).hostLabel ?? Deno.hostname(),
   });
+  // Only the check name and the result: no host, path or facts in logs.
+  ctx.logger?.info("Host health {check}: {result}", {
+    check: data.check,
+    result: data.healthy ? "healthy" : "unhealthy",
+  });
   return {
     dataHandles: [await ctx.writeResource("summary", value.check, data)],
   };
@@ -120,6 +129,7 @@ export const model = {
         "Observe memory and uptime; unhealthy below memoryMinAvailableBytes available.",
       arguments: z.strictObject({}),
       execute: async (_args: Record<string, never>, ctx: Context) => {
+        ctx.logger?.info("Checking {check}", { check: "memory" });
         let m: Deno.SystemMemoryInfo;
         try {
           m = Deno.systemMemoryInfo();
@@ -147,6 +157,7 @@ export const model = {
         "Observe the repository volume; unhealthy below diskMinAvailableBytes or diskMinAvailableFraction available.",
       arguments: z.strictObject({}),
       execute: async (_args: Record<string, never>, ctx: Context) => {
+        ctx.logger?.info("Checking {check}", { check: "disk" });
         // The raw error can name the repository path: never pass it on.
         const s = await statfs(ctx.repoDir).catch(() => {
           throw new Error("Disk check failed: the volume could not be read");
@@ -171,6 +182,7 @@ export const model = {
         "Check that each workspaceEntries entry exists at the repository top level, without reading contents, following links or scanning directories.",
       arguments: z.strictObject({}),
       execute: async (_args: Record<string, never>, ctx: Context) => {
+        ctx.logger?.info("Checking {check}", { check: "workspace" });
         const expected = args(ctx).workspaceEntries;
         let present = 0, missing = 0, invalid = 0;
         for (const { name, kind } of expected) {

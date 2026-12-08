@@ -1,6 +1,6 @@
 // Hosts reads its own records: one fleet status snapshot and the host-health checks.
 import { useCallback, useMemo, useState } from "react";
-import type { Item } from "../../shared/attention.ts";
+import { type Item, worst } from "../../shared/attention.ts";
 import {
   CHECK_SOURCE,
   FLEET_SPEC,
@@ -102,6 +102,10 @@ export function hostsView(
     producer: fleet.error ? null : describeProducer(pick),
     notes: [fleet.truncated && truncatedNote(FLEET_TYPE), health.truncated && truncatedNote(HEALTH_TYPE)]
       .filter(Boolean) as string[],
+    /** Counts of the rows as shown: each host at its worst of status and checks. */
+    shown: shownCounts(hosts, checks, !!health.error),
+    /** The host-health read failed: no host can be shown as healthy. */
+    healthFailed: !!health.error,
     totals: { healthy: t?.healthy ?? null, attention: t?.attention ?? null, gaps: t?.gaps ?? null, configured: t?.configured ?? null },
     generatedAt: parsed?.generatedAt ?? null,
     /** The scan behind the totals is older than the snapshot's own freshness limit. */
@@ -137,4 +141,31 @@ export function checksFor(checks: readonly Item[], h: Pick<Host, "id" | "label">
     for (const c of CHECKS) ids.add(safeId(CHECK_SOURCE, key, c));
   }
   return checks.filter((i) => ids.has(i.id));
+}
+
+/**
+ * The header counts, from the rows the page shows. Each host counts once, at
+ * the worst level of its fleet status and its own host-health checks, so a
+ * host with a failed check is never also counted as healthy. The producer's
+ * own totals are not used here: they do not know about the checks.
+ */
+export function shownCounts(hosts: readonly Host[], checks: readonly Item[], healthFailed = false) {
+  const c = { healthy: 0, attention: 0, noData: 0 };
+  for (const h of hosts) {
+    const level = hostLevel(h, checks, healthFailed);
+    if (level === "act" || level === "plan") c.attention++;
+    else if (level === "stale") c.noData++;
+    else c.healthy++;
+  }
+  return c;
+}
+
+/**
+ * One host's level on the page: the worst of its fleet status and its own
+ * checks. When the host-health read failed, the checks are unknown, so a host
+ * that would otherwise be healthy is "stale" (no fresh data), never "ok".
+ */
+export function hostLevel(h: Host, checks: readonly Item[], healthFailed: boolean): Item["level"] {
+  const level = worst([h.item, ...checksFor(checks, h)]);
+  return healthFailed && (level === "ok" || level === "fyi") ? "stale" : level;
 }

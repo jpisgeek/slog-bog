@@ -5,7 +5,7 @@ import { useSwamp } from "@swamp-club/app-sdk/react";
 import { type Item, LEVEL_ORDER, rank, worst } from "../../shared/attention.ts";
 import { Freshness, StatusMark } from "../../shared/ui.tsx";
 import { buildPath, type ModuleProps } from "../../shared/routes.ts";
-import { checksFor, type Host, noHostsText, useHosts } from "./useHosts.ts";
+import { checksFor, type Host, hostLevel, noHostsText, useHosts } from "./useHosts.ts";
 
 function Problems({ errors, notes = [] }: { errors: string[]; notes?: string[] }) {
   return (
@@ -16,9 +16,9 @@ function Problems({ errors, notes = [] }: { errors: string[]; notes?: string[] }
   );
 }
 
-function HostRow({ h, checks }: { h: Host; checks: Item[] }) {
+function HostRow({ h, checks, healthFailed }: { h: Host; checks: Item[]; healthFailed: boolean }) {
   const { navigate } = useSwamp();
-  const level = worst([h.item, ...checks]);
+  const level = hostLevel(h, checks, healthFailed);
   return (
     <li>
       <button type="button" className="cc-row-btn" onClick={() => navigate(buildPath("hosts", [h.id]))}>
@@ -66,7 +66,7 @@ function NoHosts({ fleet }: { fleet: { error: boolean; empty: boolean; unusable:
 const DEFERRED = "Trends and more host sources arrive in a later version of Hosts.";
 
 function FleetList() {
-  const { hosts, checks, totals, totalsOld, generatedAt, errors, loading, fleet, unmatched, gaps, producer, notes } = useHosts();
+  const { hosts, checks, shown, healthFailed, totals, totalsOld, generatedAt, errors, loading, fleet, unmatched, gaps, producer, notes } = useHosts();
   if (loading) return <p className="cc-dim">Reading hosts…</p>;
   const groups = [...new Set(hosts.map((h) => h.group))].sort();
   return (
@@ -75,7 +75,7 @@ function FleetList() {
         <h1 className="cc-h1">Hosts</h1>
         {hosts.length > 0 && (
           <p className="cc-dim">
-            {n(totals.healthy)} healthy, {n(totals.attention)} need attention, {n(totals.gaps)} without data,
+            {shown.healthy} healthy, {shown.attention} need attention, {shown.noData} without data,
             of {totals.configured === null ? String(hosts.length) : n(totals.configured)} configured. Scanned <Freshness at={generatedAt} />.
             {totalsOld && " These totals come from an old scan; rows show no fresh data."}
           </p>
@@ -87,11 +87,11 @@ function FleetList() {
       {gaps.length > 0 && <ItemList items={gaps} />}
       {groups.map((g) => {
         const inGroup = hosts.filter((h) => h.group === g)
-          .sort((a, b) => LEVEL_ORDER.indexOf(worst([a.item, ...checksFor(checks, a)])) - LEVEL_ORDER.indexOf(worst([b.item, ...checksFor(checks, b)])) || a.label.localeCompare(b.label));
+          .sort((a, b) => LEVEL_ORDER.indexOf(hostLevel(a, checks, healthFailed)) - LEVEL_ORDER.indexOf(hostLevel(b, checks, healthFailed)) || a.label.localeCompare(b.label));
         return (
           <section key={g} aria-label={g}>
             <h2 className="cc-h2">{g}</h2>
-            <ol className="cc-rows">{inGroup.map((h) => <HostRow key={h.id} h={h} checks={checksFor(checks, h)} />)}</ol>
+            <ol className="cc-rows">{inGroup.map((h) => <HostRow key={h.id} h={h} checks={checksFor(checks, h)} healthFailed={healthFailed} />)}</ol>
           </section>
         );
       })}

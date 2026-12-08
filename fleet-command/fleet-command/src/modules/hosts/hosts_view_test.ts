@@ -75,6 +75,20 @@ describe("hostsView", () => {
     expect(v.unmatched.map((i) => i.id)).toEqual(["check:example-other:disk"]);
     expect(v.gaps).toEqual([]);
   });
+  test("header counts follow the rows: a failed check moves a healthy host to attention", () => {
+    const hc = (id: string, host: string, check: string, healthy: boolean): Rec =>
+      ({ id, createdAt: "2026-12-06T11:40:00Z", content: healthSummary(host, check, healthy, fresh) });
+    const v = hostsView({ records: [snap("r1", "2026-12-06T11:50:00Z", "m-a", [sys("example-host", "healthy"), sys("example-host-2", "healthy")])], truncated: false, error: null },
+      health([hc("1", "example-host", "disk", false)]), NOW);
+    expect(v.shown).toEqual({ healthy: 1, attention: 1, noData: 0 });
+    expect(v.shown.healthy + v.shown.attention + v.shown.noData).toBe(v.hosts.length);
+  });
+  test("a failed host-health read never leaves a host counted as healthy", () => {
+    const v = hostsView({ records: [snap("r1", "2026-12-06T11:50:00Z", "m-a", [sys("example-host", "healthy")])], truncated: false, error: null },
+      { records: [], truncated: false, error: "timed out" }, NOW);
+    expect(v.healthFailed).toBe(true);
+    expect(v.shown).toEqual({ healthy: 0, attention: 0, noData: 1 });
+  });
   test("empty reads say No matching records and are never green (R2)", () => {
     const v = hostsView(none, health(), NOW);
     expect(v.hosts).toEqual([]);

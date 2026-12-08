@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/quest-board",
+  "version": "2026.12.08.1",
+  "reviewedAt": "2026-12-08T15:03:13Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "No credentials. The request sets credentials: omit and sends no headers or cookies."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Info on entry and on a recorded result (count of listed boards); a warning with a fixed failure class (timeout, http-<status>, bad-response, network) when the boards are unavailable. The username and raw errors are never logged."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "By design a failed lookup is recorded as state unavailable, with the failure class in the log, so a dashboard sees the gap instead of a missing run. The caller's cancel throws and writes nothing, including a cancel after a successful lookup."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "fetch is stubbed. Tests cover success, another user's answer, strict parsing, inconsistent found flags, duplicate rows, a missing value, a 503 with body cancel, a malformed body, cancel before and after the lookup, stored-row rules and log content."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "One read-only GET per run; reruns write a new version of the same record. An interrupted run writes nothing."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "The response is validated with strict schemas at every level, including query, found and target identity and per-board consistency. Single endpoint with no pagination. A 429 or other non-OK status is recorded as unavailable; one call per run, so no retry or Retry-After loop."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "A 10 s timeout, a 64 KiB body cap with reader cancel in finally, and body cancel on a non-OK status."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "README and fixtures use example-user. The slog-bog denylist scan has 0 hits on the payload."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "strictObject for arguments, the stored record and every level of the API response; no passthrough."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "rankings: lifetime 30d, garbageCollection 48."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "Observation behavior with no lifecycle of an external resource."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "na",
+      "note": "No method mutates external state."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "One method writes one record named rankings."
+    },
+    {
+      "id": "data-access",
+      "verdict": "na",
+      "note": "No method reads back stored state."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "na",
+      "note": "First published version 2026.12.08.1; no earlier version to upgrade from."
+    }
+  ]
+}

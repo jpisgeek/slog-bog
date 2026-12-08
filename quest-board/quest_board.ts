@@ -53,6 +53,10 @@ type Context = {
     name: string,
     data: unknown,
   ) => Promise<unknown>;
+  logger?: {
+    info: (msg: string, props?: Record<string, unknown>) => void;
+    warning: (msg: string, props?: Record<string, unknown>) => void;
+  };
 };
 
 const Tier = z.strictObject({
@@ -93,7 +97,12 @@ export function parseRanks(
   at: string,
 ): Rankings {
   const d = LocateResponse.parse(raw);
-  if (d.target !== username) throw new Error("Leaderboard identity mismatch");
+  // Identity and consistency: the answer is for the query we sent, for the
+  // user we asked about, and each board's found flag agrees with its rows.
+  if (d.query !== username) throw new Error("Leaderboard query mismatch");
+  if (!d.found || d.target !== username) {
+    throw new Error("Leaderboard identity mismatch");
+  }
   return RankingsSchema.parse({
     checkedAt: at,
     observedAt: at,
@@ -101,8 +110,13 @@ export function parseRanks(
     state: "observed",
     rows: BOARDS.map((board) => {
       const b = d.boards[board];
-      const row = b.rows.find((r) => r.username === username);
-      if (b.found && !row) throw new Error("Leaderboard match missing");
+      const mine = b.rows.filter((r) => r.username === username);
+      if (mine.length > 1) throw new Error("Leaderboard duplicate match");
+      const row = mine[0];
+      if (b.found !== !!row) throw new Error("Leaderboard found flag mismatch");
+      if (row && row.isMatch === false) {
+        throw new Error("Leaderboard match flag mismatch");
+      }
       if (!row) return { board, listed: false, rank: null, value: null };
       // A found row must carry its value: a missing value is a failed
       // observation (recorded as unavailable), never a null rank or score.
@@ -112,6 +126,9 @@ export function parseRanks(
     }),
   });
 }
+
+/** A failure whose message is a fixed class, safe to log. */
+class Failure extends Error {}
 
 async function readCapped(
   res: Response,
@@ -159,6 +176,7 @@ export const model = {
       execute: async (_args: Record<string, never>, ctx: Context) => {
         const { username } = GlobalArgsSchema.parse(ctx.globalArgs);
         const at = new Date().toISOString();
+        ctx.logger?.info("Looking up the configured user on the public boards");
         // The caller's cancel is honoured: it throws and writes nothing. A
         // timeout or a remote failure is an observation: "unavailable".
         const timeout = AbortSignal.timeout(10000);
@@ -175,7 +193,10 @@ export const model = {
               credentials: "omit",
             },
           );
-          if (!res.ok) throw new Error("Public board unavailable");
+          if (!res.ok) {
+            await res.body?.cancel().catch(() => {});
+            throw new Failure(`http-${res.status}`);
+          }
           value = parseRanks(
             JSON.parse(await readCapped(res, signal)),
             username,
@@ -183,6 +204,17 @@ export const model = {
           );
         } catch (e) {
           if (ctx.signal?.aborted) throw e;
+          // A failure class only, never the raw error: timeout, an HTTP
+          // status, or a response that did not match the contract.
+          const reason = e instanceof Failure
+            ? e.message
+            : e instanceof DOMException && e.name === "TimeoutError"
+            ? "timeout"
+            : e instanceof SyntaxError || e instanceof z.ZodError ||
+                e instanceof Error && /^Leaderboard /.test(e.message)
+            ? "bad-response"
+            : "network";
+          ctx.logger?.warning("Boards unavailable: {reason}", { reason });
           value = {
             checkedAt: at,
             observedAt: null,
@@ -190,6 +222,13 @@ export const model = {
             state: "unavailable",
             rows: [],
           };
+        }
+        // A cancel that lands after the lookup still writes nothing.
+        ctx.signal?.throwIfAborted();
+        if (value.state === "observed") {
+          ctx.logger?.info("Recorded: listed on {listed} of 4 boards", {
+            listed: value.rows.filter((r) => r.listed).length,
+          });
         }
         return {
           dataHandles: [await ctx.writeResource("rankings", "rankings", value)],

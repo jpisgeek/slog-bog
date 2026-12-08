@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/host-health",
+  "version": "2026.12.08.1",
+  "reviewedAt": "2026-12-08T15:03:13Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "No credentials, vault fields or secret values. The only stored identifier is the host label, documented in the README."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Each method logs at info on entry (check name) and on completion (check and healthy or unhealthy), with structured placeholders. No host, path or fact values are logged."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Validation runs before writeResource. Memory, statfs and lstat failures throw fixed, actionable messages that name the check but never the repository path. A missing entry is an observation (unhealthy), not an error."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "issue",
+      "note": "The workspace method, the thresholds, argument validation and logging are tested with a hand-written context. The memory and disk methods are not executed in tests, because Deno.systemMemoryInfo and statfs need --allow-sys, which CI does not grant. Their threshold logic (memoryHealthy, diskHealthy) is tested directly."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Read-only observations. A rerun writes a new version of the same record name; an interrupted run writes nothing."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "na",
+      "note": "No network calls or external APIs."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "No handles, connections or temp files are opened; lstat and statfs hold nothing open."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "README, examples and fixtures use example-host and placeholder entries. The slog-bog denylist scan has 0 hits on the payload."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "strictObject for global arguments, method arguments and the summary schema; no passthrough."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "summary: lifetime 7d, garbageCollection 48."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "Observation behavior with no lifecycle of an external resource."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "na",
+      "note": "No method mutates external state."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "Each method writes one record named after its check (memory, disk, workspace); names never collide across methods."
+    },
+    {
+      "id": "data-access",
+      "verdict": "na",
+      "note": "No method reads back stored state."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "na",
+      "note": "First published version 2026.12.08.1; no earlier version to upgrade from."
+    }
+  ]
+}
