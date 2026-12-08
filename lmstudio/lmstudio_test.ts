@@ -30,11 +30,19 @@ const OK = {
 // ---------------------------------------------------------------------------
 
 for (const [label, m] of [["endpoint", endpoint], ["probe", probe]] as const) {
-  Deno.test(`${label}: baseUrl accepts http(s)`, () => {
+  // Operator decision, 2026-12-07 (gate-6 item 2): HTTPS by default, plain
+  // HTTP to loopback, remote plain HTTP only with allowInsecureHttp: true.
+  Deno.test(`${label}: baseUrl accepts https and loopback http by default`, () => {
     for (
       const baseUrl of [
         "https://inference.example.com/v1",
-        "http://inference.example.com:1234/v1",
+        "https://10.0.0.4:1234/v1",
+        "http://localhost:1234/v1",
+        "http://127.0.0.1:1234/v1",
+        "http://127.0.0.2/v1",
+        "http://127.1:1234/v1",
+        "http://[::1]:1234/v1",
+        "http://[0:0:0:0:0:0:0:1]/v1",
       ]
     ) {
       assertEquals(
@@ -43,6 +51,46 @@ for (const [label, m] of [["endpoint", endpoint], ["probe", probe]] as const) {
         `expected ok: ${baseUrl}`,
       );
     }
+  });
+
+  Deno.test(`${label}: remote plain http is refused unless allowInsecureHttp`, () => {
+    for (
+      const baseUrl of [
+        "http://inference.example.com:1234/v1",
+        "http://10.0.0.4:1234/v1",
+        "http://192.168.1.10/v1",
+        "http://localhost.example.com/v1",
+        "http://127.0.0.1.example.com/v1",
+        "http://[2001:db8::1]:1234/v1",
+      ]
+    ) {
+      assertEquals(
+        m.globalArguments.safeParse({ ...OK, baseUrl }).success,
+        false,
+        `CLEARTEXT REMOTE accepted by default: ${baseUrl}`,
+      );
+      assertEquals(
+        m.globalArguments.safeParse({
+          ...OK,
+          baseUrl,
+          allowInsecureHttp: false,
+        })
+          .success,
+        false,
+      );
+      assertEquals(
+        m.globalArguments.safeParse({ ...OK, baseUrl, allowInsecureHttp: true })
+          .success,
+        true,
+        `the explicit opt-in must keep remote http working: ${baseUrl}`,
+      );
+    }
+    const parsed = m.globalArguments.parse({ ...OK });
+    assertEquals(
+      parsed.allowInsecureHttp,
+      false,
+      "the opt-in is off by default",
+    );
   });
 
   Deno.test(`${label}: baseUrl rejects embedded credentials`, () => {
@@ -247,12 +295,21 @@ Deno.test("the two model types are distinct", () => {
 
 Deno.test("published models migrate existing arguments without mutation", () => {
   for (const model of [endpoint, probe]) {
-    assertEquals(model.version, "2026.09.05.1");
+    assertEquals(model.version, "2026.12.07.2");
     assertEquals(model.upgrades.map((upgrade) => upgrade.toVersion), [
       "2026.08.25.1",
+      "2026.09.05.1",
+      "2026.12.07.1",
       model.version,
     ]);
-    for (const sourceVersion of ["2026.08.23.1", "2026.08.25.1"]) {
+    for (
+      const sourceVersion of [
+        "2026.08.23.1",
+        "2026.08.25.1",
+        "2026.09.05.1",
+        "2026.12.07.1",
+      ]
+    ) {
       const old = Object.freeze({ ...OK, timeoutSec: 30 });
       const applicable = model.upgrades.filter((upgrade) =>
         upgrade.toVersion > sourceVersion
@@ -266,7 +323,7 @@ Deno.test("published models migrate existing arguments without mutation", () => 
       assertEquals(model.globalArguments.safeParse(migrated).success, true);
     }
   }
-  assertEquals(daemon.version, "2026.09.05.1");
+  assertEquals(daemon.version, "2026.12.07.2");
   assertEquals(daemon.upgrades.at(-1)?.toVersion, daemon.version);
 });
 
@@ -527,6 +584,29 @@ Deno.test("daemon: a directly named remote host is refused, loopback is not", ()
       "192.168.1.10:1234",
       "127.0.0.1.example.com",
       "[2001:db8::1]:1234",
+      // Gate-6 block 1 (2026.12.07.1): nothing may follow the closing bracket
+      // except a valid decimal port.
+      "[::1]unvalidated-suffix",
+      "[::1]/path",
+      "[::1]@evil.example",
+      "[::1]:1234/path",
+      "[::1]:",
+      "[::1]:0",
+      "[::1]:65536",
+      "[::1]:12ab",
+      "[::1]:1234:5",
+      "[::1]]",
+      "[[::1]]",
+      "[::1",
+      "localhost:",
+      "localhost:abc",
+      "localhost:99999",
+      "localhost:0000",
+      "localhost:0065536",
+      "127.0.0.1:0",
+      "127.0.0.1/evil",
+      "localhost?x",
+      "localhost#x",
     ]
   ) {
     assertEquals(
@@ -545,7 +625,13 @@ Deno.test("daemon: a directly named remote host is refused, loopback is not", ()
       "127.0.0.1:1234",
       "127.0.0.2:1234",
       "::1",
+      "[::1]",
       "[::1]:1234",
+      "[::1]:65535",
+      "127.0.0.1:1",
+      // Zero-padded ports name the same decimal port and passed before.
+      "[::1]:001234",
+      "localhost:001234",
     ]
   ) {
     assertEquals(
@@ -1103,7 +1189,8 @@ Deno.test("completion: the bearer token never survives an echoed error body", as
   );
   const stored = String(outcome.written?.error ?? "");
   assertEquals(stored.includes(OK.apiToken), false, "TOKEN LEAK into error");
-  assertEquals(stored.includes("[REDACTED]"), true);
+  // Gate-6 operator decision 4: none of the body is stored at all now.
+  assertEquals(stored, "HTTP 500 (response body not stored)");
 });
 
 Deno.test("models: a hostile error body is screened before it reaches the thrown error", async () => {
@@ -1540,7 +1627,8 @@ Deno.test("completion: a token longer than the old 4096-char cut never reaches t
     false,
     "TOKEN LEAK -- a token prefix reached an infinite-lifetime resource",
   );
-  assertEquals(stored.includes("[REDACTED]"), true);
+  // Gate-6 operator decision 4: none of the body is stored at all now.
+  assertEquals(stored, "HTTP 500 (response body not stored)");
 });
 
 Deno.test("completion: a zero-width character inside an echoed token does not defeat redaction", async () => {
@@ -1559,7 +1647,8 @@ Deno.test("completion: a zero-width character inside an echoed token does not de
     false,
     "TOKEN LEAK -- screening reassembled a token that redaction had skipped",
   );
-  assertEquals(stored.includes("[REDACTED]"), true);
+  // Gate-6 operator decision 4: none of the body is stored at all now.
+  assertEquals(stored, "HTTP 500 (response body not stored)");
 });
 
 /**
@@ -1957,4 +2046,144 @@ Deno.test("daemon: injected success cannot contaminate a later production observ
   assertEquals(injectedCalls, 1);
   assertEquals(recorded.daemonRunning, false);
   assertEquals(recorded.errorKind, "command-failed");
+});
+
+// ---------------------------------------------------------------------------
+// Operator decision, 2026-12-07 (gate-6 items 4 and 5).
+// ---------------------------------------------------------------------------
+
+Deno.test("completion: an echoed prompt never reaches the stored error (decision 4)", async () => {
+  const prompt = "my private prompt text 7f3a";
+  for (const status of [400, 422, 500]) {
+    const outcome = await runMethod(
+      probe.methods.completion.execute,
+      { model: "example/chat", prompt, maxTokens: 8, temperature: 0 },
+      [() =>
+        new Response(`cannot complete '${prompt}': context too long`, {
+          status,
+        })],
+    );
+    const stored = String(outcome.written?.error ?? "");
+    assertEquals(
+      stored.includes("7f3a"),
+      false,
+      `PROMPT ECHO stored (${status})`,
+    );
+    assertEquals(stored.includes("cannot complete"), false);
+    assertEquals(stored, `HTTP ${status} (response body not stored)`);
+  }
+});
+
+Deno.test("completion: the body still classifies model_not_found without being stored", async () => {
+  const outcome = await runMethod(
+    probe.methods.completion.execute,
+    { model: "example/chat", prompt: "hi", maxTokens: 8, temperature: 0 },
+    [() =>
+      new Response("model 'example/chat' not found; you asked: hi there", {
+        status: 400,
+      })],
+  );
+  assertEquals(outcome.written?.errorKind, "model_not_found");
+  assertEquals(
+    outcome.written?.error,
+    "endpoint reports the model id is not recognized (HTTP 400)",
+  );
+});
+
+Deno.test("capabilities: an echoed prompt never reaches a stored error (decision 4)", async () => {
+  const outcome = await runMethod(
+    probe.methods.capabilities.execute,
+    { model: "example/chat" },
+    [() => new Response("rejected request: SECRET-ECHO-91", { status: 500 })],
+  );
+  assertEquals(
+    JSON.stringify(outcome.written ?? {}).includes("SECRET-ECHO-91"),
+    false,
+    "a capability probe stored the echoed request body",
+  );
+});
+
+Deno.test("embedding: 408/409/413/422 keep distinct kinds, never no_embedding_capability (decision 5)", async () => {
+  const expected: Record<number, string> = {
+    408: "request_timeout",
+    409: "conflict",
+    413: "payload_too_large",
+    422: "unprocessable_input",
+  };
+  assertEquals(
+    new Set(Object.values(expected)).size,
+    4,
+    "each status keeps its own kind",
+  );
+  for (const [status, kind] of Object.entries(expected)) {
+    const { written, calls } = await runEmbedding([
+      () => new Response("request problem", { status: Number(status) }),
+    ]);
+    assertEquals(calls, 1, `${status} is not retried`);
+    assertEquals(written.errorKind, kind, `HTTP ${status}`);
+    assertEquals(written.servesEmbeddings, false);
+    assertEquals(
+      String(written.error).includes("unmeasured"),
+      true,
+      `HTTP ${status} must say support is unmeasured`,
+    );
+  }
+});
+
+Deno.test("embedding: 408/409/413/422 keep their kinds when the body read fails (decision 5, r5)", async () => {
+  const expected: Record<number, string> = {
+    408: "request_timeout",
+    409: "conflict",
+    413: "payload_too_large",
+    422: "unprocessable_input",
+  };
+  for (const [status, kind] of Object.entries(expected)) {
+    const { written, calls } = await runEmbedding([
+      () =>
+        failingBody(
+          new TypeError("connection reset"),
+          undefined,
+          Number(status),
+        ),
+    ]);
+    assertEquals(calls, 1);
+    assertEquals(written.errorKind, kind, `HTTP ${status} with a failed body`);
+    assertEquals(written.httpStatus, Number(status));
+    assertEquals(String(written.error).includes("connection reset"), false);
+  }
+});
+
+Deno.test("embedding: a cancelled body read after a 413 still throws, not stored", async () => {
+  const controller = new AbortController();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () =>
+    Promise.resolve(
+      failingBody(
+        new DOMException("aborted", "AbortError"),
+        () => controller.abort(),
+        413,
+      ),
+    );
+  let thrown: Error | undefined;
+  let written: unknown;
+  try {
+    await probe.methods.embedding.execute(
+      { model: "example/embed", input: "probe" },
+      {
+        globalArgs: OK,
+        signal: controller.signal,
+        logger: { info() {}, warning() {}, error() {}, debug() {} },
+        writeResource: (_s: string, _n: string, d: unknown) => {
+          written = d;
+          return Promise.resolve({ name: "x" });
+        },
+      } as never,
+    );
+  } catch (e) {
+    thrown = e as Error;
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assertEquals(written, undefined, "a cancelled run must not be stored");
+  assertEquals(thrown?.message.startsWith("CANCELLED"), true);
 });

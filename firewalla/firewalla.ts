@@ -195,10 +195,16 @@ const DeviceSchema = z.object({
    */
   ip: z.string().optional(),
   mac: z.string(),
-  macVendor: z.string(),
+  /** Omitted when the MSP reports no vendor; never the placeholder "(unknown)". */
+  macVendor: z.string().optional(),
   deviceType: z.string(),
   network: z.string(),
-  online: z.boolean(),
+  /**
+   * Omitted when the MSP does not report it: unknown, not offline (operator
+   * decision, 2026-12-07, on the gate-6 review of 2026.12.07.1). The `online` tag
+   * reads "unknown" for such a device.
+   */
+  online: z.boolean().optional(),
   /**
    * Omitted, not `false`, when the MSP does not report the field — the same
    * rule `ip` follows above, and for a sharper reason. These used to be
@@ -247,6 +253,11 @@ const DeviceSchema = z.object({
  */
 type DeviceRecord = z.infer<typeof DeviceSchema>;
 
+/** Tag value for a three-state presence flag: "true", "false" or "unknown". */
+function onlineTag(v: boolean | undefined): string {
+  return v === undefined ? "unknown" : String(v);
+}
+
 /**
  * A physical/logical machine, collapsed from one or more Firewalla devices.
  * A multi-homed Mac shows up as several devices (one per NIC). It is one
@@ -266,10 +277,16 @@ const MachineSchema = z.object({
    */
   primaryIp: z.string().optional(),
   deviceType: z.string(),
-  macVendor: z.string(),
+  /** Omitted when the MSP reports no vendor for the head interface. */
+  macVendor: z.string().optional(),
   tier: z.string(),
   sshCandidate: z.boolean(),
-  online: z.boolean(),
+  /**
+   * true when any interface is reported online; false when every interface
+   * is reported offline; omitted when none is online and at least one is
+   * unknown.
+   */
+  online: z.boolean().optional(),
   networks: z.array(z.string()),
   interfaces: z.array(z.object({
     name: z.string(),
@@ -277,7 +294,8 @@ const MachineSchema = z.object({
     ip: z.string().optional(),
     mac: z.string(),
     network: z.string(),
-    online: z.boolean(),
+    /** Omitted when the MSP did not report this interface's presence. */
+    online: z.boolean().optional(),
   })),
   interfaceCount: z.number(),
   /** Omitted when no dependency is configured for this machine. */
@@ -297,8 +315,15 @@ const InventorySchema = z.object({
    * blocks pruning rather than opening it.
    */
   baselineTotal: z.number().optional(),
+  /** Devices reported online. */
   online: z.number(),
+  /** Devices reported offline. Measured only; unknown is not offline. */
   offline: z.number(),
+  /**
+   * Devices whose `online` field the MSP did not report. Counted here, not
+   * in `offline` (2026.12.07.2); `online + offline + onlineUnknown = total`.
+   */
+  onlineUnknown: z.number(),
   deep: z.number(),
   presence: z.number(),
   /** Devices the firewall reported as `ipReserved: true`. Measured only. */
@@ -314,6 +339,26 @@ const InventorySchema = z.object({
    * `reserved` is a floor, not a total.
    */
   reservedUnknown: z.number(),
+  /**
+   * Entries in this run's `/v2/devices` response that failed validation
+   * (gate-6 block 3, 2026.12.07.1). They are not written, and any value
+   * above 0 blocks pruning, even with `forcePrune`: a record whose entry was
+   * rejected is absent from this run for a reason that is not departure.
+   */
+  invalidEntries: z.number(),
+  /**
+   * True only for a full, unfiltered sync whose fetch passed every
+   * plausibility guard (non-empty, not below the shrink floor, readable
+   * baseline, no invalid entries). Judged on the evidence, not on
+   * `forcePrune`. A consumer must check this before reading a drop in `total`
+   * as a real decommission (gate-6 operator decision 4, 2026-12-07).
+   */
+  representative: z.boolean(),
+  /**
+   * Why departed records were NOT pruned this run; omitted when pruning ran.
+   * Fixed text built by this model, never vendor text.
+   */
+  pruneBlockedBy: z.string().optional(),
   skippedByNetwork: z.number(),
   excludedNetworks: z.array(z.string()),
   machines: z.number(),
@@ -592,49 +637,72 @@ function unwrapDevices(payload: unknown): unknown[] {
  * of the whole sync -- an inventory model going dark because the vendor
  * shipped a new attribute is a worse outcome than the coercion this replaces,
  * and the unknown-key rejection buys nothing here because unknown keys are
- * never read. Validation is per-field and by type; unknown keys are ignored.
+ * never read. Validation is per-field and by type; unknown keys are stripped
+ * (see `MspDeviceSchema` below).
  */
-
-/** A JSON scalar as a string, or undefined. Objects/arrays are not names. */
-function optStr(v: unknown): string | undefined {
-  if (typeof v === "string") return v === "" ? undefined : v;
-  if (typeof v === "number" && Number.isFinite(v)) return String(v);
-  if (typeof v === "bigint") return String(v);
-  return undefined;
-}
-
-/** A finite number, accepting the numeric strings some MSP builds send. */
-function optNum(v: unknown): number | undefined {
-  if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
-  if (typeof v === "string" && v.trim() !== "") {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : undefined;
-  }
-  return undefined;
-}
 
 /**
- * A boolean. `Boolean(raw.x)` was wrong in both directions here: the JSON
- * string `"false"` is truthy, and any absent field became a hard `false`.
+ * The declared shape of one `/v2/devices` entry (gate-6 block 1,
+ * 2026.12.07.1). Every field this model reads is validated by type here,
+ * before use; nothing is cast. Unknown keys are STRIPPED, not rejected
+ * (`z.object` default), so an additive vendor change does not take the sync
+ * down, but a consumed field with the wrong type makes the whole entry
+ * invalid. An invalid entry is counted, never written, and it blocks pruning
+ * (see `invalidEntries`).
+ *
+ * Required: `id`, `name`, `deviceType` (strings with non-whitespace content)
+ * and `network` (such a string, or `{ name }` with one). There are no placeholders for them
+ * (gate-6 block 2): an entry without one is invalid, not "(unnamed)".
+ * Optional: everything else. `null`, `""` and whitespace-only text mean
+ * "not reported" and leave the key off the record. Booleans accept JSON
+ * booleans and the strings "true"/"false" (some MSP builds send strings);
+ * counters accept finite numbers and numeric strings, for the same reason.
+ * Numbers are NOT accepted where text is expected.
  */
-function optBool(v: unknown): boolean | undefined {
-  if (typeof v === "boolean") return v;
-  if (typeof v === "string") {
-    const s = fold(v);
-    if (s === "true") return true;
-    if (s === "false") return false;
-  }
-  return undefined;
-}
-
-function networkName(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value && typeof value === "object") {
-    const n = (value as Record<string, unknown>).name;
-    if (typeof n === "string") return n;
-  }
-  return "(unknown)";
-}
+// Required text must carry non-whitespace content: a blank `id` would pass
+// as an identity, write a different resource name and let the old record be
+// pruned as departed.
+const MspText = z.string().refine((s) => s.trim() !== "");
+const MspOptText = z.string().nullish().transform((v) =>
+  v === null || v === undefined || v.trim() === "" ? undefined : v
+);
+const MspBool = z.union([
+  z.boolean(),
+  z.string().refine((s) =>
+    s.trim().toLowerCase() === "true" ||
+    s.trim().toLowerCase() === "false"
+  ),
+]).nullish().transform((v) =>
+  v === null || v === undefined
+    ? undefined
+    : typeof v === "boolean"
+    ? v
+    : v.trim().toLowerCase() === "true"
+);
+const MspCount = z.union([
+  z.number().refine(Number.isFinite),
+  z.string().refine((s) => s.trim() !== "" && Number.isFinite(Number(s))),
+]).nullish().transform((v) =>
+  v === null || v === undefined ? undefined : Number(v)
+);
+const MspDeviceSchema = z.object({
+  id: MspText,
+  gid: MspOptText,
+  name: MspText,
+  ip: MspOptText,
+  mac: MspOptText,
+  macVendor: MspOptText,
+  deviceType: MspText,
+  network: z.union([MspText, z.object({ name: MspText })]).transform((v) =>
+    typeof v === "string" ? v : v.name
+  ),
+  online: MspBool,
+  ipReserved: MspBool,
+  isRouter: MspBool,
+  isFirewalla: MspBool,
+  totalDownload: MspCount,
+  totalUpload: MspCount,
+});
 
 /**
  * The one place an abort is turned into an Error, shared by every point in the
@@ -971,9 +1039,14 @@ async function syncDevices(
     }
   } catch (e) {
     previousTotal = null;
-    baselineUnknown = `the previous inventory roll-up could not be read: ${
-      redact((e as Error).message)
-    }`;
+    // Fixed text only: this reason is stored in `inventory.pruneBlockedBy`,
+    // and a datastore driver's message is foreign text. The detail goes to
+    // the log, screened and redacted, and never into a resource.
+    baselineUnknown = "the previous inventory roll-up could not be read";
+    ctx.logger.warning(
+      "could not read the previous inventory roll-up: {detail}",
+      { detail: redact((e as Error).message) },
+    );
   }
 
   /** Wraps writeResource failures with which resource was being written. */
@@ -1029,7 +1102,8 @@ async function syncDevices(
   let online = 0, deep = 0, reserved = 0, excluded = 0, skippedNetworks = 0;
   // Counted, not logged per record: a systemic MSP field rename would
   // otherwise emit one warning line per device.
-  let malformed = 0, missingOnline = 0, missingIsFirewalla = 0;
+  let invalid = 0, missingOnline = 0, missingIsFirewalla = 0;
+  let offline = 0, onlineUnknown = 0;
   // Devices the MSP told us nothing about, as opposed to devices it told us
   // are unreserved. `reserved + reservedUnknown` is never assumed to be the
   // fleet: it is reported so a consumer can see that `reserved` is a floor.
@@ -1067,10 +1141,10 @@ async function syncDevices(
     /** Absent, not "", when no interface reported an address. */
     primaryIp: string | undefined;
     deviceType: string;
-    macVendor: string;
+    macVendor: string | undefined;
     tier: string;
     sshCandidate: boolean;
-    online: boolean;
+    online: boolean | undefined;
     networks: Set<string>;
     interfaces: Array<
       {
@@ -1079,7 +1153,7 @@ async function syncDevices(
         ip: string | undefined;
         mac: string;
         network: string;
-        online: boolean;
+        online: boolean | undefined;
       }
     >;
   }>();
@@ -1090,31 +1164,20 @@ async function syncDevices(
     // context-free TypeError out of the middle of the loop, abandoning a run
     // that had already written most of its resources. One bad element is not
     // a reason to lose the other four hundred.
-    if (
-      element === null || typeof element !== "object" || Array.isArray(element)
-    ) {
-      malformed++;
+    // Validated against MspDeviceSchema, not cast. A null, a bare string, an
+    // array, or an object whose consumed fields are missing or mistyped is
+    // counted as invalid and skipped; it is never written with placeholder
+    // values, and it blocks pruning below. One bad element is still not a
+    // reason to lose the other four hundred.
+    const parsed = MspDeviceSchema.safeParse(element);
+    if (!parsed.success) {
+      invalid++;
       continue;
     }
-    const raw = element as Record<string, unknown>;
-
-    // The documented /v2/devices response identifies every device by `id`
-    // (shown as a MAC address) and its example has no separate `mac` field
-    // at all. `id` doubling as the MAC is the norm, not an edge case. A
-    // record with neither is too malformed to name or deduplicate safely,
-    // so it's skipped and logged rather than silently coerced into an
-    // empty-string identity that would collide with every other such record.
-    const rawId = optStr(raw.id) ?? "";
-    if (!rawId) {
-      ctx.logger.warning(
-        "skipping device with no id in /v2/devices response: {name}",
-        { name: optStr(raw.name) ?? "(unnamed)" },
-      );
-      continue;
-    }
-
-    const deviceType = optStr(raw.deviceType) ?? "";
-    const network = networkName(raw.network);
+    const raw = parsed.data;
+    const rawId = raw.id;
+    const deviceType = raw.deviceType;
+    const network = raw.network;
 
     // Off-limits networks are dropped before any resource is written, so no
     // trace of them enters the datastore. Counted only so the skip is
@@ -1134,12 +1197,12 @@ async function syncDevices(
     // real one, and reports zero devices on a network that is fully up.
     if (args.network && fold(network) !== fold(args.network)) continue;
 
-    const rawName = optStr(raw.name) ?? "(unnamed)";
+    const rawName = raw.name;
     const dropped = isExcluded(rawName, g.exclude);
     if (dropped) excluded++;
 
-    // SECURITY-RELEVANT BOOLEAN, and the reason this is three-state where
-    // `online` below is deliberately two-state.
+    // SECURITY-RELEVANT BOOLEAN, and the reason this is three-state (as
+    // `online` below now is too).
     //
     // This was `optBool(raw.isFirewalla) ?? false`, which does not mean "we
     // do not know"; it means "we checked, and this is definitely not the
@@ -1153,43 +1216,37 @@ async function syncDevices(
     // inventories. Unknown is kept as `undefined` and `sshCandidate` below
     // demands an explicit `=== false`: an unmeasured field can no longer
     // manufacture SSH candidacy for anything, least of all the box itself.
-    const firewallaFlag = optBool(raw.isFirewalla);
+    const firewallaFlag = raw.isFirewalla;
     if (firewallaFlag === undefined) missingIsFirewalla++;
     // Same treatment, lower stakes: a missing reservation flag is recorded as
     // unknown rather than as the measured claim "this address is not
     // reserved". The roll-up counts it separately instead of folding it into
     // `reserved: 0`.
-    const reservedFlag = optBool(raw.ipReserved);
+    const reservedFlag = raw.ipReserved;
     if (reservedFlag === undefined) reservedUnknown++;
-    const routerFlag = optBool(raw.isRouter);
-    // `online` absent is recorded as false, deliberately, and NOT made
-    // optional the way the traffic counters were. Every consumer of this
-    // model -- the machine-wide OR, the roll-up counts, the `online` tag,
-    // downstream CEL -- asks a two-state question, and a third state would
-    // have to be handled correctly in all of them or it is worse than useless.
-    // The direction of error matters too: reading an absent field as offline
-    // fails LOUD (the whole fleet reports down, alerts fire, someone looks)
-    // where reading it as online fails silent-and-green, which is the failure
-    // a presence tier exists to prevent. The count below names the reason in
-    // the log so the loud failure is diagnosable in one line.
-    const onlineFlag = optBool(raw.online);
+    const routerFlag = raw.isRouter;
+    // `online` absent is recorded as UNKNOWN: the key is left off the
+    // record, like the other unreported flags (operator decision, 2026-12-07). It used to
+    // be recorded as offline so that a renamed field failed loud, but that
+    // stored a claim nobody measured. The loud signal is now the warning
+    // below and `inventory.onlineUnknown`, not a false outage.
+    const onlineFlag = raw.online;
     if (onlineFlag === undefined) missingOnline++;
-    const isOnline = onlineFlag ?? false;
-    const totalDownload = optNum(raw.totalDownload);
-    const totalUpload = optNum(raw.totalUpload);
+    const totalDownload = raw.totalDownload;
+    const totalUpload = raw.totalUpload;
     const device: DeviceRecord = {
       id: rawId,
-      gid: optStr(raw.gid),
+      ...(raw.gid === undefined ? {} : { gid: raw.gid }),
       name: rawName,
-      ip: optStr(raw.ip),
+      ...(raw.ip === undefined ? {} : { ip: raw.ip }),
       // `mac` falls back to `id` per the documented response shape above,
       // not to "", which would silently misrepresent a present-but-elided
       // field as a genuinely absent one.
-      mac: optStr(raw.mac) ?? rawId,
-      macVendor: optStr(raw.macVendor) ?? "(unknown)",
-      deviceType: deviceType || "(unset)",
+      mac: raw.mac ?? rawId,
+      ...(raw.macVendor === undefined ? {} : { macVendor: raw.macVendor }),
+      deviceType,
       network,
-      online: isOnline,
+      ...(onlineFlag === undefined ? {} : { online: onlineFlag }),
       // Spread rather than assigned, for the same reason the traffic counters
       // below are: an unreported flag leaves the key OFF the record entirely.
       // `ipReserved: undefined` would still be a present key, and a consumer
@@ -1220,7 +1277,9 @@ async function syncDevices(
 
     typeCounts[device.deviceType] = (typeCounts[device.deviceType] ?? 0) + 1;
     networks.add(network);
-    if (device.online) online++;
+    if (device.online === true) online++;
+    else if (device.online === false) offline++;
+    else onlineUnknown++;
     if (tier === "deep") deep++;
     // `=== true`, so that a device whose flag is unknown is counted in
     // `reservedUnknown` (above) rather than silently treated as unreserved.
@@ -1243,18 +1302,20 @@ async function syncDevices(
   // shape this model was written against, and the roll-up that follows is
   // built on whatever survived. A silent partial sync is the failure mode that
   // makes generated fleets quietly wrong.
-  if (malformed > 0) {
+  if (invalid > 0) {
     ctx.logger.warning(
-      "skipped {n} non-object entr(ies) in the /v2/devices array; the " +
-        "response shape is not what this model expects",
-      { n: malformed },
+      "skipped {n} invalid entr(ies) in the /v2/devices array (not an " +
+        "object, or a required field missing or of the wrong type); the " +
+        "response shape is not what this model expects, and pruning is " +
+        "blocked for this run",
+      { n: invalid },
     );
   }
   if (missingOnline > 0) {
     ctx.logger.warning(
-      "{n} device(s) had no usable `online` field and were recorded as " +
-        "offline. If that is most of the fleet, the MSP has probably " +
-        "renamed the field rather than everything having gone down.",
+      "{n} device(s) had no usable `online` field and were recorded with " +
+        'online unknown (key omitted, tag "unknown"). If that is most of ' +
+        "the fleet, the MSP has probably renamed the field.",
       { n: missingOnline },
     );
   }
@@ -1355,14 +1416,16 @@ async function syncDevices(
    * a MAX over the group rather than a sequence of pairwise updates whose
    * outcome depended on the order the updates arrived in.
    *
-   * Strongest first: wired beats wireless, then online beats offline, then any
-   * address beats none. Wired is worth 2 and online 1 precisely so that a
-   * wired address is only ever displaced by another wired one -- an offline
+   * Strongest first: wired beats wireless, then a NIC reported online beats
+   * one that is not (reported offline and unknown rank the same: only an
+   * explicit `online: true` earns the bonus), then any address beats none.
+   * Wired is worth 2 and reported-online 1 precisely so that a wired address
+   * is only ever displaced by another wired one -- an offline or unknown
    * wired NIC (2) still outranks an online wireless one (1). Devices with no
    * address are not candidates at all.
    */
-  const ipRank = (name: string, isUp: boolean) =>
-    (isWired(name, g.wiredSuffixes) ? 2 : 0) + (isUp ? 1 : 0);
+  const ipRank = (name: string, isUp: boolean | undefined) =>
+    (isWired(name, g.wiredSuffixes) ? 2 : 0) + (isUp === true ? 1 : 0);
 
   let ambiguousGroups = 0;
   for (const stripped of [...byStripped.keys()].sort()) {
@@ -1418,7 +1481,13 @@ async function syncDevices(
         // OR across the cluster, as before. In an ambiguous group a cluster is
         // one device, so this is that device's own flag.
         sshCandidate: cluster.some((r) => r.device.sshCandidate),
-        online: cluster.some((r) => r.device.online),
+        // Three-state OR: any reported online wins; all reported offline is
+        // offline; otherwise (no online, at least one unknown) unknown.
+        online: cluster.some((r) => r.device.online === true)
+          ? true
+          : cluster.every((r) => r.device.online === false)
+          ? false
+          : undefined,
         networks: new Set(cluster.map((r) => r.device.network)),
         interfaces: cluster.map((r) => ({
           name: r.device.name,
@@ -1481,7 +1550,7 @@ async function syncDevices(
           tier: rec.device.tier,
           network: rec.device.network,
           deviceType: rec.device.deviceType,
-          online: String(rec.device.online),
+          online: onlineTag(rec.device.online),
           sshCandidate: String(rec.device.sshCandidate),
           // Empty for an excluded device: there is no machine resource to
           // point at any more, and a tag naming one that was never written is
@@ -1513,24 +1582,24 @@ async function syncDevices(
         // the empty string.
         ...(m.primaryIp === undefined ? {} : { primaryIp: m.primaryIp }),
         deviceType: m.deviceType,
-        macVendor: m.macVendor,
+        ...(m.macVendor === undefined ? {} : { macVendor: m.macVendor }),
         tier: m.tier,
         sshCandidate: m.sshCandidate,
-        online: m.online,
+        ...(m.online === undefined ? {} : { online: m.online }),
         networks: [...m.networks].sort(),
         interfaces: m.interfaces.map((i) => ({
           name: i.name,
           ...(i.ip === undefined ? {} : { ip: i.ip }),
           mac: i.mac,
           network: i.network,
-          online: i.online,
+          ...(i.online === undefined ? {} : { online: i.online }),
         })),
         interfaceCount: m.interfaces.length,
         ...(dependsOn ? { dependsOn } : {}),
       }, {
         tags: {
           tier: m.tier,
-          online: String(m.online),
+          online: onlineTag(m.online),
           sshCandidate: String(m.sshCandidate),
           multiHomed: String(m.interfaces.length > 1),
           dependsOn: dependsOn ?? "",
@@ -1540,24 +1609,11 @@ async function syncDevices(
   }
 
   // The roll-up is written unconditionally, INCLUDING on a run the prune
-  // guards below judge unrepresentative. That is a deliberate trade and the
-  // review classes it operator-decision, so it is recorded here rather than
-  // changed:
-  //
-  //   Cost: a shrunken or empty fetch overwrites `inventory` with reduced
-  //   counts. A consumer reading the resource cannot tell that from a real
-  //   decommission; only the warning in the log says the fetch looked wrong.
-  //
-  //   Why it is still right for this model: `inventory` is a roll-up of THIS
-  //   run, and `syncedAt` dates it. Retaining the previous roll-up would put a
-  //   number in the datastore that describes a sync that did not happen and
-  //   pair it with a fresh timestamp, which is a worse lie than a low count.
-  //   Failing the method would throw away a device list that is usually fine.
-  //
-  // The honest alternative is a `representative` field consumers must check.
-  // That is a schema addition every downstream reader has to adopt, so it is
-  // the operator's call, not this file's -- and the trade is stated in the
-  // README rather than left for a reader to discover from the logs.
+  // guards below judge unrepresentative: it is a roll-up of THIS run, dated by
+  // `syncedAt`, and retaining the previous one would describe a sync that did
+  // not happen. Since 2026.12.07.1 it also carries `representative` and
+  // `pruneBlockedBy` (gate-6 operator decision 4), so a consumer can tell a
+  // doubtful fetch from a real decommission without reading the log.
   const counted = deviceCount;
 
   // Plausibility guards, evaluated here rather than beside the prune pass
@@ -1588,6 +1644,15 @@ async function syncDevices(
   // small `total` here, or a shrunken run ratcheting the floor down to what it
   // just failed to fetch, is precisely how one unrepresentative response
   // authorizes the next one to delete the fleet.
+  // Gate-6 block 3 (2026.12.07.1): an entry that failed validation is absent
+  // from `liveNames` for a reason that is not departure, so ANY invalid entry
+  // blocks pruning -- and keeps the baseline -- even under `forcePrune`.
+  // Deletion requires a fully validated response.
+  if (invalid > 0) {
+    pruneBlockedBy = `${invalid} entr(ies) in the /v2/devices response ` +
+      `failed validation; pruning needs a fully validated response`;
+  }
+
   const fullSync = args.tier === "all" && !args.network;
   const baselineTotal = fullSync && !pruneBlockedBy ? counted : previousTotal;
 
@@ -1599,13 +1664,33 @@ async function syncDevices(
     pruneBlockedBy = baselineUnknown;
   }
 
+  // Operator decision, 2026-12-07 (gate-6 item 4): the roll-up says whether
+  // it can be trusted. `representative` is judged on the evidence alone, NOT
+  // on `forcePrune`: a forced prune is the operator vouching for a fetch the
+  // guards doubted, and the record should still show that the guards doubted
+  // it. `pruneBlockedBy` is the reason pruning did not run, or absent when it
+  // did.
+  const guardDoubt = invalid > 0
+    ? pruneBlockedBy
+    : deviceCount === 0
+    ? "this run wrote no device records"
+    : previousTotal !== null && deviceCount < shrinkFloor
+    ? "device count is below the shrink floor"
+    : baselineUnknown;
+  const representative = fullSync && guardDoubt === null;
+  const pruneReason = !fullSync
+    ? "filtered sync (tier or network): only part of the fleet was " +
+      "fetched, so pruning does not apply"
+    : pruneBlockedBy;
+
   handles.push(
     await writeOrThrow("inventory", "inventory", {
       mspDomain: domain,
       total: counted,
       ...(baselineTotal === null ? {} : { baselineTotal }),
       online,
-      offline: counted - online,
+      offline,
+      onlineUnknown,
       deep,
       presence: counted - deep,
       reserved,
@@ -1613,6 +1698,9 @@ async function syncDevices(
       // reservation flag the MSP stopped sending must not render as the
       // healthy-looking measured fact `reserved: 0`.
       reservedUnknown,
+      invalidEntries: invalid,
+      representative,
+      ...(pruneReason === null ? {} : { pruneBlockedBy: pruneReason }),
       skippedByNetwork: skippedNetworks,
       excludedNetworks: g.excludeNetworks,
       machines: machines.size,
@@ -1752,9 +1840,12 @@ async function syncDevices(
 
   if (args.tier === "all" && !args.network && pruneBlockedBy) {
     ctx.logger.warning(
-      "refusing to prune departed records: {reason}. The fetch does not " +
-        "look representative, so stored records are kept. Re-run with " +
-        "forcePrune once you have confirmed the loss is real.",
+      invalid > 0
+        ? "refusing to prune departed records: {reason}. Stored records " +
+          "are kept; forcePrune does not override this."
+        : "refusing to prune departed records: {reason}. The fetch does " +
+          "not look representative, so stored records are kept. Re-run " +
+          "with forcePrune once you have confirmed the loss is real.",
       { reason: pruneBlockedBy },
     );
   } else if (args.tier === "all" && !args.network) {
@@ -1811,8 +1902,18 @@ async function syncDevices(
  */
 export const model = {
   type: "@jpisgeek/firewalla",
-  version: "2026.09.05.1",
+  version: "2026.12.07.2",
   globalArguments: GlobalArgsSchema,
+  upgrades: [{
+    toVersion: "2026.12.07.1",
+    description: "No configuration change: release with a declared MIT license",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.07.2",
+    description:
+      "No configuration change: a missing online field is stored as unknown (key omitted) instead of false; inventory adds onlineUnknown",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
 
   checks: {
     "full-sync-prunes-departed-records": {
@@ -1857,7 +1958,8 @@ export const model = {
       description:
         "One record per device known to the Firewalla, including devices " +
         "that are currently offline. Tagged with tier, network, deviceType, " +
-        "online, and sshCandidate so workflow CEL can select subsets.",
+        "online (true, false or unknown), and sshCandidate so workflow CEL " +
+        "can select subsets.",
       schema: DeviceSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
@@ -1867,7 +1969,8 @@ export const model = {
         "One record per machine, collapsed from the device list so a " +
         "multi-homed host is checked once rather than once per NIC. This is " +
         "the correct source for generating an SSH fleet. Tagged with tier, " +
-        "online, sshCandidate, multiHomed, and dependsOn.",
+        "online (true, false or unknown), sshCandidate, multiHomed, and " +
+        "dependsOn.",
       schema: MachineSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,

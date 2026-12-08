@@ -15,20 +15,39 @@ import { z } from "npm:zod@4";
  * listener. All of those present as a loopback address, and everything else
  * is refused at config-parse time rather than silently downgraded.
  *
- * Accepts the bare host, `host:port`, and the bracketed IPv6 form.
+ * Accepts the bare host, `host:port`, and the bracketed IPv6 form, and
+ * nothing else. The WHOLE value is parsed: after the host there may be only
+ * the end of the string or `:` and a decimal port in 1-65535. Any other
+ * suffix -- a path, userinfo, a query, a second bracket, text after `]` -- is
+ * refused, so nothing unchecked ever reaches `lms --host`.
  */
+function isValidPort(port: string): boolean {
+  // Decimal digits only; leading zeros are allowed (`001234` is port 1234),
+  // so the range check is on the value, not on the digit count.
+  if (!/^\d+$/.test(port)) return false;
+  const n = Number(port);
+  return n >= 1 && n <= 65535;
+}
+
 function isLoopbackHost(value: string): boolean {
-  let host = value;
-  if (host.startsWith("[")) {
+  let host: string;
+  if (value.startsWith("[")) {
     // [::1] or [::1]:1234 -- the brackets exist precisely so the colons
     // inside the address are not read as a port separator.
-    const end = host.indexOf("]");
-    host = end === -1 ? host.slice(1) : host.slice(1, end);
-  } else if ((host.match(/:/g) ?? []).length === 1) {
+    const m = /^\[([^\[\]]+)\](?::([^:]*))?$/.exec(value);
+    if (!m) return false;
+    if (m[2] !== undefined && !isValidPort(m[2])) return false;
+    host = m[1];
+  } else if ((value.match(/:/g) ?? []).length === 1) {
     // Exactly one colon is host:port. More than one is a bare IPv6 literal,
     // which has no port to strip.
-    host = host.slice(0, host.indexOf(":"));
+    const [name, port] = value.split(":");
+    if (!isValidPort(port)) return false;
+    host = name;
+  } else {
+    host = value;
   }
+  if (/[\[\]\/@?#%\\]/.test(host)) return false;
   host = host.toLowerCase();
   if (host === "localhost" || host === "::1" || host === "0:0:0:0:0:0:0:1") {
     return true;
@@ -615,12 +634,21 @@ async function observe(
 /** LM Studio headless-daemon and loaded-model observation. */
 export const model = {
   type: "@jpisgeek/lmstudio/daemon",
-  version: "2026.09.05.1",
+  version: "2026.12.07.2",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.09.05.1",
     description:
       "Preserve daemon configuration while advancing its version; remote host values still require current loopback validation and are never silently redirected",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.07.1",
+    description: "No configuration change: release with a declared MIT license",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.07.2",
+    description:
+      "No configuration change: code comments no longer name a person",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   resources: {

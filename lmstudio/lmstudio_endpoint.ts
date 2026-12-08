@@ -25,6 +25,41 @@
  */
 import { z } from "npm:zod@4";
 
+/**
+ * True for a URL hostname that is loopback: `localhost`, 127.0.0.0/8 or
+ * `[::1]`. `new URL()` has already normalised the spelling (`127.1` becomes
+ * `127.0.0.1`, `[0:0:0:0:0:0:0:1]` becomes `[::1]`), so a plain comparison is
+ * enough here.
+ */
+function isLoopbackHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h === "[::1]") return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false;
+  const parts = m.slice(1).map(Number);
+  return parts.every((o) => o <= 255) && parts[0] === 127;
+}
+
+/**
+ * Operator decision, 2026-12-07 (gate-6 item 2): HTTPS by default. Plain HTTP
+ * is accepted without opt-in only for a loopback host -- the local end of an
+ * ssh -L forward, a WireGuard or stunnel endpoint, or LM Studio on this
+ * machine. Plain HTTP to any other host needs `allowInsecureHttp: true`,
+ * which is off by default: the bearer token and every prompt then cross that
+ * hop in cleartext, and this extension cannot verify any tunnel behind it.
+ */
+function insecureHttpRefused(
+  args: { baseUrl: string; allowInsecureHttp: boolean },
+): boolean {
+  try {
+    const u = new URL(args.baseUrl);
+    return u.protocol === "http:" && !isLoopbackHostname(u.hostname) &&
+      !args.allowInsecureHttp;
+  } catch {
+    return false; // the baseUrl refine already reports an unparseable URL
+  }
+}
+
 const GlobalArgsSchema = z.object({
   baseUrl: z
     .string()
@@ -51,10 +86,10 @@ const GlobalArgsSchema = z.object({
       "Base URL of the OpenAI-compatible inference endpoint, including any " +
         "path prefix the server expects (typically ending in /v1), e.g. " +
         "https://inference.example.com/v1. Required -- this extension ships " +
-        "no default endpoint. http:// is accepted for endpoints reachable " +
-        "only over an already-encrypted transport (e.g. a WireGuard tunnel), " +
-        "but the bearer token travels in cleartext over the connection " +
-        "itself -- prefer https:// whenever the endpoint terminates TLS.",
+        "no default endpoint. Use https://. Plain http:// is accepted for a " +
+        "loopback host (the local end of an encrypted tunnel, or LM Studio " +
+        "on this machine); http:// to any other host needs " +
+        "allowInsecureHttp: true.",
     ),
   apiToken: z
     .string()
@@ -71,6 +106,21 @@ const GlobalArgsSchema = z.object({
     .positive()
     .default(30)
     .describe("HTTP timeout in seconds for every request this model makes."),
+  allowInsecureHttp: z
+    .boolean()
+    .default(false)
+    .describe(
+      "Allow a plain http:// baseUrl to a NON-loopback host. Off by default. " +
+        "https:// and http:// to a loopback host (localhost, 127.0.0.0/8, " +
+        "[::1]) need no opt-in. With this set, the bearer token, prompts and " +
+        "responses cross the network unencrypted; set it only when the hop " +
+        "is protected some other way that this extension cannot check.",
+    ),
+}).refine((args) => !insecureHttpRefused(args), {
+  path: ["baseUrl"],
+  message: "plain http:// is accepted only for a loopback host (localhost, " +
+    "127.0.0.0/8, [::1]); use https://, or set allowInsecureHttp: true to " +
+    "accept sending the token and prompts unencrypted",
 });
 
 const ModelsArgsSchema = z.object({});
@@ -870,7 +920,7 @@ async function health(
  */
 export const model = {
   type: "@jpisgeek/lmstudio/endpoint",
-  version: "2026.09.05.1",
+  version: "2026.12.07.2",
   globalArguments: GlobalArgsSchema,
   upgrades: [{
     toVersion: "2026.08.25.1",
@@ -880,6 +930,16 @@ export const model = {
     toVersion: "2026.09.05.1",
     description:
       "Security hardening without renaming arguments or changing destinations; existing values are preserved and must pass current validation",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.07.1",
+    description:
+      "Adds allowInsecureHttp (default false). Existing values are preserved; a plain http:// baseUrl to a non-loopback host now fails validation until allowInsecureHttp: true is set",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.07.2",
+    description:
+      "No configuration change: code comments no longer name a person",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
 

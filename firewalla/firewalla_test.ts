@@ -578,6 +578,19 @@ Deno.test("prune: an unreadable previous roll-up refuses to prune", async () => 
     true,
     "and the refusal, with its reason, has to be visible",
   );
+  // Gate-6 decision 4 (r4 check): the roll-up marks itself, and the stored
+  // reason is fixed text -- the driver's message stays in the log.
+  const inv = m.written.find((w) => w.spec === "inventory")!.data;
+  assertEquals(inv.representative, false);
+  assertEquals(
+    inv.pruneBlockedBy,
+    "the previous inventory roll-up could not be read",
+  );
+  assertEquals(
+    JSON.stringify(inv).includes("temporarily unavailable"),
+    false,
+    "exception text reached a stored resource",
+  );
 });
 
 Deno.test("prune: a filtered sync does not move the pruning baseline", async () => {
@@ -1224,7 +1237,7 @@ Deno.test("narrowing: non-object array entries are skipped, not fatal", async ()
     "the well-formed devices after a bad entry must still be written",
   );
   assertEquals(
-    m.warnings.some((w) => w.includes("non-object")),
+    m.warnings.some((w) => w.includes("invalid entr")),
     true,
     "skipping malformed entries must be reported, not silent",
   );
@@ -1287,11 +1300,10 @@ Deno.test('narrowing: the JSON string "false" is not a truthy boolean', async ()
   assertEquals(inv.online, 0);
 });
 
-Deno.test("narrowing: a device with no online field is recorded offline and reported", async () => {
-  // The deliberate exception to "absent stays absent": `online` remains a
-  // required boolean because every consumer asks a two-state question, and
-  // reading an absent presence signal as offline fails loudly rather than
-  // silently green. The warning is what makes that loud failure diagnosable.
+Deno.test("narrowing: a device with no online field is recorded as unknown and reported", async () => {
+  // Operator decision, 2026-12-07: a missing presence signal is unknown, not offline.
+  // The key is left off the record, the tag reads "unknown", the roll-up
+  // counts it in onlineUnknown (not offline), and the log names the count.
   const m = mockCtx({});
   const raw = DEV({ id: "aa:bb:cc:dd:ee:01", name: "mystery" });
   delete raw.online;
@@ -1301,9 +1313,20 @@ Deno.test("narrowing: a device with no online field is recorded offline and repo
   } finally {
     f.restore();
   }
-  assertEquals(m.written.find((w) => w.spec === "device")!.data.online, false);
+  const dev = m.written.find((w) => w.spec === "device")!;
   assertEquals(
-    m.warnings.some((w) => w.includes("`online`")),
+    "online" in dev.data,
+    false,
+    "unknown must not be stored as false",
+  );
+  assertEquals((dev.opts?.tags as Record<string, string>).online, "unknown");
+  const mach = m.written.find((w) => w.spec === "machine")!;
+  assertEquals("online" in mach.data, false);
+  assertEquals((mach.opts?.tags as Record<string, string>).online, "unknown");
+  const inv = m.written.find((w) => w.spec === "inventory")!.data;
+  assertEquals([inv.online, inv.offline, inv.onlineUnknown], [0, 0, 1]);
+  assertEquals(
+    m.warnings.some((w) => w.includes("`online`") && w.includes("unknown")),
     true,
     "an absent presence signal must name itself in the log",
   );
@@ -1976,4 +1999,329 @@ Deno.test("Retry-After: an unparseable value falls back to backoff rather than t
   }
   assertEquals(attempt, 2);
   assertEquals(Date.now() - started < 2000, true, "backoff, not a long wait");
+});
+
+// ---------------------------------------------------------------------------
+// GATE-6 BLOCKS, 2026.12.07.1 (reviews/firewalla/b9a04852….md)
+//   1. the MSP response is validated against a declared schema, not cast;
+//   2. required fields fail validation instead of taking placeholder values;
+//   3. any invalid entry blocks pruning, even with forcePrune.
+// ---------------------------------------------------------------------------
+
+const syncWith = async (
+  results: unknown[],
+  opts: { stored?: Record<string, Json>; args?: Json } = {},
+) => {
+  const m = mockCtx({}, { stored: opts.stored });
+  const f = stubFetch(() => jsonResponse({ results }));
+  try {
+    await run(m.ctx, opts.args ?? {});
+  } finally {
+    f.restore();
+  }
+  return m;
+};
+const devicesOf = (m: ReturnType<typeof mockCtx>) =>
+  m.written.filter((w) => w.spec === "device").map((w) => w.data);
+const inventoryOf = (m: ReturnType<typeof mockCtx>) =>
+  m.written.find((w) => w.spec === "inventory")!.data;
+
+Deno.test("gate-6 block 1: a consumed field with the wrong type invalidates the entry", async () => {
+  const bad: Json[] = [
+    DEV({ id: 1234 }), // a number is not an id: no silent String() coercion
+    DEV({ name: { first: "x" } }),
+    DEV({ deviceType: 7 }),
+    DEV({ network: 42 }),
+    DEV({ network: { id: "n1" } }), // object without a name
+    DEV({ online: { up: true } }),
+    DEV({ online: "yes" }),
+    DEV({ isFirewalla: 1 }),
+    DEV({ totalDownload: "lots" }),
+    DEV({ macVendor: 99 }),
+    DEV({ ip: ["10.0.0.1"] }),
+  ];
+  for (const entry of bad) {
+    const m = await syncWith([entry]);
+    assertEquals(
+      devicesOf(m).length,
+      0,
+      `a mistyped entry was written: ${JSON.stringify(entry)}`,
+    );
+    assertEquals(inventoryOf(m).invalidEntries, 1);
+  }
+});
+
+Deno.test("gate-6 block 1: unknown vendor keys are stripped, not rejected and not stored", async () => {
+  const m = await syncWith([DEV({ brandNewVendorField: { nested: true } })]);
+  const [device] = devicesOf(m);
+  assertEquals(
+    device !== undefined,
+    true,
+    "an additive vendor key must not drop the device",
+  );
+  assertEquals("brandNewVendorField" in device, false);
+  assertEquals(inventoryOf(m).invalidEntries, 0);
+});
+
+Deno.test("gate-6 block 1: documented loose encodings still parse", async () => {
+  const m = await syncWith([
+    DEV({
+      network: { name: "Root", id: "n1" },
+      online: "true",
+      isFirewalla: "false",
+      totalDownload: "123",
+      ip: "",
+      gid: null,
+    }),
+  ]);
+  const [device] = devicesOf(m);
+  assertEquals(device.network, "Root");
+  assertEquals(device.online, true);
+  assertEquals(device.isFirewalla, false);
+  assertEquals(device.totalDownload, 123);
+  assertEquals("ip" in device, false, '"" means not reported');
+  assertEquals("gid" in device, false, "null means not reported");
+});
+
+Deno.test("gate-6 block 2: a missing required field is invalid, never a placeholder", async () => {
+  for (const field of ["id", "name", "deviceType", "network"]) {
+    for (const value of [undefined, "", "   ", "\t\n"]) {
+      const entry = DEV();
+      if (value === undefined) delete entry[field];
+      else entry[field] = value;
+      const m = await syncWith([entry]);
+      assertEquals(
+        devicesOf(m).length,
+        0,
+        `missing ${field} (${JSON.stringify(value)}) was written`,
+      );
+      assertEquals(inventoryOf(m).invalidEntries, 1);
+      const text = JSON.stringify(m.written);
+      for (const placeholder of ["(unnamed)", "(unset)", "(unknown)"]) {
+        assertEquals(text.includes(placeholder), false, placeholder);
+      }
+    }
+  }
+});
+
+Deno.test('gate-6 block 2: an unreported macVendor is omitted, not "(unknown)"', async () => {
+  const entry = DEV();
+  delete entry.macVendor;
+  const m = await syncWith([entry]);
+  const [device] = devicesOf(m);
+  assertEquals("macVendor" in device, false);
+  const [machine] = machinesWritten(m.written);
+  assertEquals("macVendor" in machine, false);
+  assertEquals(model.resources.device.schema.safeParse(device).success, true);
+  assertEquals(model.resources.machine.schema.safeParse(machine).success, true);
+});
+
+Deno.test("gate-6 block 3: one invalid entry blocks pruning on a plausible full sync", async () => {
+  // Same shape as "prune: still deletes departed records on a plausible full
+  // sync", plus one entry that fails validation. The stored record may be the
+  // device behind that entry, so it must survive.
+  const stored = {
+    "device-gone-33333333": { name: "gone" },
+    inventory: { total: 3, baselineTotal: 3 },
+  };
+  const results = [
+    DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" }),
+    DEV({ id: "aa:bb:cc:dd:ee:02", name: "b" }),
+    DEV({ id: "aa:bb:cc:dd:ee:03", name: "c" }),
+    DEV({ id: "aa:bb:cc:dd:ee:04", name: undefined }),
+  ];
+  const m = await syncWith(results, { stored });
+  assertEquals(m.deleted, [], "a partial parse must not read as departure");
+  assertEquals(inventoryOf(m).invalidEntries, 1);
+  assertEquals(
+    inventoryOf(m).baselineTotal,
+    3,
+    "a run with invalid entries must not move the pruning baseline",
+  );
+  assertEquals(
+    m.warnings.some((w) => w.includes("refusing to prune")),
+    true,
+  );
+});
+
+Deno.test("gate-6 block 3: forcePrune does not override an invalid entry", async () => {
+  const m = await syncWith(
+    [DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" }), null],
+    {
+      stored: {
+        "device-gone-33333333": { name: "gone" },
+        inventory: { total: 1, baselineTotal: 1 },
+      },
+      args: { forcePrune: true },
+    },
+  );
+  assertEquals(m.deleted, []);
+  assertEquals(inventoryOf(m).invalidEntries, 1);
+});
+
+Deno.test("gate-6 block 3: a fully valid response still prunes", async () => {
+  const m = await syncWith(
+    [
+      DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" }),
+      DEV({ id: "aa:bb:cc:dd:ee:02", name: "b" }),
+    ],
+    {
+      stored: {
+        "device-gone-33333333": { name: "gone" },
+        inventory: { total: 2, baselineTotal: 2 },
+      },
+    },
+  );
+  assertEquals(m.deleted.includes("device-gone-33333333"), true);
+  assertEquals(inventoryOf(m).invalidEntries, 0);
+});
+
+Deno.test("gate-6 block 2: a whitespace-only network name is invalid", async () => {
+  const m = await syncWith([DEV({ network: { name: "  " } })]);
+  assertEquals(devicesOf(m).length, 0);
+  assertEquals(inventoryOf(m).invalidEntries, 1);
+});
+
+Deno.test("gate-6 block 3: a blanked id cannot re-key a device and prune the old record", async () => {
+  // r2 check: a whitespace id used to pass, write a new identity, and leave
+  // invalidEntries at 0, so the stored record became a prune candidate.
+  const m = await syncWith(
+    [
+      DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" }),
+      DEV({ id: "aa:bb:cc:dd:ee:02", name: "b" }),
+      DEV({ id: "   ", name: "c" }),
+    ],
+    {
+      stored: {
+        "device-gone-33333333": { name: "c" },
+        inventory: { total: 3, baselineTotal: 3 },
+      },
+    },
+  );
+  assertEquals(m.deleted, []);
+  assertEquals(inventoryOf(m).invalidEntries, 1);
+});
+
+// Operator decision, 2026-12-07 (gate-6 item 4): the roll-up marks itself.
+Deno.test("decision 4: a plausible full sync is representative, with no pruneBlockedBy", async () => {
+  const m = await syncWith(
+    [
+      DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" }),
+      DEV({ id: "aa:bb:cc:dd:ee:02", name: "b" }),
+    ],
+    { stored: { inventory: { total: 2, baselineTotal: 2 } } },
+  );
+  assertEquals(inventoryOf(m).representative, true);
+  assertEquals("pruneBlockedBy" in inventoryOf(m), false);
+});
+
+Deno.test("decision 4: each guard marks the roll-up unrepresentative and names why", async () => {
+  const cases: [string, unknown[], Record<string, Json>, Json, string][] = [
+    [
+      "empty",
+      [],
+      { inventory: { total: 2, baselineTotal: 2 } },
+      {},
+      "no device records",
+    ],
+    [
+      "shrink",
+      [DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" })],
+      { inventory: { total: 10, baselineTotal: 10 } },
+      {},
+      "shrink floor",
+    ],
+    [
+      "invalid",
+      [DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" }), DEV({ id: "  " })],
+      { inventory: { total: 1, baselineTotal: 1 } },
+      {},
+      "failed validation",
+    ],
+    [
+      "filtered",
+      [DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" })],
+      { inventory: { total: 1, baselineTotal: 1 } },
+      { tier: "deep" },
+      "filtered sync",
+    ],
+  ];
+  for (const [label, results, stored, args, reason] of cases) {
+    const m = await syncWith(results, { stored, args });
+    const inv = inventoryOf(m);
+    assertEquals(inv.representative, false, label);
+    assertEquals(
+      String(inv.pruneBlockedBy ?? "").includes(reason),
+      true,
+      `${label}: pruneBlockedBy=${inv.pruneBlockedBy}`,
+    );
+  }
+});
+
+Deno.test("decision 4: forcePrune prunes but a doubtful fetch stays unrepresentative", async () => {
+  const m = await syncWith(
+    [DEV({ id: "aa:bb:cc:dd:ee:01", name: "a" })],
+    {
+      stored: {
+        "device-gone-33333333": { name: "gone" },
+        inventory: { total: 10, baselineTotal: 10 },
+      },
+      args: { forcePrune: true },
+    },
+  );
+  assertEquals(m.deleted.includes("device-gone-33333333"), true, "forced");
+  assertEquals(inventoryOf(m).representative, false);
+  assertEquals("pruneBlockedBy" in inventoryOf(m), false, "pruning did run");
+});
+
+Deno.test("online unknown: machine presence is three-state across interfaces", async () => {
+  const nic = (name: string, mac: string, online: boolean | undefined) => {
+    const d = DEV({ id: mac, name, network: "LAN" });
+    if (online === undefined) delete d.online;
+    else d.online = online;
+    return d;
+  };
+  const cases: [string, (boolean | undefined)[], boolean | undefined][] = [
+    ["any online wins over unknown", [true, undefined], true],
+    ["all offline is offline", [false, false], false],
+    ["offline plus unknown is unknown", [false, undefined], undefined],
+    ["all unknown is unknown", [undefined, undefined], undefined],
+  ];
+  for (const [label, flags, want] of cases) {
+    const m = await syncWith([
+      nic("box-eth", "aa:bb:cc:dd:ee:01", flags[0]),
+      nic("box-wifi", "aa:bb:cc:dd:ee:02", flags[1]),
+    ]);
+    const mach = m.written.filter((w) => w.spec === "machine");
+    assertEquals(mach.length, 1, label);
+    assertEquals(mach[0].data.online, want, label);
+    assertEquals(
+      (mach[0].opts?.tags as Record<string, string>).online,
+      want === undefined ? "unknown" : String(want),
+      label,
+    );
+    const ifaces = mach[0].data.interfaces as Record<string, unknown>[];
+    for (const [k, f] of flags.entries()) {
+      assertEquals("online" in ifaces[k], f !== undefined, `${label} nic ${k}`);
+    }
+  }
+});
+
+Deno.test("online unknown: roll-up counts add up and unknown is never offline", async () => {
+  const a = DEV({ id: "aa:bb:cc:dd:ee:01", name: "a", online: true });
+  const b = DEV({ id: "aa:bb:cc:dd:ee:02", name: "b", online: false });
+  const c = DEV({ id: "aa:bb:cc:dd:ee:03", name: "c" });
+  delete c.online;
+  const m = await syncWith([a, b, c]);
+  const inv = inventoryOf(m);
+  assertEquals([inv.online, inv.offline, inv.onlineUnknown], [1, 1, 1]);
+  assertEquals(
+    Number(inv.online) + Number(inv.offline) + Number(inv.onlineUnknown),
+    inv.total,
+  );
+});
+
+Deno.test("online unknown: the model version and upgrade chain end at 2026.12.07.2", () => {
+  assertEquals(model.version, "2026.12.07.2");
+  assertEquals(model.upgrades.at(-1)!.toVersion, model.version);
 });

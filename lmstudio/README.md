@@ -9,7 +9,7 @@ llama.cpp server, a gateway in front of one) before you trust it in a workflow.
 reasoning-budget and context-exhaustion diagnostics, and a short capability
 battery.
 
-**Version** `2026.09.05.1` · **License** MIT · **Source**
+**Version** `2026.12.07.2` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/lmstudio
 
 ## Install
@@ -28,11 +28,12 @@ release.
 
 ### Arguments
 
-| argument     | type    | required | default | description                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| ------------ | ------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `baseUrl`    | string  | yes      |         | Base URL of the OpenAI-compatible inference endpoint, including any path prefix the server expects (typically ending in /v1), e.g. https://inference.example.com/v1. Required -- this extension ships no default endpoint. http:// is accepted for endpoints reachable only over an already-encrypted transport (e.g. a WireGuard tunnel), but the bearer token travels in cleartext over the connection itself -- prefer https:// whenever the endpoint terminates TLS. |
-| `apiToken`   | string  | yes      |         | Bearer token for the endpoint. Source it from a vault expression, e.g. ${{ vault.get('myvault', 'ExampleService/API Key') }} -- never hardcode it and never read it from an environment variable.                                                                                                                                                                                                                                                                        |
-| `timeoutSec` | integer | no       | `30`    | HTTP timeout in seconds for every request this model makes.                                                                                                                                                                                                                                                                                                                                                                                                              |
+| argument            | type    | required | default | description                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------- | ------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `baseUrl`           | string  | yes      |         | Base URL of the OpenAI-compatible inference endpoint, including any path prefix the server expects (typically ending in /v1), e.g. https://inference.example.com/v1. Required -- this extension ships no default endpoint. Use https://. Plain http:// is accepted for a loopback host (the local end of an encrypted tunnel, or LM Studio on this machine); http:// to any other host needs allowInsecureHttp: true. |
+| `apiToken`          | string  | yes      |         | Bearer token for the endpoint. Source it from a vault expression, e.g. ${{ vault.get('myvault', 'ExampleService/API Key') }} -- never hardcode it and never read it from an environment variable.                                                                                                                                                                                                                     |
+| `timeoutSec`        | integer | no       | `30`    | HTTP timeout in seconds for every request this model makes.                                                                                                                                                                                                                                                                                                                                                           |
+| `allowInsecureHttp` | boolean | no       | `false` | Allow a plain http:// baseUrl to a NON-loopback host. Off by default. https:// and http:// to a loopback host (localhost, 127.0.0.0/8, [::1]) need no opt-in. With this set, the bearer token, prompts and responses cross the network unencrypted; set it only when the hop is protected some other way that this extension cannot check.                                                                            |
 
 ### Methods
 
@@ -64,11 +65,12 @@ No arguments.
 
 ### Arguments
 
-| argument     | type    | required | default | description                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| ------------ | ------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `baseUrl`    | string  | yes      |         | Base URL of the OpenAI-compatible inference endpoint, including any path prefix the server expects (typically ending in /v1), e.g. https://inference.example.com/v1. Required -- this extension ships no default endpoint. http:// is accepted for endpoints reachable only over an already-encrypted transport (e.g. a WireGuard tunnel), but the bearer token travels in cleartext over the connection itself -- prefer https:// whenever the endpoint terminates TLS. |
-| `apiToken`   | string  | yes      |         | Bearer token for the endpoint. Source it from a vault expression, e.g. ${{ vault.get('myvault', 'ExampleService/API Key') }} -- never hardcode it and never read it from an environment variable.                                                                                                                                                                                                                                                                        |
-| `timeoutSec` | integer | no       | `30`    | HTTP timeout in seconds for every request this model makes.                                                                                                                                                                                                                                                                                                                                                                                                              |
+| argument            | type    | required | default | description                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------- | ------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `baseUrl`           | string  | yes      |         | Base URL of the OpenAI-compatible inference endpoint, including any path prefix the server expects (typically ending in /v1), e.g. https://inference.example.com/v1. Required -- this extension ships no default endpoint. Use https://. Plain http:// is accepted for a loopback host (the local end of an encrypted tunnel, or LM Studio on this machine); http:// to any other host needs allowInsecureHttp: true. |
+| `apiToken`          | string  | yes      |         | Bearer token for the endpoint. Source it from a vault expression, e.g. ${{ vault.get('myvault', 'ExampleService/API Key') }} -- never hardcode it and never read it from an environment variable.                                                                                                                                                                                                                     |
+| `timeoutSec`        | integer | no       | `30`    | HTTP timeout in seconds for every request this model makes.                                                                                                                                                                                                                                                                                                                                                           |
+| `allowInsecureHttp` | boolean | no       | `false` | Allow a plain http:// baseUrl to a NON-loopback host. Off by default. https:// and http:// to a loopback host (localhost, 127.0.0.0/8, [::1]) need no opt-in. With this set, the bearer token, prompts and responses cross the network unencrypted; set it only when the hop is protected some other way that this extension cannot check.                                                                            |
 
 ### Methods
 
@@ -175,12 +177,13 @@ globalArguments:
 
 ## Caveats
 
-No default endpoint, `baseUrl` is required -- and it is accepted for any http(s)
-host. That is deliberate: the extension is generic and has no vendor domain to
-pin to, so nothing here restricts where it connects. A typo or a hostile model
-config sends the bearer token and your prompts to whatever host is named, and
-can reach services on your own network. Treat `baseUrl` as a credential
-destination and set it explicitly per deployment.
+No default endpoint, `baseUrl` is required -- and it is accepted for any host
+(https, or plain http under the rules in Security). That is deliberate: the
+extension is generic and has no vendor domain to pin to, so nothing here
+restricts where it connects. A typo or a hostile model config sends the bearer
+token and your prompts to whatever host is named, and can reach services on your
+own network. Treat `baseUrl` as a credential destination and set it explicitly
+per deployment.
 
 What throws versus what is written as data is deliberate and differs per method:
 `endpoint.models` throws on every failure (UNAUTHORIZED, UNREACHABLE, TIMEOUT,
@@ -209,11 +212,14 @@ All three probe methods retry a 429/503 once, Retry-After-aware and capped. On
 the embedding probe a rate limit or a 5xx that survives the retry is recorded as
 `rate_limited` / `server_error`, never as `no_embedding_capability` -- the
 endpoint declined to answer the capability question rather than answering no.
-Every other non-2xx, including 408, 409, 413, and 422, IS labelled
+Statuses that describe the request rather than the endpoint keep their own
+kinds: 408 is `request_timeout`, 409 is `conflict`, 413 is `payload_too_large`,
+and 422 is `unprocessable_input`; none of them is stored as a capability
+finding. Every other 4xx that is not an auth failure (401/403, thrown) or an
+unknown model (`model_not_found`), for example 400 or 405, is labelled
 `no_embedding_capability`, on the assumption that an endpoint which understood
-the request and refused it has no embedding model loaded. That assumption is
-wrong for a malformed or oversized input, so read `httpStatus` alongside the
-label rather than trusting the label on its own.
+the request and refused it has no embedding model loaded; read `httpStatus`
+alongside the label.
 
 Probe instance names are `<method>-<slug-of-model-id>-<128-bit hash>`, so look
 them up after a run. The hash widened and the slug became bounded in this
@@ -238,10 +244,14 @@ The bearer token is marked sensitive, must come from a vault expression (never
 an environment variable, env values persist into `.swamp/data/`), is redacted
 from every response body before it can reach an error, and URLs in logs and
 errors have userinfo, query strings, and fragments stripped. Configured base
-URLs containing any of them are rejected. `http://` is accepted for endpoints
-behind an already-encrypted tunnel, with the caveat that the token then travels
-in cleartext on that hop, and any http(s) hostname is accepted at all -- see the
-Caveats above for what that means.
+URLs containing any of them are rejected. HTTPS is the default. Plain `http://`
+is accepted without opt-in only for a loopback host (`localhost`, `127.0.0.0/8`,
+`[::1]`): the local end of an ssh -L forward, a WireGuard or stunnel endpoint,
+or LM Studio on the same machine. Plain `http://` to any other host is refused
+unless the model sets `allowInsecureHttp: true` (default `false`). With that
+set, the bearer token, prompts and responses cross that hop unencrypted, and
+this extension cannot check whatever protects it; set it only for a network you
+control. Any https hostname is accepted at all -- see the Caveats above.
 
 Every HTTP response body is read under a byte cap rather than buffered whole, so
 a hostile endpoint cannot stream an unbounded reply inside the request deadline;
@@ -255,18 +265,22 @@ a zero-width character wedged into it is still recognised and removed, and
 bounding last means no cut can split the token into a prefix that the redaction
 pass no longer matches.
 
-The endpoint's own words are kept rather than replaced with a canned status
-line, because they are what makes a failure diagnosable -- "no embedding model
-is currently loaded" is the whole point of the `no_embedding_capability`
-finding. One consequence, stated plainly: this extension never writes your
-prompt to a resource, but an endpoint that echoes your request back inside its
-own error body can put a screened, bounded fragment of it in the `error` field.
-If your prompts are sensitive and your endpoint is not trusted, do not run the
-completion probe against it. The embedding probe does not carry that exposure:
-`input` is stripped from the endpoint's error text the same way the bearer token
-is, in the same position -- after screening, before bounding -- so an echoed
+The completion and capability probes send your prompt, so their stored `error`
+is fixed text only: the HTTP status and the error class, never the endpoint's
+error body. The body is still read to classify the failure (for example
+`model_not_found`), but none of it is stored, so an endpoint that echoes your
+prompt in an error cannot put it in a resource. The embedding probe keeps the
+endpoint's own words, because they make a failure diagnosable ("no embedding
+model is currently loaded"), and `input` is stripped from that text the same way
+the bearer token is -- after screening, before bounding -- so an echoed
 embedding input reaches the stored `error` as `[REDACTED]`. Both `input` and
 `prompt` are marked sensitive arguments.
+
+**Accepted by the operator.** One trade-off is deliberate and accepted: - **Any
+`baseUrl` destination.** The extension is generic and pins no vendor domain, so
+whoever can edit the model definition can point the bearer token and prompts at
+any host, including services on your own network. There is no allowlist; treat
+`baseUrl` as a credential destination (see the Caveats above).
 
 Model ids are treated as remote text on both sides: bounded to 256 characters
 and screened for control, bidi, and zero-width characters, whether they arrive
