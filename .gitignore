@@ -16,3 +16,9 @@ reviews/**/*.tmp
 # END swamp managed section
 # deno.lock does not govern extension deps (swamp bundles them); keep it out of the repo
 deno.lock
+
+# app extensions: installed and generated, never committed. An app's built
+# dist/ IS committed: it is the payload the review hash covers, and CI has no
+# swamp to rebuild it (publish.sh checks that a rebuild reproduces it).
+node_modules/
+.swamp-platform/

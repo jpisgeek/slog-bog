@@ -27,6 +27,19 @@
 {{outputs}}
 
 {{/types}}
+{{#apps}}
+## App `{{appName}}`
+
+{{appTitle}}. A page that opens in Swamp at `/apps/{{appName}}`.
+
+| | |
+| --- | --- |
+| Platform | `{{platform}}` |
+| Capabilities | {{capabilities}} |
+| Workflows it runs | {{runs}} |
+| Methods it calls | {{methodCalls}} |
+
+{{/apps}}
 ## Example
 
 ```yaml

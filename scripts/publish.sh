@@ -14,7 +14,8 @@
 #
 # Environment:
 #   SLOG_BOG_DENYLIST   path to the private identifier denylist (outside the
-#                       repo). Strongly recommended; warns if unset.
+#                       repo). Strongly recommended; warns if unset. REQUIRED
+#                       (with a usable pattern) for an extension with apps.
 #   REVIEW_MODEL        model for the security review
 #                       (default gpt-daybreak-blue-latest, via `codex exec`)
 #
@@ -27,6 +28,17 @@
 #   6 security review                 codex pass → reviews/<name>/<hash>.md, must be PASS
 #   7 swamp extension push --dry-run  (built-in adversarial review forced fresh)
 #   8 STOP for operator approval, then push
+#
+# An extension that lists `apps:` gets more (the plain path is unchanged):
+#   2 deno fmt and deno test leave the app folders out; in each app folder:
+#     bun install --frozen-lockfile, swamp app build, bun test, bun x tsc
+#     --noEmit; then the rebuilt dist/ must equal the committed dist/
+#   5 the scan covers app-inventory.sh (all public source, tests and fixtures
+#     included, plus the payload's text files) with --require-denylist; then
+#     gitleaks on those files and the payload; then app-binaries.ts (each
+#     binary must come from a locked dependency)
+#   6 the prompt gets the text files and the binary inventory, never binary
+#     bytes; the verdict is still keyed to the full content hash
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -61,21 +73,47 @@ pkg="$(grep -m1 -E '^name:' "$manifest" | sed -E 's/^name:[[:space:]]*//' | tr -
 
 step() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
 
+apps=()
+while IFS= read -r a; do [ -n "$a" ] && apps+=("$a"); done \
+  < <(deno run -q --allow-read scripts/content-hash.ts "$manifest" --apps)
+ignore=()
+if [ ${#apps[@]} -gt 0 ]; then
+  ignore=("--ignore=$(IFS=,; echo "${apps[*]}")")
+  command -v bun >/dev/null || { echo "bun not found (an app needs it)" >&2; exit 1; }
+fi
+
 step "1/8 swamp extension fmt --check"
 swamp extension fmt "$manifest" --check
 
 step "2/8 deno fmt + tests"
-deno fmt --check "$name/" scripts/
+deno fmt --check ${ignore[@]+"${ignore[@]}"} "$name/" scripts/
 if ls "$name"/*_test.ts >/dev/null 2>&1; then
   # --allow-run is needed by the vault tests (they drive a fake pass-cli);
   # --allow-write by the dashboard tests (they render to a temp file).
-  deno test --allow-read --allow-write --allow-env --allow-net --allow-run "$name/"
+  deno test --allow-read --allow-write --allow-env --allow-net --allow-run \
+    ${ignore[@]+"${ignore[@]}"} "$name/"
 else
   echo "REFUSING: $name has no *_test.ts. Publishing untested code under your" >&2
   echo "name is the one gap the security review cannot cover. Write tests, or" >&2
   echo "pass --allow-untested to override deliberately." >&2
   [ "${allow_untested:-0}" -eq 1 ] || exit 1
 fi
+for a in ${apps[@]+"${apps[@]}"}; do
+  echo "-- app $a"
+  ( cd "$a"
+    bun install --frozen-lockfile
+    swamp app build . --no-telemetry
+    bun test
+    bun x tsc --noEmit )
+  # The committed dist/ is the reviewed payload (CI cannot rebuild it), so a
+  # fresh build must reproduce it exactly: no changed, deleted or new files.
+  if ! git diff --quiet -- "$a/dist" ||
+    [ -n "$(git ls-files --others --exclude-standard -- "$a/dist")" ]; then
+    echo "REFUSING: rebuilt $a/dist differs from the committed dist/." >&2
+    git status --short -- "$a/dist" >&2
+    exit 1
+  fi
+done
 
 step "3/8 swamp extension quality"
 swamp extension quality "$manifest"
@@ -87,10 +125,35 @@ step "5/8 identifier scan"
 published=()
 while IFS= read -r f; do [ -n "$f" ] && published+=("$f"); done \
   < <(deno run --allow-read scripts/content-hash.ts "$manifest" --list)
-if [ -z "${SLOG_BOG_DENYLIST:-}" ]; then
-  echo "WARNING: SLOG_BOG_DENYLIST is not set — only generic rules will run." >&2
+if [ ${#apps[@]} -eq 0 ]; then
+  if [ -z "${SLOG_BOG_DENYLIST:-}" ]; then
+    echo "WARNING: SLOG_BOG_DENYLIST is not set — only generic rules will run." >&2
+  fi
+  scripts/scan-identifiers.sh "${published[@]}"
+  review_files=("${published[@]}")
+  binaries=""
+else
+  inventory=()
+  while IFS= read -r f; do [ -n "$f" ] && inventory+=("$f"); done \
+    < <(scripts/app-inventory.sh "$name")
+  [ ${#inventory[@]} -gt 0 ] || { echo "empty app inventory" >&2; exit 1; }
+  scripts/scan-identifiers.sh --require-denylist "${inventory[@]}"
+  # Credentials: gitleaks on the public source and the whole payload, before
+  # gate 6 sends any content off this machine. A copy keeps node_modules and
+  # other ignored files out.
+  command -v gitleaks >/dev/null || { echo "gitleaks not found (an app needs it)" >&2; exit 1; }
+  leakdir="$(mktemp -d)"
+  for f in "${inventory[@]}" "${published[@]}"; do
+    mkdir -p "$leakdir/$(dirname "$f")"; cp "$f" "$leakdir/$f"
+  done
+  gitleaks dir --no-banner --redact "$leakdir" || { rm -rf "$leakdir"; echo "gitleaks found something" >&2; exit 1; }
+  rm -rf "$leakdir"
+  # Binaries are not text-scanned and not sent to the reviewer: each must be
+  # byte-identical to a file in a locked runtime dependency.
+  binaries="$(deno run -q --allow-read --allow-run scripts/app-binaries.ts "$manifest")"
+  printf '%s\n' "$binaries"
+  review_files=("${inventory[@]}")
 fi
-scripts/scan-identifiers.sh "${published[@]}"
 
 step "6/8 secrets & security review ($model)"
 hash="$(deno run --allow-read scripts/content-hash.ts "$manifest")"
@@ -118,9 +181,12 @@ else
     cat review/secrets-security-pass.md
     printf '\n\n# INPUT\nextension: %s\nversion: %s\ncontent-hash: %s\ndate: %s\n\n' \
       "$name" "$version" "$hash" "$(date +%F)"
-    for f in "${published[@]}"; do
+    for f in "${review_files[@]}"; do
       printf '=== FILE: %s ===\n' "$f"; cat "$f"; printf '\n=== END FILE ===\n\n'
     done
+    if [ -n "$binaries" ]; then
+      printf '=== BINARY INVENTORY (bytes not sent; each is byte-identical to the named file of a dependency at its bun.lock version; all are in the content hash) ===\n%s\n=== END BINARY INVENTORY ===\n\n' "$binaries"
+    fi
   } > "$prompt"
   # -o writes ONLY the model's final message. Without it the whole transcript
   # -- hook lines, token counts, ANSI -- lands in the committed verdict, and

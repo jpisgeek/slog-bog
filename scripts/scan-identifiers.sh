@@ -16,6 +16,10 @@
 #               must never appear here, which makes the list itself sensitive.
 #               Also read from $SLOG_BOG_DENYLIST if the flag is absent.
 #   --quiet     print only the summary line
+#   --require-denylist
+#               fail (exit 2) unless a denylist is supplied, readable, and has
+#               at least one usable pattern (a file that is empty, or has only
+#               comments and blank lines, fails). App releases use this.
 #
 # Exit codes: 0 clean · 1 hits found · 2 usage error
 #
@@ -36,6 +40,7 @@ set -euo pipefail
 
 denylist="${SLOG_BOG_DENYLIST:-}"
 quiet=0
+require_denylist=0
 paths=()
 
 while [ $# -gt 0 ]; do
@@ -43,7 +48,8 @@ while [ $# -gt 0 ]; do
     --denylist) denylist="${2:-}"; shift 2 ;;
     --denylist=*) denylist="${1#--denylist=}"; shift ;;
     --quiet) quiet=1; shift ;;
-    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+    --require-denylist) require_denylist=1; shift ;;
+    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
     --) shift; paths+=("$@"); break ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) paths+=("$1"); shift ;;
@@ -90,6 +96,16 @@ for p in "${paths[@]}"; do
     echo "not found: $p" >&2; exit 2
   fi
 done
+
+if [ "$require_denylist" -eq 1 ]; then
+  if [ -z "$denylist" ]; then
+    echo "denylist required (--require-denylist) but none supplied" >&2; exit 2
+  fi
+  if [ ! -r "$denylist" ]; then echo "denylist not readable: $denylist" >&2; exit 2; fi
+  if ! grep -q -v -E '^[[:space:]]*(#|$)' "$denylist"; then
+    echo "denylist has no usable pattern: $denylist" >&2; exit 2
+  fi
+fi
 
 if [ ${#files[@]} -eq 0 ]; then
   echo "scan-identifiers: no files to scan"; exit 0

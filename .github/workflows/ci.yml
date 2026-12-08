@@ -30,14 +30,29 @@ jobs:
 
       - name: identifier scan (generic rules; the private denylist runs locally only)
         # review/ is excluded on purpose: the prompt names the patterns it hunts.
+        # An extension with apps is scanned as an explicit file list
+        # (app-inventory.sh): all its public text, tests and fixtures included.
         run: |
-          dirs=$(for d in */; do [ -f "$d/manifest.yaml" ] && printf '%s ' "$d"; done)
-          scripts/scan-identifiers.sh $dirs templates/ README.md CONTRIBUTING.md SECURITY.md
+          dirs=""; files=()
+          for d in */; do
+            [ -f "$d/manifest.yaml" ] || continue
+            if [ -n "$(deno run -q --allow-read scripts/content-hash.ts "${d}manifest.yaml" --apps)" ]; then
+              while IFS= read -r f; do files+=("$f"); done < <(scripts/app-inventory.sh "${d%/}")
+            else
+              dirs="$dirs $d"
+            fi
+          done
+          scripts/scan-identifiers.sh $dirs ${files[@]+"${files[@]}"} templates/ README.md CONTRIBUTING.md SECURITY.md
+
+      - name: app folders (kept out of deno fmt and deno test; their bun gates run in publish.sh)
+        run: |
+          ignore=$(for m in */manifest.yaml; do deno run -q --allow-read scripts/content-hash.ts "$m" --apps; done | paste -sd, -)
+          echo "DENO_IGNORE=${ignore:+--ignore=$ignore}" >> "$GITHUB_ENV"
 
       - name: deno fmt
         run: |
           dirs=$(for d in */; do [ -f "$d/manifest.yaml" ] && printf '%s ' "$d"; done)
-          deno fmt --check $dirs scripts/
+          deno fmt --check $DENO_IGNORE $dirs scripts/
 
       - name: deno tests
         run: |
@@ -45,7 +60,7 @@ jobs:
           # --allow-write: the dashboard tests render to a temp file.
           # No test reaches the network — fetch is stubbed — but --allow-net
           # keeps a stub miss surfacing as a test failure, not a permission one.
-          deno test --allow-read --allow-write --allow-env --allow-net --allow-run \
+          deno test --allow-read --allow-write --allow-env --allow-net --allow-run $DENO_IGNORE \
             $(ls -d */*_test.ts | xargs -n1 dirname | sort -u)
 
       - name: every extension has tests
