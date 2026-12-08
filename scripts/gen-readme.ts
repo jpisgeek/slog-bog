@@ -309,6 +309,36 @@ for (const name of names) {
     }
   }
 
+  // Apps: the facts a reader needs before approving one (from app.yaml, the
+  // same file swamp reads), so they cannot drift from what ships.
+  const apps: Json[] = [];
+  for (const a of strings(manifest.apps)) {
+    const appDir = base === "manifest"
+      ? join(dir, a)
+      : join("extensions", "apps", a);
+    const app = parse(
+      await Deno.readTextFile(join(appDir, "app.yaml")),
+    ) as Json;
+    const list = (v: unknown) =>
+      Array.isArray(v) && v.length
+        ? v.map((x) => `\`${typeof x === "string" ? x : JSON.stringify(x)}\``)
+          .join(", ")
+        : "none";
+    const methods = Array.isArray(app.methods)
+      ? (app.methods as Json[]).map((m) =>
+        `\`${m.type}\` (${strings(m.methods).join(", ")})`
+      )
+      : [];
+    apps.push({
+      appName: String(app.name ?? a),
+      appTitle: String(app.title ?? app.name ?? a),
+      platform: String(app.platform ?? ""),
+      capabilities: list(app.capabilities),
+      runs: list(app.run),
+      methodCalls: methods.length ? methods.join(", ") : "none",
+    });
+  }
+
   const repository = String(manifest.repository ?? vars.repository ?? "");
   // Repo root for links to repo-root files (SECURITY.md): strip the
   // /tree/main/<dir> suffix a per-extension `repository:` carries, else a link
@@ -327,6 +357,7 @@ for (const name of names) {
     repository,
     repoRoot,
     types,
+    apps,
     example: String(vars.example).trimEnd(),
     caveats: vars.caveats ? String(vars.caveats).trim() : "",
     security: String(vars.security).trim(),

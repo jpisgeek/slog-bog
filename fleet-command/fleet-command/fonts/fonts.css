@@ -1,0 +1,13 @@
+/* Used only by a from-source build with FLEET_COMMAND_FONTS=1 (vite.config.ts).
+   The published build ships no font files and uses the Swamp UI kit's fonts.
+   Latin subsets only. */
+@import "@fontsource/inter/latin-400.css";
+@import "@fontsource/inter/latin-600.css";
+@import "@fontsource/space-grotesk/latin-500.css";
+@import "@fontsource/space-grotesk/latin-700.css";
+
+/* html:root:root outranks index.css's html:root token block. */
+html:root:root {
+  --cc-font-body: "Inter", system-ui, sans-serif;
+  --cc-font-display: "Space Grotesk", var(--cc-font-body);
+}

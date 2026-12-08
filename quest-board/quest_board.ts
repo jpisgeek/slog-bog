@@ -1,0 +1,239 @@
+// @jpisgeek/quest-board: where a Swamp Club user stands on the four public
+// leaderboards (all time, this week, today, streaks).
+//
+// The username is the adopter's own setting and has no default. The lookup
+// is one public, unauthenticated request; no credentials or cookies are sent.
+// A failed lookup is recorded as "unavailable", never as a zero.
+import { z } from "npm:zod@4";
+
+/** The four public boards, in display order. */
+export const BOARDS = ["alltime", "week", "today", "streaks"] as const;
+const LOCATE = "https://swamp-club.com/api/v1/leaderboard/locate";
+const MAX_BYTES = 65536;
+
+/** A Swamp Club username: letters, digits, '-', '_' or '.'. */
+export const Username = z.string().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/);
+
+// "listed" says the board answered and the user is not on it: an explicit
+// observation. A listed row always has a rank and a value; an unlisted row
+// never has either.
+const Row = z.strictObject({
+  board: z.enum(BOARDS),
+  listed: z.boolean(),
+  rank: z.number().int().positive().nullable(),
+  value: z.number().finite().nonnegative().nullable(),
+}).refine((r) => r.listed === (r.rank !== null && r.value !== null), {
+  message: "listed must match rank and value",
+}).refine((r) => (r.rank === null) === (r.value === null), {
+  message: "rank and value are both set or both null",
+});
+/** One lookup result for the configured user. */
+export const RankingsSchema = z.strictObject({
+  checkedAt: z.iso.datetime(),
+  observedAt: z.iso.datetime().nullable(),
+  username: Username,
+  state: z.enum(["observed", "unavailable"]),
+  rows: z.array(Row).max(4),
+});
+/** A parsed rankings record. */
+export type Rankings = z.infer<typeof RankingsSchema>;
+
+/** The adopter's settings: the username (required). */
+export const GlobalArgsSchema = z.strictObject({
+  username: Username.describe(
+    "Your Swamp Club username. Required; there is no default.",
+  ),
+});
+
+type Context = {
+  globalArgs: unknown;
+  signal?: AbortSignal;
+  writeResource: (
+    spec: string,
+    name: string,
+    data: unknown,
+  ) => Promise<unknown>;
+  logger?: {
+    info: (msg: string, props?: Record<string, unknown>) => void;
+    warning: (msg: string, props?: Record<string, unknown>) => void;
+  };
+};
+
+const Tier = z.strictObject({
+  tier: z.number().int().nonnegative().max(1000),
+  tierName: z.string().max(80),
+  ordinal: z.number().int().nonnegative().max(1000),
+  isAdmin: z.boolean(),
+});
+const ApiRow = z.strictObject({
+  username: z.string(),
+  rank: z.number().int().positive(),
+  score: z.number().finite().nonnegative().optional(),
+  streak: z.number().finite().nonnegative().optional(),
+  tier: Tier.nullable().optional(),
+  isMatch: z.boolean().optional(),
+});
+const ApiBoard = z.strictObject({
+  found: z.boolean(),
+  rows: z.array(ApiRow).max(200),
+});
+/** The public locate response, strict at every level: unknown fields fail. */
+export const LocateResponse = z.strictObject({
+  query: z.string(),
+  found: z.boolean(),
+  target: z.string().nullable(),
+  boards: z.strictObject({
+    alltime: ApiBoard,
+    week: ApiBoard,
+    today: ApiBoard,
+    streaks: ApiBoard,
+  }),
+});
+
+/** Parse a locate response for `username`; throws on any mismatch or gap. */
+export function parseRanks(
+  raw: unknown,
+  username: string,
+  at: string,
+): Rankings {
+  const d = LocateResponse.parse(raw);
+  // Identity and consistency: the answer is for the query we sent, for the
+  // user we asked about, and each board's found flag agrees with its rows.
+  if (d.query !== username) throw new Error("Leaderboard query mismatch");
+  if (!d.found || d.target !== username) {
+    throw new Error("Leaderboard identity mismatch");
+  }
+  return RankingsSchema.parse({
+    checkedAt: at,
+    observedAt: at,
+    username,
+    state: "observed",
+    rows: BOARDS.map((board) => {
+      const b = d.boards[board];
+      const mine = b.rows.filter((r) => r.username === username);
+      if (mine.length > 1) throw new Error("Leaderboard duplicate match");
+      const row = mine[0];
+      if (b.found !== !!row) throw new Error("Leaderboard found flag mismatch");
+      if (row && row.isMatch === false) {
+        throw new Error("Leaderboard match flag mismatch");
+      }
+      if (!row) return { board, listed: false, rank: null, value: null };
+      // A found row must carry its value: a missing value is a failed
+      // observation (recorded as unavailable), never a null rank or score.
+      const value = board === "streaks" ? row.streak ?? row.score : row.score;
+      if (value === undefined) throw new Error("Leaderboard value missing");
+      return { board, listed: true, rank: row.rank, value };
+    }),
+  });
+}
+
+/** A failure whose message is a fixed class, safe to log. */
+class Failure extends Error {}
+
+async function readCapped(
+  res: Response,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (!res.body) throw new Error("No body");
+  const reader = res.body.getReader(), decoder = new TextDecoder();
+  let text = "", size = 0;
+  try {
+    while (true) {
+      signal?.throwIfAborted();
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.length;
+      if (size > MAX_BYTES) throw new Error("Leaderboard response too large");
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+/** The @jpisgeek/quest-board model type. */
+export const model = {
+  type: "@jpisgeek/quest-board",
+  version: "2026.12.08.1",
+  description:
+    "Where one Swamp Club user stands on the four public leaderboards. One unauthenticated lookup; a failure is recorded as unavailable.",
+  globalArguments: GlobalArgsSchema,
+  resources: {
+    rankings: {
+      description:
+        "The configured user's rank and value on each board, or an explicit unavailable result.",
+      schema: RankingsSchema,
+      lifetime: "30d" as const,
+      garbageCollection: 48,
+    },
+  },
+  methods: {
+    ranks: {
+      description:
+        "Look up the configured username on the public leaderboards; no credentials are sent.",
+      arguments: z.strictObject({}),
+      execute: async (_args: Record<string, never>, ctx: Context) => {
+        const { username } = GlobalArgsSchema.parse(ctx.globalArgs);
+        const at = new Date().toISOString();
+        ctx.logger?.info("Looking up the configured user on the public boards");
+        // The caller's cancel is honoured: it throws and writes nothing. A
+        // timeout or a remote failure is an observation: "unavailable".
+        const timeout = AbortSignal.timeout(10000);
+        const signal = ctx.signal
+          ? AbortSignal.any([ctx.signal, timeout])
+          : timeout;
+        let value: Rankings;
+        try {
+          const res = await fetch(
+            `${LOCATE}?q=${encodeURIComponent(username)}`,
+            {
+              signal,
+              redirect: "error",
+              credentials: "omit",
+            },
+          );
+          if (!res.ok) {
+            await res.body?.cancel().catch(() => {});
+            throw new Failure(`http-${res.status}`);
+          }
+          value = parseRanks(
+            JSON.parse(await readCapped(res, signal)),
+            username,
+            at,
+          );
+        } catch (e) {
+          if (ctx.signal?.aborted) throw e;
+          // A failure class only, never the raw error: timeout, an HTTP
+          // status, or a response that did not match the contract.
+          const reason = e instanceof Failure
+            ? e.message
+            : e instanceof DOMException && e.name === "TimeoutError"
+            ? "timeout"
+            : e instanceof SyntaxError || e instanceof z.ZodError ||
+                e instanceof Error && /^Leaderboard /.test(e.message)
+            ? "bad-response"
+            : "network";
+          ctx.logger?.warning("Boards unavailable: {reason}", { reason });
+          value = {
+            checkedAt: at,
+            observedAt: null,
+            username,
+            state: "unavailable",
+            rows: [],
+          };
+        }
+        // A cancel that lands after the lookup still writes nothing.
+        ctx.signal?.throwIfAborted();
+        if (value.state === "observed") {
+          ctx.logger?.info("Recorded: listed on {listed} of 4 boards", {
+            listed: value.rows.filter((r) => r.listed).length,
+          });
+        }
+        return {
+          dataHandles: [await ctx.writeResource("rankings", "rankings", value)],
+        };
+      },
+    },
+  },
+};

@@ -7,6 +7,8 @@ root="$(cd "$here/.." && pwd)"
 scan="$here/scan-identifiers.sh"
 fx="$root/tests/fixtures"
 fail=0
+# The tests decide which denylist each case sees.
+unset SLOG_BOG_DENYLIST
 
 expect_rule() { # rule file  — the named rule must fire on that fixture file
   local rule="$1" file="$2"
@@ -41,6 +43,23 @@ if { "$scan" "$fx/dirty/denylisted.md" 2>/dev/null || true; } | grep -q "^denyli
   echo "FAIL  denylist fired without a denylist"; fail=1
 else
   echo "ok    denylist silent without --denylist"
+fi
+
+echo "== --require-denylist: refuses a missing or unusable denylist =="
+expect_exit2() { # label args...
+  local label="$1"; shift
+  local rc=0
+  "$scan" --quiet --require-denylist "$@" "$fx/clean" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 2 ]; then echo "ok    refuses $label"; else echo "FAIL  $label exited $rc, want 2"; fail=1; fi
+}
+expect_exit2 "no denylist"
+expect_exit2 "unreadable denylist" --denylist "$fx/does-not-exist.txt"
+expect_exit2 "empty denylist" --denylist "$fx/denylist.empty.txt"
+expect_exit2 "comments-only denylist" --denylist "$fx/denylist.comments.txt"
+if "$scan" --quiet --require-denylist --denylist "$fx/denylist.sample.txt" "$fx/clean" >/dev/null 2>&1; then
+  echo "ok    accepts a usable denylist"
+else
+  echo "FAIL  a usable denylist was refused"; fail=1
 fi
 
 echo "== exit codes =="

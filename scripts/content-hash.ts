@@ -12,6 +12,14 @@
 //
 // --list prints the resolved file set instead of the hash (for debugging and
 // for feeding the review prompt the exact same files).
+// --list-text / --list-binary print only the text / binary part of that set.
+//   The rule is classify.ts (binary extension, NUL byte, or not valid
+//   UTF-8). Gate 5 scans the text part; gate 6 sends the text part and
+//   an inventory of the binary part, never binary bytes.
+// --apps prints the app folders the manifest lists (one per line).
+//
+// Every mode fails (exit 1) when a published file is missing, so a list that
+// cannot be made stops the release.
 //
 // Path resolution (matches swamp's defaults as used in this repo):
 //   models/vaults/workflows/reports: relative to the manifest's directory
@@ -21,6 +29,11 @@
 //   local TypeScript imports: recursively resolved by Deno's module graph
 //   deno.json/deno.jsonc and quality.yaml: included when present
 //   README.md, LICENSE beside the manifest are always included if present.
+//   apps:           an app folder, relative to the manifest's directory when
+//                    paths.base is "manifest", else extensions/apps/<name>.
+//                    Swamp ships app.yaml, package.json, bun.lock and the built
+//                    dist/ (not the sources), so exactly those are hashed. All
+//                    are required: build the app before hashing.
 
 import { parse } from "jsr:@std/yaml@1.0.5";
 import { crypto } from "jsr:@std/crypto@1.0.3";
@@ -32,9 +45,13 @@ import {
   normalize,
   relative,
 } from "jsr:@std/path@1.0.8";
+import { isBinary } from "./classify.ts";
 
 const args = [...Deno.args];
 const list = args.includes("--list");
+const listText = args.includes("--list-text");
+const listBinary = args.includes("--list-binary");
+const listApps = args.includes("--apps");
 const manifestPath = args.find((a) => !a.startsWith("--"));
 if (!manifestPath) {
   console.error("usage: content-hash.ts <manifest.yaml> [--list]");
@@ -89,6 +106,58 @@ for (
   ]
 ) {
   files.add(normalize(join(manifestDir, a)));
+}
+for (const a of strings(manifest.apps)) {
+  // An app entry becomes a shell argument and a folder publish.sh empties:
+  // refuse anything that is not a plain relative folder name.
+  if (
+    a.startsWith("/") || a.split("/").some((s) => s === ".." || s === "") ||
+    !/^[A-Za-z0-9._/-]+$/.test(a)
+  ) {
+    console.error(
+      `apps: entry is not a plain relative folder: ${JSON.stringify(a)}`,
+    );
+    Deno.exit(1);
+  }
+}
+const appDirs = strings(manifest.apps).map((a) =>
+  normalize(
+    base === "manifest" ? join(manifestDir, a) : join("extensions", "apps", a),
+  )
+);
+if (listApps) {
+  for (const d of appDirs) console.log(d);
+  Deno.exit(0);
+}
+async function walk(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  for await (const e of Deno.readDir(dir)) {
+    const p = join(dir, e.name);
+    if (e.isSymlink) {
+      console.error(`symlink in app payload is not allowed: ${p}`);
+      Deno.exit(1);
+    }
+    if (e.isDirectory) out.push(...await walk(p));
+    else if (e.isFile) out.push(p);
+  }
+  return out;
+}
+for (const d of appDirs) {
+  for (const f of ["app.yaml", "package.json", "bun.lock"]) {
+    files.add(normalize(join(d, f)));
+  }
+  let dist: string[] = [];
+  try {
+    dist = await walk(join(d, "dist"));
+  } catch {
+    console.error(`app ${d}: no dist/ (run swamp app build first)`);
+    Deno.exit(1);
+  }
+  if (dist.length === 0) {
+    console.error(`app ${d}: dist/ is empty (run swamp app build first)`);
+    Deno.exit(1);
+  }
+  for (const f of dist) files.add(normalize(f));
 }
 for (const side of ["README.md", "LICENSE", "quality.yaml"]) {
   const p = normalize(join(manifestDir, side));
@@ -152,8 +221,30 @@ for (const file of [...files].filter((p) => p.endsWith(".ts"))) {
 const sorted = [...files].map((p) => relative(repoRoot, join(repoRoot, p)))
   .sort();
 
+for (const f of sorted) {
+  if (/[\n\t]/.test(f)) {
+    console.error(
+      `published file name has a newline or tab: ${JSON.stringify(f)}`,
+    );
+    Deno.exit(1);
+  }
+  try {
+    const st = await Deno.lstat(f);
+    if (!st.isFile) throw new Error("not a regular file");
+  } catch {
+    console.error(`published file missing: ${f}`);
+    Deno.exit(1);
+  }
+}
+
 if (list) {
   for (const f of sorted) console.log(f);
+  Deno.exit(0);
+}
+if (listText || listBinary) {
+  for (const f of sorted) {
+    if ((await isBinary(f)) === listBinary) console.log(f);
+  }
   Deno.exit(0);
 }
 

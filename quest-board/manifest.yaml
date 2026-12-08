@@ -1,0 +1,24 @@
+manifestVersion: 1
+name: "@jpisgeek/quest-board"
+version: 2026.12.08.1
+description: >
+  Quest Board: where one Swamp Club user stands on the four public leaderboards
+  (all time, this week, today, streaks). The username is your own setting. One
+  unauthenticated lookup per run; a failure is recorded as unavailable.
+repository: https://github.com/jpisgeek/slog-bog/tree/main/quest-board
+license: MIT
+paths:
+  base: manifest
+models:
+  - quest_board.ts
+workflows: []
+vaults: []
+drivers: []
+datastores: []
+reports: []
+additionalFiles:
+  - README.md
+  - LICENSE
+platforms: []
+labels: [leaderboard, swamp-club, quest]
+dependencies: []

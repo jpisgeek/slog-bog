@@ -23,7 +23,7 @@ class CommittedReviewsTest(unittest.TestCase):
         cls.template = cls.base / "template"
         cls.template.mkdir()
         (cls.template / "scripts").mkdir()
-        for name in ("check-review-verdicts.sh", "check-committed-reviews.py", "content-hash.ts"):
+        for name in ("check-review-verdicts.sh", "check-committed-reviews.py", "content-hash.ts", "classify.ts"):
             shutil.copy2(ROOT / "scripts" / name, cls.template / "scripts" / name)
         (cls.template / "scripts/check-review-verdicts.sh").chmod(0o755)
         (cls.template / "feature").mkdir()

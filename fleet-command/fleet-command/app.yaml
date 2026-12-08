@@ -1,0 +1,10 @@
+name: "@jpisgeek/fleet-command"
+title: "Fleet Command"
+entry: dist/index.html
+bridge: 1
+platform: "1.7"
+# Read-only. Every read goes through the allowlist in src/shared/reads.ts,
+# which narrows data:read to a fixed set of (type, spec) pairs.
+capabilities: [data:read]
+run: []
+methods: []
