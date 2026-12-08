@@ -4,6 +4,7 @@ import {
   GlobalArgsSchema,
   memoryHealthy,
   model,
+  probes,
   SummarySchema,
 } from "./host_health.ts";
 
@@ -95,4 +96,64 @@ Deno.test("logs name the check and result, never the host or path", async () => 
   assertEquals(text.includes("workspace"), true);
   assertEquals(text.includes("example-host"), false);
   assertEquals(text.includes(dir), false);
+});
+
+Deno.test("memory: a reading below the floor is unhealthy; a failed read names no detail", async () => {
+  const saved = { ...probes };
+  try {
+    probes.uptime = () => 100;
+    probes.memory = () => ({ total: 8e9, available: 1e8 });
+    const low = ctx({ hostLabel: "example-host" }, "/repo");
+    await model.methods.memory.execute({} as Record<string, never>, low.c);
+    const rec = low.written[0];
+    assertEquals([rec.spec, rec.name], ["summary", "memory"]);
+    assertEquals((rec.data as { healthy: boolean }).healthy, false);
+    probes.memory = () => ({ total: 8e9, available: 4e9 });
+    const ok = ctx({ hostLabel: "example-host" }, "/repo");
+    await model.methods.memory.execute({} as Record<string, never>, ok.c);
+    assertEquals((ok.written[0].data as { healthy: boolean }).healthy, true);
+    probes.memory = () => {
+      throw new Error("raw detail /private/path");
+    };
+    const bad = ctx({ hostLabel: "example-host" }, "/repo");
+    const err = await model.methods.memory.execute(
+      {} as Record<string, never>,
+      bad.c,
+    ).then(() => null, (e: Error) => e);
+    assertEquals(err?.message, "Memory check failed: memory could not be read");
+    assertEquals(bad.written.length, 0);
+  } finally {
+    Object.assign(probes, saved);
+  }
+});
+
+Deno.test("disk: both floors apply; a failed statfs never leaks the path", async () => {
+  const saved = { ...probes };
+  try {
+    probes.statfs = () =>
+      Promise.resolve({ blocks: 1000, bsize: 1e8, bavail: 30 });
+    const low = ctx({ hostLabel: "example-host" }, "/repo");
+    await model.methods.disk.execute({} as Record<string, never>, low.c);
+    assertEquals(low.written[0].name, "disk");
+    // 3 GB available: under the 10 GiB default floor.
+    assertEquals((low.written[0].data as { healthy: boolean }).healthy, false);
+    probes.statfs = () =>
+      Promise.resolve({ blocks: 1000, bsize: 1e9, bavail: 500 });
+    const ok = ctx({ hostLabel: "example-host" }, "/repo");
+    await model.methods.disk.execute({} as Record<string, never>, ok.c);
+    assertEquals((ok.written[0].data as { healthy: boolean }).healthy, true);
+    probes.statfs = () => Promise.reject(new Error("ENOENT /repo/secret"));
+    const bad = ctx({ hostLabel: "example-host" }, "/repo");
+    const err = await model.methods.disk.execute(
+      {} as Record<string, never>,
+      bad.c,
+    ).then(() => null, (e: Error) => e);
+    assertEquals(
+      err?.message,
+      "Disk check failed: the volume could not be read",
+    );
+    assertEquals(bad.written.length, 0);
+  } finally {
+    Object.assign(probes, saved);
+  }
 });

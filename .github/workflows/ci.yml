@@ -49,18 +49,33 @@ jobs:
           scripts/scan-identifiers.sh $dirs ${files[@]+"${files[@]}"} templates/ README.md CONTRIBUTING.md SECURITY.md
 
       - name: app folders (kept out of deno fmt and deno test; their bun gates run in publish.sh)
+        # deno drops --ignore when it is given more than two paths (seen on
+        # deno 2.9.8), so a folder that holds an app is never passed together
+        # with other folders: it gets its own call, one path plus --ignore.
         run: |
-          ignore=""
+          ignore=""; app_exts=""
           for m in */manifest.yaml; do
             a="$(deno run -q --allow-read scripts/content-hash.ts "$m" --apps)"
-            [ -n "$a" ] && ignore="${ignore:+$ignore,}$(printf '%s' "$a" | paste -sd, -)"
+            if [ -n "$a" ]; then
+              ignore="${ignore:+$ignore,}$(printf '%s' "$a" | paste -sd, -)"
+              app_exts="$app_exts ${m%/manifest.yaml}"
+            fi
           done
           echo "DENO_IGNORE=${ignore:+--ignore=$ignore}" >> "$GITHUB_ENV"
+          echo "APP_EXTS=$app_exts" >> "$GITHUB_ENV"
 
       - name: deno fmt
         run: |
-          dirs=$(for d in */; do [ -f "$d/manifest.yaml" ] && printf '%s ' "$d"; done)
-          deno fmt --check ${DENO_IGNORE:+"$DENO_IGNORE"} $dirs scripts/
+          plain=""
+          for d in */; do
+            [ -f "$d/manifest.yaml" ] || continue
+            case " $APP_EXTS " in *" ${d%/} "*) continue ;; esac
+            plain="$plain $d"
+          done
+          deno fmt --check $plain scripts/
+          for d in $APP_EXTS; do
+            deno fmt --check ${DENO_IGNORE:+"$DENO_IGNORE"} "$d/"
+          done
 
       - name: deno tests
         run: |
@@ -68,8 +83,16 @@ jobs:
           # --allow-write: the dashboard tests render to a temp file.
           # No test reaches the network — fetch is stubbed — but --allow-net
           # keeps a stub miss surfacing as a test failure, not a permission one.
-          deno test --allow-read --allow-write --allow-env --allow-net --allow-run ${DENO_IGNORE:+"$DENO_IGNORE"} \
-            $(ls -d */*_test.ts | xargs -n1 dirname | sort -u)
+          perms="--allow-read --allow-write --allow-env --allow-net --allow-run"
+          plain=""
+          for d in $(ls -d */*_test.ts | xargs -n1 dirname | sort -u); do
+            case " $APP_EXTS " in *" $d "*) continue ;; esac
+            plain="$plain $d"
+          done
+          deno test $perms $plain
+          for d in $APP_EXTS; do
+            deno test $perms ${DENO_IGNORE:+"$DENO_IGNORE"} "$d/"
+          done
 
       - name: every extension has tests
         run: |

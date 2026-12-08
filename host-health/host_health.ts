@@ -87,6 +87,18 @@ export function diskHealthy(
     available <= total;
 }
 
+/**
+ * The host readings the checks use. Tests replace them, so the memory and
+ * disk methods run without system access; at runtime they are Deno's own.
+ */
+export const probes = {
+  memory: (): { total: number; available: number } => Deno.systemMemoryInfo(),
+  uptime: (): number => Deno.osUptime(),
+  statfs: (
+    path: string,
+  ): Promise<{ blocks: number; bsize: number; bavail: number }> => statfs(path),
+};
+
 function args(ctx: Context): GlobalArgs {
   return GlobalArgsSchema.parse(ctx.globalArgs ?? {});
 }
@@ -130,9 +142,11 @@ export const model = {
       arguments: z.strictObject({}),
       execute: async (_args: Record<string, never>, ctx: Context) => {
         ctx.logger?.info("Checking {check}", { check: "memory" });
-        let m: Deno.SystemMemoryInfo;
+        let m: { total: number; available: number };
+        let uptime: number;
         try {
-          m = Deno.systemMemoryInfo();
+          m = probes.memory();
+          uptime = probes.uptime();
         } catch {
           throw new Error("Memory check failed: memory could not be read");
         }
@@ -147,7 +161,7 @@ export const model = {
           facts: {
             totalBytes: m.total,
             availableBytes: m.available,
-            uptimeSeconds: Deno.osUptime(),
+            uptimeSeconds: uptime,
           },
         });
       },
@@ -159,7 +173,7 @@ export const model = {
       execute: async (_args: Record<string, never>, ctx: Context) => {
         ctx.logger?.info("Checking {check}", { check: "disk" });
         // The raw error can name the repository path: never pass it on.
-        const s = await statfs(ctx.repoDir).catch(() => {
+        const s = await probes.statfs(ctx.repoDir).catch(() => {
           throw new Error("Disk check failed: the volume could not be read");
         });
         const total = s.blocks * s.bsize, available = s.bavail * s.bsize;
