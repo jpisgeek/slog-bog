@@ -89,6 +89,19 @@ for (const r of strings(manifest.reports)) files.add(typed("reports", r));
 for (const a of strings(manifest.additionalFiles)) {
   files.add(normalize(join(manifestDir, a)));
 }
+for (const a of strings(manifest.apps)) {
+  // An app entry becomes a shell argument and a folder publish.sh empties:
+  // refuse anything that is not a plain relative folder name.
+  if (
+    a.startsWith("/") || a.split("/").some((s) => s === ".." || s === "") ||
+    !/^[A-Za-z0-9._/-]+$/.test(a)
+  ) {
+    console.error(
+      `apps: entry is not a plain relative folder: ${JSON.stringify(a)}`,
+    );
+    Deno.exit(1);
+  }
+}
 const appDirs = strings(manifest.apps).map((a) =>
   normalize(
     base === "manifest" ? join(manifestDir, a) : join("extensions", "apps", a),

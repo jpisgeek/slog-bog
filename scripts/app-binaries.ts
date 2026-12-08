@@ -160,7 +160,36 @@ for (const app of apps) {
 
 // Scope: only fonts and images can be shipped as binaries. Code-like binary
 // (wasm, archives, anything unknown) never passes, even from a dependency.
-const ASSET = /\.(woff2?|ttf|otf|png|jpe?g|gif|webp|avif|ico)$/i;
+// The shipped name, the matching tarball entry's name, and the bytes' own
+// signature must all agree on one allowed kind.
+const KIND: [RegExp, string][] = [
+  [/\.woff2$/i, "woff2"],
+  [/\.woff$/i, "woff"],
+  [/\.(ttf|otf)$/i, "sfnt"],
+  [/\.png$/i, "png"],
+  [/\.jpe?g$/i, "jpeg"],
+  [/\.gif$/i, "gif"],
+  [/\.webp$/i, "webp"],
+  [/\.avif$/i, "avif"],
+  [/\.ico$/i, "ico"],
+];
+const ASSET = new RegExp(KIND.map(([r]) => r.source).join("|"), "i");
+const kindOfName = (p: string) => KIND.find(([r]) => r.test(p))?.[1];
+function kindOfBytes(b: Uint8Array): string | undefined {
+  const at = (o: number, s: string) =>
+    [...s].every((c, i) => b[o + i] === c.charCodeAt(0));
+  const hex = (o: number, ...v: number[]) => v.every((x, i) => b[o + i] === x);
+  if (at(0, "wOF2")) return "woff2";
+  if (at(0, "wOFF")) return "woff";
+  if (hex(0, 0, 1, 0, 0) || at(0, "OTTO") || at(0, "true")) return "sfnt";
+  if (hex(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "png";
+  if (hex(0, 0xff, 0xd8, 0xff)) return "jpeg";
+  if (at(0, "GIF87a") || at(0, "GIF89a")) return "gif";
+  if (at(0, "RIFF") && at(8, "WEBP")) return "webp";
+  if (at(4, "ftypavif")) return "avif";
+  if (hex(0, 0, 0, 1, 0)) return "ico";
+  return undefined;
+}
 
 let bad = 0;
 for (const f of binaries) {
@@ -179,6 +208,14 @@ for (const f of binaries) {
     console.error(
       `NO-PROVENANCE\t${f}\t${bytes.length}\tsha256:${digest}` +
         (app ? "" : "\t(not in an app's dist/)"),
+    );
+    bad++;
+    continue;
+  }
+  const kind = kindOfName(f);
+  if (kindOfName(source) !== kind || kindOfBytes(bytes) !== kind) {
+    console.error(
+      `KIND-MISMATCH\t${f}\t(the shipped name, the package file ${source} and the bytes must all be ${kind})`,
     );
     bad++;
     continue;

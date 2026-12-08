@@ -505,3 +505,32 @@ Deno.test("app-binaries: only font and image binaries may ship", async () => {
   assertEquals(r.code, 1);
   assert(r.err.includes("NOT-AN-ASSET"), r.err);
 });
+
+Deno.test("app-binaries: a dependency file renamed to another asset kind fails", async () => {
+  const root = await fixture();
+  await write(root, "demo/web/dist/assets/logo.png", FONT); // woff2 bytes as .png
+  const r = await binaries(root);
+  assertEquals(r.code, 1);
+  assert(r.err.includes("KIND-MISMATCH"), r.err);
+});
+
+Deno.test("content-hash: refuses an app entry that is not a plain relative folder", async () => {
+  for (const bad of ["../web", "/web", "web\nother", "a//b"]) {
+    const root = await fixture();
+    const m = await Deno.readTextFile(join(root, "demo/manifest.yaml"));
+    await write(
+      root,
+      "demo/manifest.yaml",
+      m.replace("  - web", `  - ${JSON.stringify(bad)}`),
+    );
+    assertEquals((await hash(root, "--apps")).code, 1, bad);
+  }
+});
+
+Deno.test("dist-matches-head: a symlinked dist/ root fails", async () => {
+  const root = await fixture();
+  await commit(root);
+  await Deno.rename(join(root, "demo/web/dist"), join(root, "realdist"));
+  await Deno.symlink(join(root, "realdist"), join(root, "demo/web/dist"));
+  assertEquals((await distCheck(root)).code, 1);
+});

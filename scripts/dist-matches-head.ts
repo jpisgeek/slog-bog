@@ -72,6 +72,10 @@ async function walk(dir: string) {
   }
 }
 try {
+  if (!(await Deno.lstat(dist)).isDirectory) {
+    console.error(`${dist} is not a real directory (symlink?)`);
+    Deno.exit(1);
+  }
   await walk(dist);
 } catch {
   console.error(`no rebuilt ${dist}/`);
