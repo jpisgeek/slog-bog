@@ -73,9 +73,12 @@ pkg="$(grep -m1 -E '^name:' "$manifest" | sed -E 's/^name:[[:space:]]*//' | tr -
 
 step() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
 
+# A producer's output is captured and its status checked before use: a list
+# that failed must stop the release, not become a shorter list.
+apps_out="$(deno run -q --allow-read scripts/content-hash.ts "$manifest" --apps)" ||
+  { echo "cannot resolve the apps of $manifest" >&2; exit 1; }
 apps=()
-while IFS= read -r a; do [ -n "$a" ] && apps+=("$a"); done \
-  < <(deno run -q --allow-read scripts/content-hash.ts "$manifest" --apps)
+while IFS= read -r a; do [ -n "$a" ] && apps+=("$a"); done <<< "$apps_out"
 ignore=()
 if [ ${#apps[@]} -gt 0 ]; then
   ignore=("--ignore=$(IFS=,; echo "${apps[*]}")")
@@ -100,17 +103,19 @@ else
 fi
 for a in ${apps[@]+"${apps[@]}"}; do
   echo "-- app $a"
+  # The committed dist/ is the reviewed payload (CI cannot rebuild it). Build
+  # from an empty dist/, then require the result to equal dist/ at HEAD:
+  # no changed, deleted or new file (ignored files count too).
+  rm -rf "$a/dist"
   ( cd "$a"
     bun install --frozen-lockfile
     swamp app build . --no-telemetry
     bun test
     bun x tsc --noEmit )
-  # The committed dist/ is the reviewed payload (CI cannot rebuild it), so a
-  # fresh build must reproduce it exactly: no changed, deleted or new files.
-  if ! git diff --quiet -- "$a/dist" ||
-    [ -n "$(git ls-files --others --exclude-standard -- "$a/dist")" ]; then
+  if ! git diff --quiet HEAD -- "$a/dist" ||
+    [ -n "$(git ls-files --others -- "$a/dist")" ]; then
     echo "REFUSING: rebuilt $a/dist differs from the committed dist/." >&2
-    git status --short -- "$a/dist" >&2
+    git status --short --ignored -- "$a/dist" >&2
     exit 1
   fi
 done
@@ -122,9 +127,10 @@ step "4/8 README is generated and current"
 deno run --allow-read --allow-run --allow-env scripts/gen-readme.ts --check "$name"
 
 step "5/8 identifier scan"
+published_out="$(deno run --allow-read scripts/content-hash.ts "$manifest" --list)" ||
+  { echo "cannot list the published files of $manifest" >&2; exit 1; }
 published=()
-while IFS= read -r f; do [ -n "$f" ] && published+=("$f"); done \
-  < <(deno run --allow-read scripts/content-hash.ts "$manifest" --list)
+while IFS= read -r f; do [ -n "$f" ] && published+=("$f"); done <<< "$published_out"
 if [ ${#apps[@]} -eq 0 ]; then
   if [ -z "${SLOG_BOG_DENYLIST:-}" ]; then
     echo "WARNING: SLOG_BOG_DENYLIST is not set — only generic rules will run." >&2
@@ -133,9 +139,10 @@ if [ ${#apps[@]} -eq 0 ]; then
   review_files=("${published[@]}")
   binaries=""
 else
+  inventory_out="$(scripts/app-inventory.sh "$name")" ||
+    { echo "cannot make the app inventory of $name" >&2; exit 1; }
   inventory=()
-  while IFS= read -r f; do [ -n "$f" ] && inventory+=("$f"); done \
-    < <(scripts/app-inventory.sh "$name")
+  while IFS= read -r f; do [ -n "$f" ] && inventory+=("$f"); done <<< "$inventory_out"
   [ ${#inventory[@]} -gt 0 ] || { echo "empty app inventory" >&2; exit 1; }
   scripts/scan-identifiers.sh --require-denylist "${inventory[@]}"
   # Credentials: gitleaks on the public source and the whole payload, before
@@ -150,7 +157,7 @@ else
   rm -rf "$leakdir"
   # Binaries are not text-scanned and not sent to the reviewer: each must be
   # byte-identical to a file in a locked runtime dependency.
-  binaries="$(deno run -q --allow-read --allow-run scripts/app-binaries.ts "$manifest")"
+  binaries="$(deno run -q --allow-read --allow-run --allow-net=registry.npmjs.org scripts/app-binaries.ts "$manifest")"
   printf '%s\n' "$binaries"
   review_files=("${inventory[@]}")
 fi
@@ -243,6 +250,14 @@ echo "  reversal  : yank/deprecate only (the artifact was still public)."
 echo
 read -r -p "Type JP-GO to push, anything else to abort: " answer
 [ "$answer" = "JP-GO" ] || { echo "aborted."; exit 1; }
+# The PASS covers one content hash. Recheck it now, just before push: a file
+# that changed after the review must not ship under the old verdict.
+hash_now="$(deno run --allow-read scripts/content-hash.ts "$manifest")" ||
+  { echo "cannot recompute the content hash — not pushing." >&2; exit 1; }
+[ "$hash_now" = "$hash" ] || {
+  echo "content hash changed since the review (${hash:0:12}… → ${hash_now:0:12}…) — not pushing." >&2
+  exit 1
+}
 # --yes: non-interactive confirm. swamp's own push prompt AND its
 # not-a-hard-block adversarial-review warning are both acknowledged here; the
 # human gate is the JP-GO line above.

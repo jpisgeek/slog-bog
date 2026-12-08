@@ -36,8 +36,12 @@ jobs:
           dirs=""; files=()
           for d in */; do
             [ -f "$d/manifest.yaml" ] || continue
-            if [ -n "$(deno run -q --allow-read scripts/content-hash.ts "${d}manifest.yaml" --apps)" ]; then
-              while IFS= read -r f; do files+=("$f"); done < <(scripts/app-inventory.sh "${d%/}")
+            # Capture each list and check its status: a failed list must fail
+            # the job, not shorten the scan.
+            apps="$(deno run -q --allow-read scripts/content-hash.ts "${d}manifest.yaml" --apps)"
+            if [ -n "$apps" ]; then
+              inv="$(scripts/app-inventory.sh "${d%/}")"
+              while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done <<< "$inv"
             else
               dirs="$dirs $d"
             fi
@@ -46,7 +50,11 @@ jobs:
 
       - name: app folders (kept out of deno fmt and deno test; their bun gates run in publish.sh)
         run: |
-          ignore=$(for m in */manifest.yaml; do deno run -q --allow-read scripts/content-hash.ts "$m" --apps; done | paste -sd, -)
+          ignore=""
+          for m in */manifest.yaml; do
+            a="$(deno run -q --allow-read scripts/content-hash.ts "$m" --apps)"
+            [ -n "$a" ] && ignore="${ignore:+$ignore,}$(printf '%s' "$a" | paste -sd, -)"
+          done
           echo "DENO_IGNORE=${ignore:+--ignore=$ignore}" >> "$GITHUB_ENV"
 
       - name: deno fmt

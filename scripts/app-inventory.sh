@@ -28,15 +28,13 @@ name="${1:-}"
 [ -n "$name" ] && [ -f "$name/manifest.yaml" ] || { echo "usage: $0 <name>" >&2; exit 2; }
 manifest="$name/manifest.yaml"
 
+# Every producer's output is captured first and its status checked: a failed
+# list must stop the gate, not turn into a shorter list.
+apps_out="$(deno run -q --allow-read scripts/content-hash.ts "$manifest" --apps)" ||
+  { echo "app-inventory: cannot resolve apps for $name" >&2; exit 1; }
 apps=()
-while IFS= read -r a; do [ -n "$a" ] && apps+=("$a"); done \
-  < <(deno run -q --allow-read scripts/content-hash.ts "$manifest" --apps)
+while IFS= read -r a; do [ -n "$a" ] && apps+=("$a"); done <<< "$apps_out"
 
-binary_ext='\.(woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|ico|wasm|pdf|zip|gz)$'
-is_binary() { # same rule as content-hash.ts: binary extension or a NUL byte
-  printf '%s' "$1" | grep -q -i -E "$binary_ext" && return 0
-  ! LC_ALL=C tr -d '\000' < "$1" | cmp -s - "$1"
-}
 in_dist() {
   local a
   for a in ${apps[@]+"${apps[@]}"}; do
@@ -45,20 +43,33 @@ in_dist() {
   return 1
 }
 
-out="$(mktemp)"; trap 'rm -f "$out"' EXIT
+# The public source: what git tracks, or what is new and not ignored, under
+# the extension folder and every app folder (with paths.base "typedDir" an app
+# lives outside <name>/). NUL-separated, so no path is quoted or lost.
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+git ls-files -z -- "$name" ${apps[@]+"${apps[@]}"} > "$tmp/tracked" ||
+  { echo "app-inventory: git ls-files failed" >&2; exit 1; }
+git ls-files -z --others --exclude-standard -- "$name" ${apps[@]+"${apps[@]}"} > "$tmp/new" ||
+  { echo "app-inventory: git ls-files failed" >&2; exit 1; }
+classes="$(cat "$tmp/tracked" "$tmp/new" | deno run -q --allow-read scripts/classify.ts)" ||
+  { echo "app-inventory: classify failed" >&2; exit 1; }
+text_out="$(deno run -q --allow-read scripts/content-hash.ts "$manifest" --list-text)" ||
+  { echo "app-inventory: cannot list the payload for $name" >&2; exit 1; }
+
 bad=0
-while IFS= read -r f; do
-  [ -f "$f" ] || continue
-  if is_binary "$f"; then
+: > "$tmp/out"
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  kind="${line%%$'\t'*}"; f="${line#*$'\t'}"
+  if [ "$kind" = B ]; then
     if ! in_dist "$f"; then
       echo "binary outside an app's dist/ has no provenance check: $f" >&2
       bad=1
     fi
     continue
   fi
-  printf '%s\n' "$f" >> "$out"
-done < <({ git ls-files -- "$name"; git ls-files --others --exclude-standard -- "$name"; })
-
-deno run -q --allow-read scripts/content-hash.ts "$manifest" --list-text >> "$out"
+  printf '%s\n' "$f" >> "$tmp/out"
+done <<< "$classes"
+printf '%s\n' "$text_out" >> "$tmp/out"
 [ "$bad" -eq 0 ] || exit 1
-sort -u "$out"
+grep -v '^$' "$tmp/out" | sort -u

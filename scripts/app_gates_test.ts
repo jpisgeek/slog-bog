@@ -3,6 +3,7 @@
 // app-only extension in a temp git repo, so no app fixture lives in this repo.
 import { assert, assertEquals, assertNotEquals } from "jsr:@std/assert@1.0.13";
 import { dirname, fromFileUrl, join } from "jsr:@std/path@1.0.8";
+import { encodeBase64 } from "jsr:@std/encoding@1.0.5/base64";
 
 const scripts = dirname(fromFileUrl(import.meta.url));
 const repo = dirname(scripts);
@@ -26,6 +27,40 @@ async function run(cmd: string, args: string[], cwd: string) {
 const deno = (args: string[], cwd: string) => run(Deno.execPath(), args, cwd);
 const lines = (s: string) => s.split("\n").filter(Boolean);
 
+/** A minimal ustar .tgz holding the given files. */
+async function tgz(
+  files: Record<string, Uint8Array<ArrayBuffer>>,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const enc = new TextEncoder();
+  const blocks: Uint8Array<ArrayBuffer>[] = [];
+  for (const [name, body] of Object.entries(files)) {
+    const h = new Uint8Array(512);
+    const put = (o: number, s: string) => h.set(enc.encode(s), o);
+    put(0, name);
+    put(100, "0000644\0");
+    put(108, "0000000\0");
+    put(116, "0000000\0");
+    put(124, body.length.toString(8).padStart(11, "0") + "\0");
+    put(136, "00000000000\0");
+    put(148, "        ");
+    put(156, "0");
+    put(257, "ustar\0");
+    put(263, "00");
+    const sum = h.reduce((a, b) => a + b, 0);
+    put(148, sum.toString(8).padStart(6, "0") + "\0 ");
+    blocks.push(h, body, new Uint8Array((512 - (body.length % 512)) % 512));
+  }
+  blocks.push(new Uint8Array(1024));
+  const tar = new Uint8Array(await new Blob(blocks).arrayBuffer());
+  return new Uint8Array(
+    await new Response(
+      new Blob([tar]).stream().pipeThrough(new CompressionStream("gzip")),
+    ).arrayBuffer(),
+  );
+}
+const sri = async (b: Uint8Array<ArrayBuffer>) =>
+  "sha512-" + encodeBase64(await crypto.subtle.digest("SHA-512", b));
+
 async function write(root: string, rel: string, data: string | Uint8Array) {
   await Deno.mkdir(dirname(join(root, rel)), { recursive: true });
   if (typeof data === "string") await Deno.writeTextFile(join(root, rel), data);
@@ -39,6 +74,7 @@ async function fixture(): Promise<string> {
   for (
     const f of [
       "content-hash.ts",
+      "classify.ts",
       "app-binaries.ts",
       "app-inventory.sh",
       "gen-readme.ts",
@@ -112,10 +148,19 @@ async function fixture(): Promise<string> {
     "demo/web/package.json",
     JSON.stringify({ dependencies: { "@example/font": "1.2.3" } }),
   );
+  const pkgTgz = await tgz({
+    "package/package.json": new TextEncoder().encode(
+      '{"name":"@example/font","version":"1.2.3"}',
+    ),
+    "package/files/f.woff2": FONT,
+  });
+  await write(root, "tgz/@example__font-1.2.3.tgz", pkgTgz);
   await write(
     root,
     "demo/web/bun.lock",
-    '{ "packages": { "@example/font": ["@example/font@1.2.3", "", {}, "sha512-x"] } }\n',
+    `{\n  "packages": {\n    "@example/font": ["@example/font@1.2.3", "", {}, "${await sri(
+      pkgTgz,
+    )}"],\n  },\n}\n`,
   );
   await write(root, "demo/web/src/main.tsx", "export const x = 1;\n");
   await write(root, "demo/web/src/main_test.ts", "export const t = 1;\n");
@@ -198,7 +243,7 @@ Deno.test("content-hash: stops when the app payload cannot be made", async (t) =
   });
 });
 
-Deno.test("content-hash: extensions in this repo have no apps and no binaries", async () => {
+Deno.test("content-hash: extensions without apps list only text and no app folders", async () => {
   for await (const e of Deno.readDir(repo)) {
     const m = join(e.name, "manifest.yaml");
     try {
@@ -207,6 +252,9 @@ Deno.test("content-hash: extensions in this repo have no apps and no binaries", 
       continue;
     }
     const args = ["run", "-q", "--allow-read", "scripts/content-hash.ts", m];
+    const apps = await deno([...args, "--apps"], repo);
+    assertEquals(apps.code, 0, apps.err);
+    if (apps.out) continue; // an app extension: covered by the fixture tests
     const all = await deno([...args, "--list"], repo);
     assertEquals(all.code, 0, all.err);
     assertEquals(
@@ -214,8 +262,51 @@ Deno.test("content-hash: extensions in this repo have no apps and no binaries", 
       all.out,
       `${m}: text list differs from the full list`,
     );
-    assertEquals((await deno([...args, "--apps"], repo)).out, "");
   }
+});
+
+Deno.test("classify: invalid UTF-8 with no NUL and a text extension is binary", async () => {
+  const root = await fixture();
+  await write(
+    root,
+    "demo/web/dist/odd.js",
+    new Uint8Array([0x61, 0xff, 0xfe, 0x62]),
+  );
+  const bin = lines((await hash(root, "--list-binary")).out);
+  assert(bin.includes("demo/web/dist/odd.js"), bin.join(","));
+  assert(
+    !lines((await hash(root, "--list-text")).out).includes(
+      "demo/web/dist/odd.js",
+    ),
+  );
+});
+
+Deno.test("app-inventory: a non-ASCII file name is listed, not dropped", async () => {
+  const root = await fixture();
+  await write(root, "demo/web/src/café.ts", "export const c = 1;\n");
+  await run("git", ["add", "-A"], root);
+  const r = await inventory(root);
+  assertEquals(r.code, 0, r.err);
+  assert(lines(r.out).includes("demo/web/src/café.ts"), r.out);
+});
+
+Deno.test("app-inventory and content-hash: paths.base typedDir puts the app in extensions/apps/", async () => {
+  const root = await fixture();
+  const m = await Deno.readTextFile(join(root, "demo/manifest.yaml"));
+  await write(
+    root,
+    "demo/manifest.yaml",
+    m.replace("  base: manifest", "  base: typedDir"),
+  );
+  await Deno.mkdir(join(root, "extensions/apps"), { recursive: true });
+  await Deno.rename(join(root, "demo/web"), join(root, "extensions/apps/web"));
+  await run("git", ["add", "-A"], root);
+  assertEquals(lines((await hash(root, "--apps")).out), [
+    "extensions/apps/web",
+  ]);
+  const r = await inventory(root);
+  assertEquals(r.code, 0, r.err);
+  assert(lines(r.out).includes("extensions/apps/web/src/main_test.ts"), r.out);
 });
 
 const binaries = (root: string) =>
@@ -226,6 +317,8 @@ const binaries = (root: string) =>
     "--allow-run",
     "scripts/app-binaries.ts",
     "demo/manifest.yaml",
+    "--tarballs",
+    "tgz",
   ], root);
 
 Deno.test("app-binaries: a font from a locked dependency passes, with its source", async () => {
@@ -251,14 +344,34 @@ Deno.test("app-binaries: refuses a binary with no source", async () => {
   assert(r.err.includes("NO-PROVENANCE"), r.err);
 });
 
-Deno.test("app-binaries: refuses an installed version that bun.lock does not lock", async () => {
+Deno.test("app-binaries: refuses a tarball whose sha512 is not bun.lock's integrity", async () => {
   const root = await fixture();
+  const t = await Deno.readFile(join(root, "tgz/@example__font-1.2.3.tgz"));
+  t[t.length - 1] ^= 1;
+  await write(root, "tgz/@example__font-1.2.3.tgz", t);
+  const r = await binaries(root);
+  assertEquals(r.code, 1);
+  assert(r.err.includes("integrity"), r.err);
+});
+
+Deno.test("app-binaries: refuses a dependency with no bun.lock entry", async () => {
+  const root = await fixture();
+  await write(root, "demo/web/bun.lock", '{ "packages": {} }\n');
+  assertEquals((await binaries(root)).code, 1);
+});
+
+Deno.test("app-binaries: an edited node_modules file does not count as provenance", async () => {
+  const root = await fixture();
+  const edited = new Uint8Array([...FONT, 7]);
   await write(
     root,
-    "demo/web/node_modules/@example/font/package.json",
-    JSON.stringify({ name: "@example/font", version: "9.9.9" }),
+    "demo/web/node_modules/@example/font/files/f.woff2",
+    edited,
   );
-  assertEquals((await binaries(root)).code, 1);
+  await write(root, "demo/web/dist/assets/f-abc123.woff2", edited);
+  const r = await binaries(root);
+  assertEquals(r.code, 1);
+  assert(r.err.includes("NO-PROVENANCE"), r.err);
 });
 
 const inventory = (root: string) =>

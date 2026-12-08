@@ -1,88 +1,158 @@
-#!/usr/bin/env -S deno run --allow-read --allow-run
+#!/usr/bin/env -S deno run --allow-read --allow-run --allow-net=registry.npmjs.org
 // app-binaries.ts — the provenance of every binary file an extension ships.
 //
 // Gate 5 does not text-scan binary files and gate 6 does not send their bytes
-// to the reviewer. This script is what covers them instead: each binary in
-// the published set must be byte-identical to a file inside one of the app's
-// runtime `dependencies`, installed at the version bun.lock locks. Anything
-// else (a binary with no source, a binary outside an app's dist/) fails.
+// to the reviewer. This script covers them instead. Each binary in the
+// published set must be in an app's dist/ and byte-identical to a file in the
+// package tarball of one of that app's runtime `dependencies`, where:
+//   - the package and version come from that dependency's own entry in the
+//     app's bun.lock (not from node_modules, which anyone can edit), and
+//   - the tarball's sha512 equals the integrity that bun.lock entry records.
+// Anything else fails.
 //
 // Usage:
-//   scripts/app-binaries.ts <name>/manifest.yaml
+//   scripts/app-binaries.ts <name>/manifest.yaml [--tarballs DIR]
+//
+// Tarballs come from registry.npmjs.org. --tarballs DIR reads
+// DIR/<name>-<version>.tgz instead ("/" in a scoped name becomes "__"); the
+// integrity check is the same, so this only changes where the bytes come
+// from (tests use it to run offline).
 //
 // Prints one inventory line per binary:
 //   <path>\t<bytes>\tsha256:<hex>\t<package>@<version>/<file in package>
-// and exits 1 if any binary has no provenance. Run `bun install
-// --frozen-lockfile` in each app folder first (gate 2 does).
+// and exits 1 if any binary has no provenance.
 
 import { crypto } from "jsr:@std/crypto@1.0.3";
+import { encodeBase64 } from "jsr:@std/encoding@1.0.5/base64";
 import { encodeHex } from "jsr:@std/encoding@1.0.5/hex";
-import { join, relative } from "jsr:@std/path@1.0.8";
+import { join } from "jsr:@std/path@1.0.8";
 
-const manifestPath = Deno.args.find((a) => !a.startsWith("--"));
-if (!manifestPath) {
-  console.error("usage: app-binaries.ts <manifest.yaml>");
+const args = [...Deno.args];
+const manifestPath = args.find((a, i) =>
+  !a.startsWith("--") && args[i - 1] !== "--tarballs"
+);
+const ti = args.indexOf("--tarballs");
+const tarballDir = ti >= 0 ? args[ti + 1] : undefined;
+if (!manifestPath || (ti >= 0 && !tarballDir)) {
+  console.error("usage: app-binaries.ts <manifest.yaml> [--tarballs DIR]");
   Deno.exit(2);
 }
 const here = new URL(".", import.meta.url).pathname;
+const fail = (msg: string): never => {
+  console.error(`app-binaries: ${msg}`);
+  Deno.exit(1);
+};
 
-async function lines(args: string[]): Promise<string[]> {
+async function lines(extra: string[]): Promise<string[]> {
   const out = await new Deno.Command(Deno.execPath(), {
-    args: ["run", "-q", "--allow-read", join(here, "content-hash.ts"), ...args],
+    args: [
+      "run",
+      "-q",
+      "--allow-read",
+      join(here, "content-hash.ts"),
+      manifestPath!,
+      ...extra,
+    ],
     stdout: "piped",
     stderr: "inherit",
   }).output();
-  if (!out.success) Deno.exit(1);
+  if (!out.success) fail(`content-hash.ts ${extra.join(" ")} failed`);
   return new TextDecoder().decode(out.stdout).split("\n").filter(Boolean);
 }
 
-const sha = async (f: string) =>
-  encodeHex(await crypto.subtle.digest("SHA-256", await Deno.readFile(f)));
+const sha256 = async (b: Uint8Array<ArrayBuffer>) =>
+  encodeHex(await crypto.subtle.digest("SHA-256", b));
 
-async function walk(dir: string): Promise<string[]> {
-  const out: string[] = [];
-  for await (const e of Deno.readDir(dir)) {
-    const p = join(dir, e.name);
-    if (e.isDirectory) out.push(...await walk(p));
-    else if (e.isFile) out.push(p);
-  }
-  return out;
+/** bun.lock is JSON with trailing commas. */
+function parseLock(text: string): Record<string, unknown> {
+  return JSON.parse(text.replace(/,(\s*[}\]])/g, "$1"));
 }
 
-const binaries = await lines([manifestPath, "--list-binary"]);
-const apps = await lines([manifestPath, "--apps"]);
+/** The files of a .tgz (ustar), as path -> bytes. */
+async function untgz(
+  tgz: Uint8Array<ArrayBuffer>,
+): Promise<Map<string, Uint8Array<ArrayBuffer>>> {
+  const tar = new Uint8Array(
+    await new Response(
+      new Blob([tgz]).stream().pipeThrough(new DecompressionStream("gzip")),
+    ).arrayBuffer(),
+  );
+  const dec = new TextDecoder();
+  const str = (o: number, n: number) =>
+    dec.decode(tar.subarray(o, o + n)).replace(/\0.*$/s, "");
+  const files = new Map<string, Uint8Array<ArrayBuffer>>();
+  let off = 0;
+  while (off + 512 <= tar.length) {
+    const name = str(off, 100);
+    if (!name) break;
+    const size = parseInt(str(off + 124, 12).trim() || "0", 8);
+    const type = String.fromCharCode(tar[off + 156]);
+    const prefix = str(off + 345, 155);
+    const body = tar.slice(off + 512, off + 512 + size);
+    if (type === "0" || type === "\0") {
+      files.set(prefix ? `${prefix}/${name}` : name, body);
+    }
+    off += 512 + Math.ceil(size / 512) * 512;
+  }
+  return files;
+}
+
+async function tarball(
+  dep: string,
+  version: string,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const base = dep.includes("/") ? dep.split("/")[1] : dep;
+  if (tarballDir) {
+    return await Deno.readFile(
+      join(tarballDir, `${dep.replace("/", "__")}-${version}.tgz`),
+    ).catch(() => fail(`no tarball for ${dep}@${version} in ${tarballDir}`));
+  }
+  const url = `https://registry.npmjs.org/${dep}/-/${base}-${version}.tgz`;
+  const res = await fetch(url).catch(() => fail(`cannot fetch ${url}`));
+  if (!res.ok) fail(`cannot fetch ${url}: ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+const binaries = await lines(["--list-binary"]);
+const apps = await lines(["--apps"]);
 if (binaries.length === 0) {
   console.log("app-binaries: no binary files");
   Deno.exit(0);
 }
 
-// sha256 -> "<pkg>@<version>/<file>" for every file in each app's runtime
-// dependencies whose installed version is the one bun.lock locks.
 const known = new Map<string, Map<string, string>>(); // app -> (sha -> source)
 for (const app of apps) {
   const pkg = JSON.parse(await Deno.readTextFile(join(app, "package.json")));
-  const lock = await Deno.readTextFile(join(app, "bun.lock"));
+  const lock = parseLock(await Deno.readTextFile(join(app, "bun.lock")));
+  const packages = (lock.packages ?? {}) as Record<string, unknown>;
   const map = new Map<string, string>();
   for (const dep of Object.keys(pkg.dependencies ?? {})) {
-    const dir = join(app, "node_modules", dep);
-    let version: string;
-    try {
-      version = JSON.parse(await Deno.readTextFile(join(dir, "package.json")))
-        .version;
-    } catch {
-      console.error(
-        `app-binaries: ${dep} is not installed in ${app} (run bun install --frozen-lockfile)`,
-      );
-      Deno.exit(1);
+    const entry = packages[dep];
+    if (!Array.isArray(entry) || typeof entry[0] !== "string") {
+      fail(`${app}: bun.lock has no entry for ${dep}`);
     }
-    if (!lock.includes(`"${dep}@${version}"`)) {
-      console.error(
-        `app-binaries: installed ${dep}@${version} is not the version bun.lock locks`,
-      );
-      Deno.exit(1);
+    const [ident, registry, , integrity] = entry as unknown[];
+    const at = String(ident).lastIndexOf("@");
+    const name = String(ident).slice(0, at),
+      version = String(ident).slice(at + 1);
+    if (name !== dep || !version) {
+      fail(`${app}: bun.lock entry for ${dep} is ${ident}`);
     }
-    for (const f of await walk(dir)) {
-      map.set(await sha(f), `${dep}@${version}/${relative(dir, f)}`);
+    if (registry !== "") fail(`${app}: ${dep} is not from the npm registry`);
+    if (typeof integrity !== "string" || !integrity.startsWith("sha512-")) {
+      fail(`${app}: bun.lock has no sha512 integrity for ${dep}`);
+    }
+    const tgz = await tarball(dep, version);
+    const got = "sha512-" +
+      encodeBase64(await crypto.subtle.digest("SHA-512", tgz));
+    if (got !== integrity) {
+      fail(`${dep}@${version}: tarball integrity does not match bun.lock`);
+    }
+    for (const [path, bytes] of await untgz(tgz)) {
+      map.set(
+        await sha256(bytes),
+        `${dep}@${version}/${path.replace(/^package\//, "")}`,
+      );
     }
   }
   known.set(app, map);
@@ -91,17 +161,17 @@ for (const app of apps) {
 let bad = 0;
 for (const f of binaries) {
   const app = apps.find((a) => f.startsWith(join(a, "dist") + "/"));
-  const digest = await sha(f);
-  const size = (await Deno.stat(f)).size;
+  const bytes = await Deno.readFile(f);
+  const digest = await sha256(bytes);
   const source = app ? known.get(app)?.get(digest) : undefined;
   if (!source) {
     console.error(
-      `NO-PROVENANCE\t${f}\t${size}\tsha256:${digest}` +
+      `NO-PROVENANCE\t${f}\t${bytes.length}\tsha256:${digest}` +
         (app ? "" : "\t(not in an app's dist/)"),
     );
     bad++;
     continue;
   }
-  console.log(`${f}\t${size}\tsha256:${digest}\t${source}`);
+  console.log(`${f}\t${bytes.length}\tsha256:${digest}\t${source}`);
 }
 if (bad) Deno.exit(1);

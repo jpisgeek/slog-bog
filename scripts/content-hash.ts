@@ -13,8 +13,8 @@
 // --list prints the resolved file set instead of the hash (for debugging and
 // for feeding the review prompt the exact same files).
 // --list-text / --list-binary print only the text / binary part of that set.
-//   A file is binary when it has a NUL byte or a binary extension (fonts,
-//   images, wasm). Gate 5 scans the text part; gate 6 sends the text part and
+//   The rule is classify.ts (binary extension, NUL byte, or not valid
+//   UTF-8). Gate 5 scans the text part; gate 6 sends the text part and
 //   an inventory of the binary part, never binary bytes.
 // --apps prints the app folders the manifest lists (one per line).
 //
@@ -36,6 +36,7 @@ import { parse } from "jsr:@std/yaml@1.0.5";
 import { crypto } from "jsr:@std/crypto@1.0.3";
 import { encodeHex } from "jsr:@std/encoding@1.0.5/hex";
 import { dirname, join, normalize, relative } from "jsr:@std/path@1.0.8";
+import { isBinary } from "./classify.ts";
 
 const args = [...Deno.args];
 const list = args.includes("--list");
@@ -146,13 +147,6 @@ for (const f of sorted) {
     console.error(`published file missing: ${f}`);
     Deno.exit(1);
   }
-}
-
-const BINARY_EXT =
-  /\.(woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|ico|wasm|pdf|zip|gz)$/i;
-async function isBinary(f: string): Promise<boolean> {
-  if (BINARY_EXT.test(f)) return true;
-  return (await Deno.readFile(f)).includes(0);
 }
 
 if (list) {
