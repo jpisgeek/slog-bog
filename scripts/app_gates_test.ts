@@ -75,6 +75,7 @@ async function fixture(): Promise<string> {
     const f of [
       "content-hash.ts",
       "classify.ts",
+      "dist-matches-head.ts",
       "app-binaries.ts",
       "app-inventory.sh",
       "gen-readme.ts",
@@ -417,4 +418,90 @@ Deno.test("gen-readme: an app-only extension gets an app section from app.yaml",
   assert(/Workflows it runs\s*\|\s*none/.test(readme), readme);
   const c = await deno([...args, "--check"], root);
   assertEquals(c.code, 0, c.err);
+});
+
+const commit = (root: string) =>
+  run("git", [
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@example.com",
+    "commit",
+    "-q",
+    "-m",
+    "fixture",
+  ], root);
+const distCheck = (root: string) =>
+  deno([
+    "run",
+    "-q",
+    "--allow-read",
+    "--allow-run=git",
+    "scripts/dist-matches-head.ts",
+    "demo/web",
+  ], root);
+
+Deno.test("dist-matches-head: a rebuilt dist/ must equal HEAD byte for byte", async (t) => {
+  await t.step("equal passes", async () => {
+    const root = await fixture();
+    await commit(root);
+    const r = await distCheck(root);
+    assertEquals(r.code, 0, r.err);
+  });
+  await t.step("a changed byte fails, even when staged", async () => {
+    const root = await fixture();
+    await commit(root);
+    await write(
+      root,
+      "demo/web/dist/index.html",
+      "<!doctype html><p>demO</p>\n",
+    );
+    await run("git", ["add", "-A"], root);
+    assertEquals((await distCheck(root)).code, 1);
+  });
+  await t.step("a CRLF rebuild of an LF file fails", async () => {
+    const root = await fixture();
+    await commit(root);
+    await write(
+      root,
+      "demo/web/dist/index.html",
+      "<!doctype html><p>demo</p>\r\n",
+    );
+    assertEquals((await distCheck(root)).code, 1);
+  });
+  await t.step("a new file fails, even when git ignores it", async () => {
+    const root = await fixture();
+    await write(root, ".gitignore", "node_modules/\n.swamp-platform/\n*.map\n");
+    await commit(root);
+    await write(root, "demo/web/dist/index.js.map", "{}\n");
+    assertEquals((await distCheck(root)).code, 1);
+  });
+  await t.step("a missing file fails", async () => {
+    const root = await fixture();
+    await commit(root);
+    await Deno.remove(join(root, "demo/web/dist/index.html"));
+    assertEquals((await distCheck(root)).code, 1);
+  });
+});
+
+Deno.test("app-inventory: refuses a file name with a newline", async () => {
+  const root = await fixture();
+  await write(root, "demo/web/src/main.tsx\n", "export const hidden = 1;\n");
+  const r = await inventory(root);
+  assertEquals(r.code, 1, r.out);
+  assert(r.err.includes("newline"), r.err);
+});
+
+Deno.test("app-inventory: fails when its payload list fails (no bun.lock)", async () => {
+  const root = await fixture();
+  await Deno.remove(join(root, "demo/web/bun.lock"));
+  assertEquals((await inventory(root)).code, 1);
+});
+
+Deno.test("app-binaries: only font and image binaries may ship", async () => {
+  const root = await fixture();
+  await write(root, "demo/web/dist/assets/x.wasm", FONT);
+  const r = await binaries(root);
+  assertEquals(r.code, 1);
+  assert(r.err.includes("NOT-AN-ASSET"), r.err);
 });

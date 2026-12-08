@@ -112,12 +112,8 @@ for a in ${apps[@]+"${apps[@]}"}; do
     swamp app build . --no-telemetry
     bun test
     bun x tsc --noEmit )
-  if ! git diff --quiet HEAD -- "$a/dist" ||
-    [ -n "$(git ls-files --others -- "$a/dist")" ]; then
-    echo "REFUSING: rebuilt $a/dist differs from the committed dist/." >&2
-    git status --short --ignored -- "$a/dist" >&2
-    exit 1
-  fi
+  deno run -q --allow-read --allow-run=git scripts/dist-matches-head.ts "$a" ||
+    { echo "REFUSING: rebuilt $a/dist differs from the committed dist/." >&2; exit 1; }
 done
 
 step "3/8 swamp extension quality"

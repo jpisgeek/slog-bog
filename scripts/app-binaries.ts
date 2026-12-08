@@ -8,7 +8,7 @@
 //   - the package and version come from that dependency's own entry in the
 //     app's bun.lock (not from node_modules, which anyone can edit), and
 //   - the tarball's sha512 equals the integrity that bun.lock entry records.
-// Anything else fails.
+// Only font and image files qualify. Anything else fails.
 //
 // Usage:
 //   scripts/app-binaries.ts <name>/manifest.yaml [--tarballs DIR]
@@ -158,8 +158,19 @@ for (const app of apps) {
   known.set(app, map);
 }
 
+// Scope: only fonts and images can be shipped as binaries. Code-like binary
+// (wasm, archives, anything unknown) never passes, even from a dependency.
+const ASSET = /\.(woff2?|ttf|otf|png|jpe?g|gif|webp|avif|ico)$/i;
+
 let bad = 0;
 for (const f of binaries) {
+  if (!ASSET.test(f)) {
+    console.error(
+      `NOT-AN-ASSET\t${f}\t(only font and image binaries may ship)`,
+    );
+    bad++;
+    continue;
+  }
   const app = apps.find((a) => f.startsWith(join(a, "dist") + "/"));
   const bytes = await Deno.readFile(f);
   const digest = await sha256(bytes);

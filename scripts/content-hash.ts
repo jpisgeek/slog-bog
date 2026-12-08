@@ -140,6 +140,12 @@ const sorted = [...files].map((p) => relative(repoRoot, join(repoRoot, p)))
   .sort();
 
 for (const f of sorted) {
+  if (/[\n\t]/.test(f)) {
+    console.error(
+      `published file name has a newline or tab: ${JSON.stringify(f)}`,
+    );
+    Deno.exit(1);
+  }
   try {
     const st = await Deno.lstat(f);
     if (!st.isFile) throw new Error("not a regular file");

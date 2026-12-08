@@ -32,6 +32,16 @@ if (import.meta.main) {
     await new Response(Deno.stdin.readable).arrayBuffer(),
   );
   for (const p of input.split("\0").filter(Boolean)) {
+    // The output is one line per path, so a name with a newline or a tab
+    // cannot be represented: refuse it rather than lose or merge it.
+    if (/[\n\t]/.test(p)) {
+      console.error(
+        `classify: refusing a file name with a newline or tab: ${
+          JSON.stringify(p)
+        }`,
+      );
+      Deno.exit(1);
+    }
     try {
       console.log(`${(await isBinary(p)) ? "B" : "T"}\t${p}`);
     } catch {
