@@ -1,8 +1,8 @@
 manifestVersion: 1
 name: "@jpisgeek/caddy"
-version: 2026.10.15.1
+version: 2026.12.08.1
 description: Manage individual routes in an existing systemd Caddy wildcard site through Swamp SSH, with drift checks, validation, private backups and rollback.
-repository: https://github.com/jpisgeek/slog-bog/tree/caddy-2026.10.15.1/caddy
+repository: https://github.com/jpisgeek/slog-bog/tree/caddy-2026.12.08.1/caddy
 license: MIT
 paths:
   base: manifest

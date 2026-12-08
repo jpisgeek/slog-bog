@@ -1,8 +1,11 @@
 import { driver } from "./driver.ts";
 import {
+  acceptedDigests,
+  expectedRoute,
   helperDigest,
   helperSource,
   model,
+  PREVIOUS_HELPER_SHA256,
   Removal,
   Route,
   wrapperScript,
@@ -14,6 +17,44 @@ import {
   assertThrows,
 } from "jsr:@std/assert@1";
 import fc from "npm:fast-check@4.8.0";
+
+// Fields of a real child resource: Swamp's DataWriter handle and the
+// @swamp/ssh RunResult (the 2026.11.26.1 shape, with outputTruncated false).
+const handleFields = (modelId: string) => ({
+  dataId: "00000000-0000-4000-8000-0000000000d1",
+  tags: {
+    type: "resource",
+    specName: "runResult",
+    modelName: "YOUR_SSH_MODEL",
+  },
+  metadata: {
+    contentType: "application/json",
+    lifetime: "infinite",
+    garbageCollection: 50,
+    streaming: false,
+    tags: {
+      type: "resource",
+      specName: "runResult",
+      modelName: "YOUR_SSH_MODEL",
+    },
+    ownerDefinition: { ownerType: "model-method", ownerRef: modelId },
+  },
+});
+const runFields = {
+  transport: "ssh",
+  startedAt: "2026-12-04T17:37:14.767Z",
+  finishedAt: "2026-12-04T17:37:15.009Z",
+  durationMs: 242,
+  stderr: "",
+  args: {
+    interpreter: "python3",
+    sudo: false,
+    scriptBytes: 5186,
+    okExitCodes: [0],
+  },
+  argv: ["ssh", "-p", "22", "--", "swamp@192.0.2.30", "python3 -"],
+  outputTruncated: false,
+};
 
 Deno.test("Caddy transaction preserves routes, blocks drift and rolls back failed reloads", async () => {
   const tests = String.raw`
@@ -199,6 +240,109 @@ class Transactions(unittest.TestCase):
         start=time.monotonic()
         with self.assertRaisesRegex(RuntimeError,'deadline'):bounded_process([sys.executable,'-c','import time;time.sleep(30)'],timeout=0.15)
         self.assertLess(time.monotonic()-start,2)
+    def redirect_block(self,networks='192.0.2.0/24',target='/dashboard'):
+        return ('    # BEGIN swamp-caddy notes\n    @swamp_notes host notes.example.com\n    handle @swamp_notes {\n'
+            '        @outside_notes not remote_ip '+networks+'\n        respond @outside_notes "Forbidden" 403\n'
+            '        @root_notes {\n            path /\n            method GET\n            header Accept *text/html*\n'
+            '            not header Upgrade *\n            remote_ip '+networks+'\n        }\n'
+            '        redir @root_notes '+target+' 302\n        reverse_proxy 192.0.2.20:8000\n    }\n    # END swamp-caddy notes\n')
+    def test_root_redirect_exact_block_and_round_trip(self):
+        self.p['action']='apply';transaction(self.p);plain=self.path.read_bytes()
+        self.p.update(rootRedirect='/dashboard',expectedSha256=digest(plain));r=transaction(self.p)
+        self.assertTrue(r['changed']);self.assertEqual(r['route'],self.redirect_block())
+        redirected=self.path.read_bytes();self.assertIn(self.redirect_block().encode(),redirected)
+        self.assertIn(b'@existing host old.example.com',redirected)
+        # Everything outside the managed block is byte-identical.
+        self.assertEqual(redirected.replace(self.redirect_block().encode(),b''),self.original)
+        # The new shape re-parses: re-apply is a no-op, removal restores the original.
+        self.p['expectedSha256']=digest(redirected);r=transaction(self.p);self.assertFalse(r['changed'])
+        # Dropping rootRedirect restores the exact pre-redirect bytes (rollback digest).
+        del self.p['rootRedirect'];r=transaction(self.p)
+        self.assertTrue(r['changed']);self.assertEqual(self.path.read_bytes(),plain);self.assertEqual(r['afterSha256'],digest(plain))
+        p={k:self.p[k] for k in ['requestId','configPath','caddyBinary','systemctlBinary','name','hostname','wildcardDomain']}
+        self.p.update(rootRedirect='/dashboard',expectedSha256=digest(plain));transaction(self.p)
+        p.update(action='remove',expectedSha256=digest(self.path.read_bytes()));transaction(p)
+        self.assertEqual(self.path.read_bytes(),self.original)
+    def test_root_redirect_https_and_old_shape_sibling_coexist(self):
+        sibling=render_block('older','older.example.com','192.0.2.30:8000',['192.0.2.0/24'])
+        original=self.original.replace(b'*.example.com {\n',b'*.example.com {\n'+sibling.encode())
+        self.path.write_bytes(original)
+        self.p.update(action='apply',rootRedirect='/dashboard',expectedSha256=digest(original),
+            upstream='192.0.2.20:8443',upstreamScheme='https',upstreamCaFile='/etc/caddy/trust/example-root-ca.pem')
+        with patch.dict(globals(),validate_ca_file=lambda p:p):
+            r=transaction(self.p);self.assertEqual(len(r['route'].splitlines()),20)
+            after=self.path.read_bytes();self.assertIn(sibling.encode(),after)
+            self.p['expectedSha256']=digest(after);self.assertFalse(transaction(self.p)['changed'])
+            self.assertEqual(managed_blocks(after.decode()).keys(),{'notes','older'})
+    def test_root_redirect_rejects_unsafe_targets(self):
+        for target in ['/','//other.example.com','https://other.example.com','dashboard','/a b','/a\nrespond 200','/{query}','/a?b','/a#b','/a//b','/a/','/.','/..','/./a','/../a','/dashboard/..','/a/./b','/a/../b','/'+'a'*128,'',None,True,1,['/a'],{}]:
+            with self.assertRaisesRegex(RuntimeError,'Root redirect'): transaction(dict(self.p,rootRedirect=target))
+        self.assertEqual(self.path.read_bytes(),self.original)
+        for target in ['/dashboard','/apps/x','/.well-known','/a.b/c..d','/...']:
+            self.assertEqual(root_redirect(target),target)
+    def test_root_redirect_tampered_block_is_not_owned(self):
+        self.p.update(action='apply',rootRedirect='/dashboard');transaction(self.p);installed=self.path.read_bytes()
+        for old,new in [(b' 302\n',b' 308\n'),(b'            remote_ip 192.0.2.0/24\n',b'            remote_ip 0.0.0.0/1\n'),
+                        (b'redir @root_notes /dashboard',b'redir @root_notes //other.example.com'),(b'redir @root_notes /dashboard',b'redir @root_notes /dashboard/..'),
+                        (b'            method GET\n',b'            method POST\n'),(b'            not header Upgrade *\n',b'            path /x\n')]:
+            tampered=installed.replace(old,new);self.assertNotEqual(tampered,installed)
+            self.path.write_bytes(tampered);self.p['expectedSha256']=digest(tampered)
+            with self.assertRaisesRegex(RuntimeError,'Malformed managed markers'):transaction(self.p)
+            self.assertEqual(self.path.read_bytes(),tampered)
+    def test_redirect_path_naming_a_host_does_not_block_that_route(self):
+        # Route other redirects to /notes.example.com: a local path, not a host
+        # reference, so notes can still be planned, applied and removed.
+        other=dict(self.p,action='apply',name='other',hostname='other.example.com',rootRedirect='/notes.example.com')
+        transaction(other);staged=self.path.read_bytes()
+        self.assertIn(b'redir @root_other /notes.example.com 302',staged)
+        self.p.update(expectedSha256=digest(staged));self.assertTrue(transaction(self.p)['validated'])
+        self.p['action']='apply';self.assertTrue(transaction(self.p)['changed'])
+        both=self.path.read_bytes();self.assertEqual(managed_blocks(both.decode()).keys(),{'notes','other'})
+        p={k:self.p[k] for k in ['requestId','configPath','caddyBinary','systemctlBinary','name','hostname','wildcardDomain']}
+        p.update(action='remove',expectedSha256=digest(both));self.assertTrue(transaction(p)['changed'])
+        self.assertEqual(self.path.read_bytes(),staged)
+        # Re-applying other without its redirect (the downgrade step) also works.
+        del other['rootRedirect'];other['expectedSha256']=digest(staged);self.assertTrue(transaction(other)['changed'])
+    def test_real_host_references_are_still_refused(self):
+        # Outside verified managed blocks nothing is masked, including a line
+        # that copies the managed redirect shape, and another route's host
+        # matcher inside a managed block is still a reference.
+        for extra in [b'    redir /x https://notes.example.com 302\n',b'        redir @root_old /notes.example.com 302\n',
+                      b'    @notes_alias host notes.example.com\n']:
+            original=self.original.replace(b'    @existing host',extra+b'    @existing host')
+            self.path.write_bytes(original);self.p.update(expectedSha256=digest(original))
+            with self.assertRaisesRegex(RuntimeError,'outside this managed'): transaction(self.p)
+            self.assertEqual(self.path.read_bytes(),original)
+        self.path.write_bytes(self.original)
+        transaction(dict(self.p,action='apply',name='first',expectedSha256=digest(self.original)))
+        installed=self.path.read_bytes();self.p.update(name='second',expectedSha256=digest(installed))
+        with self.assertRaisesRegex(RuntimeError,'outside this managed'): transaction(self.p)
+    def test_previous_helper_invariants(self):
+        # (b) Without a redirect the render is byte-identical to the 2026.10.15.1
+        # helper; (c) blocks that helper wrote (8 and 12 lines) still parse and
+        # re-apply without change.
+        old={}
+        exec(OLD_RENDER_BLOCK,old)
+        cases=[('notes','notes.example.com','192.0.2.20:8000',['192.0.2.0/24','2001:db8::/64'],'http',None),
+               ('tls_site','tls-site.example.com','[2001:db8::20]:8443',['198.51.100.0/24'],'https','/etc/caddy/trust/example-root-ca.pem')]
+        for case in cases: self.assertEqual(render_block(*case),old['render_block'](*case))
+        text=self.original.decode().replace('*.example.com {\n','*.example.com {\n'+''.join(old['render_block'](*c) for c in cases))
+        self.path.write_text(text)
+        blocks=managed_blocks(text)
+        self.assertEqual(sorted((n,len(text[a:b].splitlines())) for n,(a,b,_,_) in blocks.items()),[('notes',8),('tls_site',12)])
+        self.p.update(action='apply',allowedCidrs=['192.0.2.0/24','2001:db8::/64'],expectedSha256=digest(text.encode()))
+        r=transaction(self.p);self.assertFalse(r['changed']);self.assertEqual(self.path.read_text(),text)
+OLD_RENDER_BLOCK=r'''
+def render_block(name,host,upstream,networks,scheme='http',ca=None):
+    proxy=['        reverse_proxy '+upstream]
+    if scheme=='https':
+        proxy=['        reverse_proxy https://'+upstream+' {',
+            '            transport http {','                tls_trust_pool file '+ca,
+            '            }','        }']
+    return '\n'.join(['    # BEGIN swamp-caddy '+name,'    @swamp_'+name+' host '+host,'    handle @swamp_'+name+' {',
+        '        @outside_'+name+' not remote_ip '+' '.join(networks),
+        '        respond @outside_'+name+' "Forbidden" 403']+proxy+['    }','    # END swamp-caddy '+name])+'\n'
+'''
 unittest.main(argv=['test'],verbosity=2)
 `;
   const output = await new Deno.Command("python3", {
@@ -239,14 +383,218 @@ Deno.test("the helper refuses to run unprivileged and refuses caller-supplied pa
 });
 
 Deno.test("the wrapper never elevates itself and pins the helper digest", () => {
-  const s = wrapperScript("/usr/local/sbin/swamp-caddy", "a".repeat(64), {
+  const s = wrapperScript("/usr/local/sbin/swamp-caddy", ["a".repeat(64)], {
     action: "inspect",
     requestId: "x",
   });
   assertStringIncludes(s, "['/usr/bin/sudo','-n',helper]");
-  assertStringIncludes(s, '"a'.slice(0, 1) + "a".repeat(64));
+  assertStringIncludes(s, 'accepted=["' + "a".repeat(64) + '"]');
   assertStringIncludes(s, "not a pinned compatible version");
   assertEquals(s.includes("sudo=true"), false);
+  for (const bad of [[], ["A".repeat(64)], ["a".repeat(63)], ["x"]]) {
+    assertThrows(() => wrapperScript("/usr/local/sbin/swamp-caddy", bad, {}));
+  }
+});
+
+Deno.test("the previous helper is accepted only for payloads without rootRedirect", async () => {
+  const current = await helperDigest();
+  assertEquals(current === PREVIOUS_HELPER_SHA256, false);
+  assertEquals(await acceptedDigests({ action: "inspect" }), [
+    current,
+    PREVIOUS_HELPER_SHA256,
+  ]);
+  assertEquals(await acceptedDigests({ action: "plan", name: "notes" }), [
+    current,
+    PREVIOUS_HELPER_SHA256,
+  ]);
+  assertEquals(
+    await acceptedDigests({ action: "apply", rootRedirect: "/dashboard" }),
+    [current],
+  );
+  // Run the real wrapper against local fake helpers: the digest check runs
+  // before sudo, so a refused helper never reaches the privileged step.
+  const root = await Deno.makeTempDir({
+    dir: decodeURIComponent(new URL(".", import.meta.url).pathname),
+  });
+  try {
+    const helper = root + "/swamp-caddy";
+    const wrapper = async (bytes: string, accepted: string[]) => {
+      await Deno.writeTextFile(helper, bytes);
+      await Deno.chmod(helper, 0o755);
+      const script = wrapperScript(helper, accepted, { action: "inspect" })
+        // A disposable fixture is owned by the test user, not root.
+        .replace("meta.st_uid!=0 or ", "")
+        .replace("protected_path(helper,'executable')", "pass")
+        .replace("['/usr/bin/sudo','-n',helper]", "[helper]");
+      const out = await new Deno.Command("python3", {
+        args: ["-c", script],
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      return { code: out.code, text: new TextDecoder().decode(out.stdout) };
+    };
+    const fake = "#!/bin/sh\necho '{\"ran\":true}'\n";
+    const digest = Array.from(
+      new Uint8Array(
+        await crypto.subtle.digest("SHA-256", new TextEncoder().encode(fake)),
+      ),
+    ).map((b) => b.toString(16).padStart(2, "0")).join("");
+    assertEquals(
+      (await wrapper(fake, [current, digest])).text.trim(),
+      '{"ran":true}',
+    );
+    const refused = await wrapper(fake, [current]);
+    assertEquals(refused.code, 4);
+    assertStringIncludes(refused.text, "install helper " + current + " first");
+    assertEquals(refused.text.includes("ran"), false);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("routes without rootRedirect omit the key and render exactly as the 2026.10.15.1 helper", async () => {
+  // Invariants (a) and (b) that make the previous helper safe to drive.
+  const routes = [
+    {
+      name: "notes",
+      hostname: "notes.example.com",
+      wildcardDomain: "example.com",
+      upstream: "192.0.2.20:8000",
+      upstreamScheme: "http",
+      allowedCidrs: ["192.0.2.0/24", "2001:0DB8::/64"],
+      expectedSha256: "a".repeat(64),
+    },
+    {
+      name: "tls_site",
+      hostname: "tls-site.example.com",
+      wildcardDomain: "example.com",
+      upstream: "[2001:db8::20]:8443",
+      upstreamCaFile: "/etc/caddy/trust/example-root-ca.pem",
+      allowedCidrs: ["198.51.100.0/24"],
+      expectedSha256: "a".repeat(64),
+    },
+  ];
+  const old = String.raw`
+def render_block(name,host,upstream,networks,scheme='http',ca=None):
+    proxy=['        reverse_proxy '+upstream]
+    if scheme=='https':
+        proxy=['        reverse_proxy https://'+upstream+' {',
+            '            transport http {','                tls_trust_pool file '+ca,
+            '            }','        }']
+    return '\n'.join(['    # BEGIN swamp-caddy '+name,'    @swamp_'+name+' host '+host,'    handle @swamp_'+name+' {',
+        '        @outside_'+name+' not remote_ip '+' '.join(networks),
+        '        respond @outside_'+name+' "Forbidden" 403']+proxy+['    }','    # END swamp-caddy '+name])+'\n'
+import json,sys
+routes=json.loads(sys.argv[1])
+print(json.dumps([render_block(r['name'],r['hostname'],r['upstream'],client_networks(r['allowedCidrs']),r['upstreamScheme'],r.get('upstreamCaFile')) for r in routes]))
+`;
+  const parsed = routes.map((route) => Route.parse(route));
+  for (const route of parsed) {
+    assertEquals(Object.hasOwn(route, "rootRedirect"), false);
+    assertEquals(
+      Object.hasOwn(Route.strip().parse(route), "rootRedirect"),
+      false,
+    );
+  }
+  assertEquals(
+    Route.safeParse({ ...routes[0], rootRedirect: null }).success,
+    false,
+  );
+  const out = await new Deno.Command("python3", {
+    args: ["-c", driver + old, JSON.stringify(parsed)],
+    stdout: "piped",
+  }).output();
+  const previous: string[] = JSON.parse(new TextDecoder().decode(out.stdout));
+  assertEquals(previous.length, 2);
+  assertEquals(parsed.map((route) => expectedRoute(route)), previous);
+});
+
+Deno.test("rootRedirect is optional, local-path only, and renders the same block as the helper", async () => {
+  const base = {
+    name: "notes",
+    hostname: "notes.example.com",
+    wildcardDomain: "example.com",
+    upstream: "192.0.2.20:8000",
+    upstreamScheme: "http",
+    allowedCidrs: ["192.0.2.0/24", "2001:db8::/64"],
+    expectedSha256: "a".repeat(64),
+  };
+  for (
+    const good of ["/dashboard", "/apps/x", "/.well-known", "/a.b/c..d", "/..."]
+  ) {
+    assertEquals(
+      Route.parse({ ...base, rootRedirect: good }).rootRedirect,
+      good,
+    );
+  }
+  for (
+    const bad of [
+      "/",
+      "//other.example.com",
+      "https://other.example.com",
+      "dashboard",
+      "/a b",
+      "/a\nrespond 200",
+      "/{query}",
+      "/a?b",
+      "/a#b",
+      "/a//b",
+      "/a/",
+      "/.",
+      "/..",
+      "/./a",
+      "/../a",
+      "/dashboard/..",
+      "/a/./b",
+      "/a/../b",
+      "/" + "a".repeat(128),
+      "",
+    ]
+  ) {
+    assertEquals(
+      Route.safeParse({ ...base, rootRedirect: bad }).success,
+      false,
+      bad,
+    );
+  }
+  const py = String.raw`
+import json
+print(json.dumps([render_block('notes','notes.example.com','192.0.2.20:8000',['192.0.2.0/24','2001:db8::/64'],'http',None,'/dashboard'),
+                  render_block('notes','notes.example.com','192.0.2.20:8000',['192.0.2.0/24','2001:db8::/64'])]))
+`;
+  const out = await new Deno.Command("python3", {
+    args: ["-c", driver + py],
+    stdout: "piped",
+  }).output();
+  const [withRedirect, without] = JSON.parse(
+    new TextDecoder().decode(out.stdout),
+  );
+  const block = [
+    "    # BEGIN swamp-caddy notes",
+    "    @swamp_notes host notes.example.com",
+    "    handle @swamp_notes {",
+    "        @outside_notes not remote_ip 192.0.2.0/24 2001:db8::/64",
+    '        respond @outside_notes "Forbidden" 403',
+    "        @root_notes {",
+    "            path /",
+    "            method GET",
+    "            header Accept *text/html*",
+    "            not header Upgrade *",
+    "            remote_ip 192.0.2.0/24 2001:db8::/64",
+    "        }",
+    "        redir @root_notes /dashboard 302",
+    "        reverse_proxy 192.0.2.20:8000",
+    "    }",
+    "    # END swamp-caddy notes",
+    "",
+  ].join("\n");
+  assertEquals(withRedirect, block);
+  assertEquals(
+    expectedRoute(Route.parse({ ...base, rootRedirect: "/dashboard" })),
+    block,
+  );
+  assertStringIncludes(without, "reverse_proxy 192.0.2.20:8000");
+  assertEquals(without.includes("redir"), false);
 });
 
 Deno.test("inspect accepts only correlated current-invocation SSH evidence", async () => {
@@ -273,10 +621,9 @@ Deno.test("inspect accepts only correlated current-invocation SSH evidence", asy
     name: "run-script-YOUR_HOST",
     version: 7,
     size: 1200,
-    metadata: {
-      ownerDefinition: { ownerType: "model-method", ownerRef: modelId },
-    },
+    ...handleFields(modelId),
     attributes: {
+      ...runFields,
       host: "YOUR_HOST",
       method: "script",
       exitCode: 0,
@@ -356,7 +703,68 @@ Deno.test("inspect accepts only correlated current-invocation SSH evidence", asy
         ...resource,
         attributes: { ...resource.attributes, stdout: "x".repeat(16385) },
       },
+      // Strict at every level: one unknown key anywhere is refused.
+      { ...resource, PRIVATE_TEST_SENTINEL: "x" },
+      {
+        ...resource,
+        metadata: { ...resource.metadata, PRIVATE_TEST_SENTINEL: "x" },
+      },
+      {
+        ...resource,
+        metadata: {
+          ...resource.metadata,
+          ownerDefinition: {
+            ...resource.metadata.ownerDefinition,
+            PRIVATE_TEST_SENTINEL: "x",
+          },
+        },
+      },
+      {
+        ...resource,
+        attributes: { ...resource.attributes, PRIVATE_TEST_SENTINEL: "x" },
+      },
+      // A deletion marker carries lifecycle; it is not a run result.
+      {
+        ...resource,
+        metadata: { ...resource.metadata, lifecycle: "deleted" },
+      },
+      // Known fields stay bounded and typed.
+      {
+        ...resource,
+        attributes: { ...resource.attributes, transport: "telnet" },
+      },
+      {
+        ...resource,
+        attributes: { ...resource.attributes, argv: Array(257).fill("x") },
+      },
+      {
+        ...resource,
+        attributes: { ...resource.attributes, stderr: "x".repeat(65537) },
+      },
+      {
+        ...resource,
+        tags: Object.fromEntries(
+          Array.from({ length: 257 }, (_, i) => ["t" + i, "v"]),
+        ),
+      },
     ];
+    for (
+      const field of [
+        "dataId",
+        "tags",
+        "metadata.contentType",
+        "attributes.transport",
+        "attributes.argv",
+        "attributes.args",
+      ]
+    ) {
+      // Fields every real handle and RunResult carry are required.
+      const copy = structuredClone(resource) as Record<string, unknown>;
+      const [outer, inner] = field.split(".");
+      if (inner) delete (copy[outer] as Record<string, unknown>)[inner];
+      else delete copy[outer];
+      invalidResources.push(copy as typeof resource);
+    }
     for (const invalid of invalidResources) {
       await assertRejects(
         () =>
@@ -368,6 +776,69 @@ Deno.test("inspect accepts only correlated current-invocation SSH evidence", asy
         "invalid or mismatched",
       );
     }
+    // @swamp/ssh 2026.11.26.1 flags truncated output: refused explicitly,
+    // even when the kept bytes would parse, and nothing is written.
+    await assertRejects(
+      () =>
+        model.methods.inspect.execute({}, {
+          ...ctx,
+          runModel: () =>
+            Promise.resolve({
+              ok: true,
+              resources: [{
+                ...resource,
+                attributes: { ...resource.attributes, outputTruncated: true },
+              }],
+            }),
+        }),
+      Error,
+      "SSH transport truncated the helper answer",
+    );
+    assertEquals(writes.length, 0);
+    // The 2026.10.23.1 shape (no outputTruncated, no stderr) run inside a
+    // workflow, with workflow provenance and a content digest, also passes.
+    const { outputTruncated: _flag, stderr: _stderr, ...older } =
+      resource.attributes;
+    await model.methods.inspect.execute({}, {
+      ...ctx,
+      runModel: () =>
+        Promise.resolve({
+          ok: true,
+          resources: [{
+            ...resource,
+            sha256: "c".repeat(64),
+            metadata: {
+              ...resource.metadata,
+              ownerDefinition: {
+                ...resource.metadata.ownerDefinition,
+                workflowId: "00000000-0000-4000-8000-0000000000a1",
+                workflowRunId: "00000000-0000-4000-8000-0000000000a2",
+                workflowName: "YOUR_WORKFLOW",
+                jobName: "caddy",
+                stepName: "inspect",
+                source: "step-output",
+              },
+            },
+            attributes: older,
+          }],
+        }),
+    });
+    assertEquals(writes.length, 1);
+    writes.length = 0;
+    // An explicit false (2026.11.26.1) and an absent flag (earlier) both pass.
+    await model.methods.inspect.execute({}, {
+      ...ctx,
+      runModel: () =>
+        Promise.resolve({
+          ok: true,
+          resources: [{
+            ...resource,
+            attributes: { ...resource.attributes, outputTruncated: false },
+          }],
+        }),
+    });
+    assertEquals(writes.length, 1);
+    writes.length = 0;
     for (
       const stdout of [
         "not JSON",
@@ -640,6 +1111,7 @@ Deno.test("plan, apply and removal agree with the transaction and reject forged 
   const stored: Record<string, unknown>[] = [];
   let version = 0;
   let tamper: Record<string, unknown> | null = null;
+  const payloads: Record<string, unknown>[] = [];
   const fixture = String.raw`
 import ast
 request=json.load(sys.stdin);root=pathlib.Path(request['root']);path=root/'Caddyfile'
@@ -675,9 +1147,12 @@ print(json.dumps(r))
         stderr: "piped",
       }).spawn();
       const writer = child.stdin.getWriter();
+      const script = String(request.arguments.script);
+      const literal = script.match(/^payload=json\.loads\((.*)\)$/m);
+      payloads.push(JSON.parse(JSON.parse(String(literal?.[1]))));
       await writer.write(
         new TextEncoder().encode(
-          JSON.stringify({ root, script: request.arguments.script }),
+          JSON.stringify({ root, script }),
         ),
       );
       await writer.close();
@@ -698,10 +1173,9 @@ print(json.dumps(r))
           name: "run-script-YOUR_HOST",
           version: ++version,
           size: stdout.length,
-          metadata: {
-            ownerDefinition: { ownerType: "model-method", ownerRef: modelId },
-          },
+          ...handleFields(modelId),
           attributes: {
+            ...runFields,
             host: "YOUR_HOST",
             method: "script",
             exitCode: 0,
@@ -794,7 +1268,160 @@ print(json.dumps(r))
     removal.expectedSha256 = String(stored.at(-1)?.afterSha256);
     await model.methods.remove.execute(removal, ctx);
     assertEquals(stored.at(-1)?.changed, false);
+    // rootRedirect end to end: plan, apply, then apply without it returns to
+    // the plain bytes. Payloads without it never carry the key.
+    assertEquals(payloads.some((p) => Object.hasOwn(p, "rootRedirect")), false);
+    route.expectedSha256 = removal.expectedSha256;
+    await model.methods.apply.execute(route, ctx);
+    route.expectedSha256 = String(stored.at(-1)?.afterSha256);
+    const plain = await Deno.readTextFile(root + "/Caddyfile");
+    const redirected = { ...route, rootRedirect: "/dashboard" };
+    await model.methods.plan.execute(redirected, ctx);
+    assertStringIncludes(
+      String(stored.at(-1)?.route),
+      "        redir @root_notes /dashboard 302\n",
+    );
+    assertEquals(payloads.at(-1)?.rootRedirect, "/dashboard");
+    assertEquals(await Deno.readTextFile(root + "/Caddyfile"), plain);
+    await model.methods.apply.execute(redirected, ctx);
+    assertEquals(stored.at(-1)?.changed, true);
+    route.expectedSha256 = String(stored.at(-1)?.afterSha256);
+    await model.methods.apply.execute(route, ctx);
+    assertEquals(Object.hasOwn(payloads.at(-1) ?? {}, "rootRedirect"), false);
+    assertEquals(await Deno.readTextFile(root + "/Caddyfile"), plain);
+    removal.expectedSha256 = String(stored.at(-1)?.afterSha256);
+    await model.methods.remove.execute(removal, ctx);
+    assertEquals(await Deno.readTextFile(root + "/Caddyfile"), original);
+    // A redirect path that names another route's host is a local path, not
+    // a host reference: notes can still be planned, applied and removed.
+    const other = {
+      ...route,
+      name: "other",
+      hostname: "other.example.com",
+      rootRedirect: "/notes.example.com",
+      expectedSha256: String(stored.at(-1)?.afterSha256),
+    };
+    await model.methods.apply.execute(other, ctx);
+    assertStringIncludes(
+      await Deno.readTextFile(root + "/Caddyfile"),
+      "        redir @root_other /notes.example.com 302\n",
+    );
+    route.expectedSha256 = String(stored.at(-1)?.afterSha256);
+    await model.methods.plan.execute(route, ctx);
+    await model.methods.apply.execute(route, ctx);
+    assertEquals(stored.at(-1)?.changed, true);
+    removal.expectedSha256 = String(stored.at(-1)?.afterSha256);
+    await model.methods.remove.execute(removal, ctx);
+    assertEquals(stored.at(-1)?.changed, true);
+    assertEquals(
+      (await Deno.readTextFile(root + "/Caddyfile")).includes("@swamp_notes"),
+      false,
+    );
   } finally {
     await Deno.remove(root, { recursive: true });
   }
+});
+
+Deno.test("a refused rootRedirect transport names the helper to install", async () => {
+  const target = {
+    definition: {
+      id: "00000000-0000-4000-8000-000000000002",
+      name: "YOUR_SSH_MODEL",
+    },
+    type: { normalized: "@swamp/ssh" },
+  };
+  const ctx = {
+    globalArgs: { sshModel: "YOUR_SSH_MODEL", host: "YOUR_HOST" },
+    signal: new AbortController().signal,
+    logger: { info: () => {} },
+    definitionRepository: {
+      findByNameGlobal: (name: string) =>
+        Promise.resolve(name === "YOUR_SSH_MODEL" ? target : null),
+      findAllByIdGlobal: () => Promise.resolve([target]),
+    },
+    runModel: () =>
+      Promise.resolve({ ok: false as const, error: "PRIVATE_TEST_SENTINEL" }),
+    writeResource: () => Promise.resolve({}),
+  };
+  const route = {
+    name: "notes",
+    hostname: "notes.example.com",
+    wildcardDomain: "example.com",
+    upstream: "192.0.2.20:8000",
+    upstreamScheme: "http",
+    allowedCidrs: ["192.0.2.0/24"],
+    expectedSha256: "a".repeat(64),
+  };
+  const plain = await assertRejects(() =>
+    model.methods.plan.execute(route, ctx)
+  );
+  assertEquals(String(plain).includes("rootRedirect"), false);
+  const redirected = await assertRejects(() =>
+    model.methods.plan.execute({ ...route, rootRedirect: "/dashboard" }, ctx)
+  );
+  assertStringIncludes(String(redirected), await helperDigest());
+  assertEquals(String(redirected).includes("PRIVATE_TEST_SENTINEL"), false);
+});
+
+Deno.test("the helper entry admits rootRedirect only for plan and apply", async () => {
+  // Root is simulated and the transaction is replaced, so this checks only
+  // the entry's key admission, never a real Caddyfile or sudo.
+  const harness = String.raw`
+import io
+os.geteuid=lambda:0
+_load_env=lambda path:None
+seen=[]
+def transaction(p):
+    seen.append(p);return {'ok':True}
+cases=json.loads(sys.argv[1]);codes=[]
+for case in cases:
+    sys.stdin=io.TextIOWrapper(io.BytesIO(json.dumps(case).encode()))
+    out=io.StringIO();real=sys.stdout;sys.stdout=out
+    try: code=main()
+    finally: sys.stdout=real
+    codes.append(code)
+print(json.dumps({'codes':codes,'seen':[s.get('rootRedirect') for s in seen]}))
+`;
+  const requestId = "00000000-0000-4000-8000-000000000001";
+  const route = {
+    requestId,
+    name: "notes",
+    hostname: "notes.example.com",
+    wildcardDomain: "example.com",
+    upstream: "192.0.2.20:8000",
+    upstreamScheme: "http",
+    allowedCidrs: ["192.0.2.0/24"],
+    expectedSha256: "a".repeat(64),
+  };
+  const cases = [
+    { ...route, action: "plan", rootRedirect: "/dashboard" },
+    { ...route, action: "apply", rootRedirect: "/dashboard" },
+    { ...route, action: "apply" },
+    { action: "inspect", requestId, rootRedirect: "/dashboard" },
+    {
+      action: "remove",
+      requestId,
+      name: "notes",
+      hostname: "notes.example.com",
+      wildcardDomain: "example.com",
+      expectedSha256: "a".repeat(64),
+      rootRedirect: "/dashboard",
+    },
+    { ...route, action: "plan", rootRedirectX: "/dashboard" },
+  ];
+  const source = helperSource.replace(
+    "if __name__=='__main__':\n    sys.exit(main())",
+    "",
+  );
+  assertEquals(source === helperSource, false);
+  const out = await new Deno.Command("python3", {
+    args: ["-c", source + harness, JSON.stringify(cases)],
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  if (!out.success) throw new Error(new TextDecoder().decode(out.stderr));
+  assertEquals(JSON.parse(new TextDecoder().decode(out.stdout)), {
+    codes: [0, 0, 0, 1, 1, 2],
+    seen: ["/dashboard", "/dashboard", null],
+  });
 });

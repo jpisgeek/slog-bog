@@ -4,6 +4,7 @@
 Creates and removes fixed-path test resources; never run on a real proxy.
 No provider credentials, production service, or Swamp platform is used.
 """
+import base64
 from contextlib import closing
 import hashlib
 import http.client
@@ -78,10 +79,23 @@ def main():
             (config / "trust" / (name + ".pem")).chmod(0o644)
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
+            def reply(self, body, send_body=True):
                 self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(b"fixture-backend-ok")
+                if send_body:
+                    self.wfile.write(body)
+
+            def do_GET(self):
+                # Distinct bodies prove which requests reached the upstream unchanged.
+                self.reply(b"fixture-upgrade-seen" if self.headers.get("Upgrade") == "websocket"
+                           else b"fixture-backend-ok")
+
+            def do_HEAD(self):
+                self.reply(b"fixture-backend-ok", send_body=False)
+
+            def do_POST(self):
+                self.reply(b"fixture-backend-post")
 
             def log_message(self, *_):
                 pass
@@ -144,6 +158,25 @@ def main():
                     time.sleep(0.1)
             raise AssertionError("Real TLS endpoint did not return the expected status/body")
 
+        def expect(method, path, headers, status, location=None, body=None):
+            # Same bounded retry as probe(), for any method, path and headers.
+            for attempt in range(30):
+                try:
+                    with closing(LocalTLS("notes.example.com", timeout=5)) as connection:
+                        connection.request(method, path, headers=headers)
+                        response = connection.getresponse()
+                        received = response.read(4096)
+                        if (response.status == status
+                                and (location is None or response.getheader("Location") == location)
+                                and (body is None or received == body)):
+                            return
+                except (OSError, http.client.HTTPException):
+                    pass
+                if attempt < 29:
+                    time.sleep(0.1)
+            raise AssertionError("Real TLS endpoint did not return the expected redirect/pass-through result: "
+                                 + method + " " + path + " " + str(status))
+
         def run(action, fields=None, fail=False):
             payload = dict(action=action, requestId=str(uuid.uuid4()), **(fields or {}))
             output = subprocess.run([str(installed_helper)], input=json.dumps(payload).encode(),
@@ -182,6 +215,29 @@ def main():
             probe(403, b"Forbidden")
         run("apply", route())
         probe(200, b"fixture-backend-ok")
+        # rootRedirect under real Caddy: redir sorts before respond in a handle,
+        # so only the matcher's own remote_ip keeps excluded clients at 403.
+        html = {"Accept": "text/html,application/xhtml+xml"}
+        upgrade = dict(html, Connection="Upgrade", Upgrade="websocket",
+                       **{"Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": base64.b64encode(b"the sample nonce").decode()})
+        run("apply", dict(route(), rootRedirect="/dashboard"))
+        expect("GET", "/", html, 302, location="/dashboard")
+        expect("GET", "/?x=1", html, 302, location="/dashboard")
+        expect("GET", "/", {"Accept": "application/json"}, 200, body=b"fixture-backend-ok")
+        expect("GET", "/", {}, 200, body=b"fixture-backend-ok")
+        expect("HEAD", "/", html, 200)
+        expect("POST", "/", dict(html, **{"Content-Length": "0"}), 200, body=b"fixture-backend-post")
+        expect("GET", "/", upgrade, 200, body=b"fixture-upgrade-seen")
+        expect("GET", "/dashboard", html, 200, body=b"fixture-backend-ok")
+        run("apply", dict(route(), rootRedirect="/dashboard", allowedCidrs=["192.0.2.0/24"]))
+        expect("GET", "/", html, 403, body=b"Forbidden")
+        expect("GET", "/", upgrade, 403, body=b"Forbidden")
+        expect("HEAD", "/", html, 403)
+        expect("GET", "/dashboard", html, 403, body=b"Forbidden")
+        # Dropping rootRedirect restores the exact earlier bytes and behaviour.
+        run("apply", route())
+        assert caddyfile.read_bytes() == good
+        expect("GET", "/", html, 200, body=b"fixture-backend-ok")
         bad_trust = route()
         bad_trust["upstreamCaFile"] = "/etc/caddy/trust/unrelated.pem"
         run("apply", bad_trust)
@@ -205,7 +261,7 @@ def main():
         command("systemctl", "stop", "caddy")
         assert run("inspect")["serviceActive"] is False
         print("PASS: real Caddy/systemd plan, verified upstream TLS, wrong-CA rejection, "
-              "CIDR deny/allow and address-family isolation, apply/idempotency, reload rollback, strict helper input, "
+              "CIDR deny/allow and address-family isolation, root redirect allow/deny/pass-through, apply/idempotency, reload rollback, strict helper input, "
               "removal/idempotency and inactive inspection")
     finally:
         if unit.exists():

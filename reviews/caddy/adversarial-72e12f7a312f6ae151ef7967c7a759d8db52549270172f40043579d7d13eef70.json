@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/caddy",
+  "version": "2026.12.08.1",
+  "reviewedAt": "2026-12-08T16:41:35Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "No credentials in the extension. The existing @swamp/ssh definition keeps its own credentials. Helper and wrapper discard subprocess stderr, error answers use fixed text, and the new transport message adds only the public helper digest. Tests check that a sentinel in a failed child answer never reaches the error."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Info on entry and on completion of every method, and on helper emission. Failures throw fixed, specific messages (drift, refused helper, contradictory answer, rootRedirect needs helper <digest>) that Swamp records; raw diagnostics, hosts' Caddyfiles and child stdout are never logged."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Input and ownership refusals fail closed before the helper writes: zod and helper regexes refuse unsafe rootRedirect values, an old helper is refused before sudo for a rootRedirect payload, and a non-canonical redirect block (308, widened remote_ip, open-redirect target, dot segment, other method, missing Upgrade guard) is not owned, so the helper refuses and leaves the file unchanged. Reload failure restores and reloads the original. An SSH result flagged outputTruncated: true is checked only after the remote run returns, so the helper may already have replaced the Caddyfile and reloaded Caddy: the model then reports an unknown outcome, writes no Swamp operation record and tells the operator to inspect before retrying. The README says the same: failed or ambiguous runs need a fresh inspection and are never recorded."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "Deno: 15 tests, including invariants (a) the key is omitted, (b) the render without a redirect equals the 2026.10.15.1 render_block, (c) the new helper parses the old 8- and 12-line blocks; dual-digest selection run through the real wrapper with fake helpers; helper entry key admission with simulated root; end-to-end plan/apply/rollback through the model, including a redirect path that names another route's host; refusal of outputTruncated; child-resource strictness (an unknown key at the handle, metadata, owner-definition and attributes levels, a deletion marker, out-of-bound new fields and each missing required field are refused; a 2026.11.26.1-shaped answer and a 2026.10.23.1-shaped answer with workflow provenance pass). Python: 32 transaction tests, 7 of them new (the 4 rootRedirect tests, the previous-helper invariants, a redirect path naming another host, and real host references still refused). Real Caddy/systemd redirect cases (directive order, 403 off-allowlist, pass-through) are in scripts/test-caddy-systemd.py and run only on the hosted CI runner."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Every write needs the inspected digest. Re-apply with the same rootRedirect is a no-op in the tested layout, where the block is directly under the wildcard header; if a sibling route was applied more recently, a re-apply moves the block back under the header, so the order and digest change, a backup is written and Caddy reloads. Removal restores the original. Applying without rootRedirect restores the plain block, but the helper inserts the replacement directly below the wildcard header: the bytes and digest equal the earlier plain file only when that route's block was first under the header, which is the tested layout. Otherwise the meaning is the same but the order and digest differ. An unchanged apply only reloads to reconcile an interrupted operation. The host-collision scan masks only redirect targets inside verified managed blocks, so a redirect path such as /notes.example.com does not block managing the notes route; real host references outside those blocks are still refused."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "The script method arguments passed (hosts name:<host>, script, interpreter python3, sudo false, timeoutSec, parallel, captureOutput, okExitCodes) match ScriptArgsSchema in @swamp/ssh 2026.10.23.1 sources; its 2026.10.20.1 upgrade adds only optional fields and leaves script unchanged; the lead's source diff to 2026.11.26.1 shows the same argument schemas. The child resource field sets come from the Swamp source embedded in swamp 20261206.165325.0-sha.d61e7a88 (DefaultDataWriter.buildHandle, the writeResource owner definition, DataMetadataSchema, OwnerDefinitionSchema) and from the @swamp/ssh RunResultSchema (identical in 2026.10.23.1 and 2026.11.26.1 except the optional outputTruncated); a real 2026-12-04 run-script-caddy01 record in homelab has exactly the RunResult fields. The child is admitted only with matching name run-script-<host>, owner, host, method and exit code; outputTruncated is accepted when false or absent and refused when true. The helper answer is parsed strictly and checked against the rendered route."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Bounded child processes (deadline, 16 KiB output cap, process-group kill), 64 KiB helper and 16 KiB payload caps, 1 MiB Caddyfile cap, private staging directory removed on exit, at most five private backups."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "New README text, tests and fixtures use example.com names (notes, other, older, tls-site, old) and RFC 5737/3849 addresses only. scan-identifiers on caddy/ and README.md: 0 hits (generic rules; no denylist set locally)."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Global, Route, Removal, Result and Operation are strict and parseClosed refuses unknown keys. The child SSH resource (ChildResource) is strict at every level: the Swamp DataWriter handle (name, specName, kind, dataId, version, size, optional sha256, tags, metadata), its metadata (contentType, lifetime, garbageCollection, streaming, tags, ownerDefinition), the owner definition (model-method, the SSH model UUID, optional workflow provenance) and the @swamp/ssh RunResult attributes. New fields are bounded: tags at most 256 entries, args at most 32 keys, argv at most 256 strings, stderr at most 64 KiB. A deletion-marker handle (lifecycle) is refused. rootRedirect is optional with no default and refuses null; the same pattern and 128-character limit apply in zod and in the helper. The helper refuses rootRedirect on inspect and remove."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "operation: lifetime 7d, garbageCollection 20. helperDigest and helper file: 7d, 5. Unchanged in this version."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "pass",
+      "note": "inspect, plan, apply and remove cover the route lifecycle; dropping rootRedirect on apply is the redirect's removal."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "inspect gives the digest; plan validates with real Caddy without replacing; apply and remove refuse drift, validate, back up and verify. The wrapper checks the installed helper digest before sudo."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "operation records are named by action (inspect, plan, apply, remove), helper output is swamp-caddy and helper-digest; stable names bound version-stream cardinality."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "Reads only the current invocation's child runResult from ctx.runModel, correlated by requestId and action; never a latest-result lookup."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "Upgrade entry for 2026.12.08.1 keeps global arguments unchanged. Routes without rootRedirect still run on the 2026.10.15.1 helper (digest 4cc68548...); a rootRedirect needs the new helper. README documents the pull-then-install order and the downgrade order."
+    }
+  ]
+}

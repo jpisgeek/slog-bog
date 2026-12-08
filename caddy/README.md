@@ -7,8 +7,8 @@ wildcard site through an existing Swamp SSH model. Validate candidates, refuse
 drift, verify backend TLS, privately back up changes and roll back failed
 reloads without replacing unrelated routes or restarting the service.
 
-**Version** `2026.10.15.1` · **License** MIT · **Source**
-https://github.com/jpisgeek/slog-bog/tree/caddy-2026.10.15.1/caddy
+**Version** `2026.12.08.1` · **License** MIT · **Source**
+https://github.com/jpisgeek/slog-bog/tree/caddy-2026.12.08.1/caddy
 
 ## Install
 
@@ -45,32 +45,34 @@ No arguments.
 
 Render and validate one wildcard-host route without replacing live configuration
 
-| argument         | type                      | required | default   | description                                                                 |
-| ---------------- | ------------------------- | -------- | --------- | --------------------------------------------------------------------------- |
-| `name`           | string                    | yes      |           |                                                                             |
-| `hostname`       | string                    | yes      |           |                                                                             |
-| `wildcardDomain` | string                    | yes      |           |                                                                             |
-| `expectedSha256` | string                    | yes      |           | Digest returned by inspect; refuses changes on drift                        |
-| `upstream`       | string                    | yes      |           |                                                                             |
-| `upstreamScheme` | `http` \| `https`         | no       | `"https"` | Verified HTTPS by default; cleartext HTTP requires explicit operator opt-in |
-| `upstreamCaFile` | string                    | no       |           | Verified public CA PEM on the proxy; required for HTTPS backends            |
-| `allowedCidrs`   | array of string \| string | yes      |           |                                                                             |
+| argument         | type                      | required | default   | description                                                                                                                                                                                             |
+| ---------------- | ------------------------- | -------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`           | string                    | yes      |           |                                                                                                                                                                                                         |
+| `hostname`       | string                    | yes      |           |                                                                                                                                                                                                         |
+| `wildcardDomain` | string                    | yes      |           |                                                                                                                                                                                                         |
+| `expectedSha256` | string                    | yes      |           | Digest returned by inspect; refuses changes on drift                                                                                                                                                    |
+| `upstream`       | string                    | yes      |           |                                                                                                                                                                                                         |
+| `upstreamScheme` | `http` \| `https`         | no       | `"https"` | Verified HTTPS by default; cleartext HTTP requires explicit operator opt-in                                                                                                                             |
+| `upstreamCaFile` | string                    | no       |           | Verified public CA PEM on the proxy; required for HTTPS backends                                                                                                                                        |
+| `allowedCidrs`   | array of string \| string | yes      |           |                                                                                                                                                                                                         |
+| `rootRedirect`   | string                    | no       |           | Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it; every other request to / is proxied unchanged. Needs the helper this version emits |
 
 #### `apply`
 
 Validate, privately back up, atomically replace and reload one route; roll back
 on reload failure
 
-| argument         | type                      | required | default   | description                                                                 |
-| ---------------- | ------------------------- | -------- | --------- | --------------------------------------------------------------------------- |
-| `name`           | string                    | yes      |           |                                                                             |
-| `hostname`       | string                    | yes      |           |                                                                             |
-| `wildcardDomain` | string                    | yes      |           |                                                                             |
-| `expectedSha256` | string                    | yes      |           | Digest returned by inspect; refuses changes on drift                        |
-| `upstream`       | string                    | yes      |           |                                                                             |
-| `upstreamScheme` | `http` \| `https`         | no       | `"https"` | Verified HTTPS by default; cleartext HTTP requires explicit operator opt-in |
-| `upstreamCaFile` | string                    | no       |           | Verified public CA PEM on the proxy; required for HTTPS backends            |
-| `allowedCidrs`   | array of string \| string | yes      |           |                                                                             |
+| argument         | type                      | required | default   | description                                                                                                                                                                                             |
+| ---------------- | ------------------------- | -------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`           | string                    | yes      |           |                                                                                                                                                                                                         |
+| `hostname`       | string                    | yes      |           |                                                                                                                                                                                                         |
+| `wildcardDomain` | string                    | yes      |           |                                                                                                                                                                                                         |
+| `expectedSha256` | string                    | yes      |           | Digest returned by inspect; refuses changes on drift                                                                                                                                                    |
+| `upstream`       | string                    | yes      |           |                                                                                                                                                                                                         |
+| `upstreamScheme` | `http` \| `https`         | no       | `"https"` | Verified HTTPS by default; cleartext HTTP requires explicit operator opt-in                                                                                                                             |
+| `upstreamCaFile` | string                    | no       |           | Verified public CA PEM on the proxy; required for HTTPS backends                                                                                                                                        |
+| `allowedCidrs`   | array of string \| string | yes      |           |                                                                                                                                                                                                         |
+| `rootRedirect`   | string                    | no       |           | Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it; every other request to / is proxied unchanged. Needs the helper this version emits |
 
 #### `remove`
 
@@ -117,12 +119,13 @@ expectedSha256: REPLACE_WITH_INSPECTED_SHA256
 
 **Compatibility:** tested with Swamp `20261014.121640.0-sha.c5d1db96` (native
 `ctx.runModel` resource handles and definition UUID lookup),
-`@swamp/ssh@2026.10.13.1`, Python 3.9+ and Caddy 2.11.7. The declared platforms
-describe the Swamp controller, not a macOS systemd target. The target is Linux
-with an already active `caddy` service. This extension does not bootstrap the
-service, DNS or backend. Validation provisions real Caddy modules and can create
-module state, including local PKI keys and CAs; only use configuration and
-modules reviewed by the privileged operator.
+`@swamp/ssh@2026.10.13.1` (the `script` arguments it passes are unchanged
+through `@swamp/ssh@2026.10.23.1`), Python 3.9+ and Caddy 2.11.7. The declared
+platforms describe the Swamp controller, not a macOS systemd target. The target
+is Linux with an already active `caddy` service. This extension does not
+bootstrap the service, DNS or backend. Validation provisions real Caddy modules
+and can create module state, including local PKI keys and CAs; only use
+configuration and modules reviewed by the privileged operator.
 
 **Install deliberately:** call `helper` to emit the pinned helper and its digest
 (this does not inspect the target). An authorized operator must install those
@@ -130,7 +133,29 @@ exact bytes at `helperPath`, root-owned mode 0755, under root-owned
 non-group/world-writable parents. The narrowly scoped sudoers command is
 `/usr/local/sbin/swamp-caddy`, never a shell or Python interpreter. Protect
 model configuration and any allowed custom helperPath as privileged operator
-input. Upgrades fail closed until the new helper is installed.
+input. Each release pins the helper digest it emits; see the upgrade note below
+for the one earlier helper it still accepts.
+
+**Root redirect (optional):** `rootRedirect: /dashboard` adds a 302 from `/` to
+that local path, only for an allowlisted browser `GET /` (`Accept` contains
+`text/html` and no `Upgrade` header). HEAD, POST, JSON, health, WebSocket and
+off-allowlist requests are unchanged; off-allowlist clients still get 403,
+because the redirect matcher repeats the same `remote_ip` list. The value is one
+or more `/segment` parts of `A-Z a-z 0-9 . _ ~ -`, at most 128 characters, with
+no empty, `.` or `..` segment, no query, scheme, placeholder or trailing slash.
+A route without `rootRedirect` renders exactly as it did in 2026.10.15.1.
+
+**Upgrade from 2026.10.15.1:** pull this version first, then install the helper
+it emits (`helper` method). Until you install it, routes without `rootRedirect`
+still run on the 2026.10.15.1 helper (sha256
+`4cc685480a65c397be89fb9f2519eeedb1beee4476d593639234859ac45a79d7`); a `plan` or
+`apply` with `rootRedirect` is refused before sudo with a message to install the
+new helper. The next release drops the earlier digest. **Downgrade order:** the
+2026.10.15.1 helper cannot parse a block with a redirect. Its `inspect` still
+works, because it does not parse managed blocks, but its `plan`, `apply` and
+`remove` refuse every route in that file. First apply every route without
+`rootRedirect` using the new helper, then reinstall the old helper, then pin the
+old extension and run `inspect`.
 
 The helper fixes `/etc/caddy/Caddyfile`, `/usr/bin/caddy`, and
 `/usr/bin/systemctl`; these paths cannot be overridden. Protected paths must not

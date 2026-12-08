@@ -15,7 +15,7 @@ export const helperMain = String.raw`
 # ---- swamp-caddy: root-owned helper entry ----
 ENVFILE='/etc/caddy/caddy.env'
 FIXED={'configPath':'/etc/caddy/Caddyfile','caddyBinary':'/usr/bin/caddy','systemctlBinary':'/usr/bin/systemctl'}
-ALLOWED={'action','requestId','name','hostname','wildcardDomain','upstream','upstreamScheme','upstreamCaFile','allowedCidrs','expectedSha256'}|set(FIXED)
+ALLOWED={'action','requestId','name','hostname','wildcardDomain','upstream','upstreamScheme','upstreamCaFile','allowedCidrs','rootRedirect','expectedSha256'}|set(FIXED)
 
 def _load_env(path):
     try:

@@ -96,7 +96,26 @@ def service_active(binary):
     if p.returncode==3 and state in ('inactive','failed','activating','deactivating','reloading'): return False
     raise RuntimeError('Unable to determine Caddy service state; diagnostics withheld')
 
-def render_block(name,host,upstream,networks,scheme='http',ca=None):
+# One or more /segments; no empty, '.' or '..' segment (no loop, no traversal).
+ROOT_REDIRECT=r'(?:/(?!\.\.?(?:/|$))[a-zA-Z0-9._~-]+)+'
+
+def root_redirect(value):
+    # Optional means absent: an explicit null is refused like any other non-string.
+    if not isinstance(value,str) or len(value)>128 or not re.fullmatch(ROOT_REDIRECT,value):
+        raise RuntimeError('Root redirect must be one local absolute path without dot segments, query, placeholder or scheme')
+    return value
+
+def render_redirect(name,networks,target):
+    # Caddy sorts redir before respond inside a handle, so the allowlist is
+    # repeated here: an excluded client never receives the redirect and still
+    # reaches the 403. Only browser navigations to exactly / redirect; API,
+    # health and WebSocket upgrade requests on / still reach the upstream.
+    return ['        @root_'+name+' {','            path /','            method GET',
+        '            header Accept *text/html*','            not header Upgrade *',
+        '            remote_ip '+' '.join(networks),'        }',
+        '        redir @root_'+name+' '+target+' 302']
+
+def render_block(name,host,upstream,networks,scheme='http',ca=None,redirect=None):
     proxy=['        reverse_proxy '+upstream]
     if scheme=='https':
         proxy=['        reverse_proxy https://'+upstream+' {',
@@ -104,7 +123,7 @@ def render_block(name,host,upstream,networks,scheme='http',ca=None):
             '            }','        }']
     return '\n'.join(['    # BEGIN swamp-caddy '+name,'    @swamp_'+name+' host '+host,'    handle @swamp_'+name+' {',
         '        @outside_'+name+' not remote_ip '+' '.join(networks),
-        '        respond @outside_'+name+' "Forbidden" 403']+proxy+['    }','    # END swamp-caddy '+name])+'\n'
+        '        respond @outside_'+name+' "Forbidden" 403']+(render_redirect(name,networks,redirect) if redirect is not None else [])+proxy+['    }','    # END swamp-caddy '+name])+'\n'
 
 def managed_blocks(text):
     # Only complete, canonical blocks immediately following a plain wildcard
@@ -121,18 +140,25 @@ def managed_blocks(text):
             else:
                 if opened is None or opened[0]!=name: raise RuntimeError('Malformed managed markers')
                 start=opened[1];stop=offset+len(line);body=text[start:stop];parts=body.splitlines()
-                match=re.fullmatch(r'    @swamp_'+re.escape(name)+r' host ([a-z0-9.-]+)',parts[1]) if len(parts) in (8,12) else None
+                match=re.fullmatch(r'    @swamp_'+re.escape(name)+r' host ([a-z0-9.-]+)',parts[1]) if len(parts) in (8,12,16,20) else None
                 if not match: raise RuntimeError('Malformed managed markers or block')
                 host=match[1]
                 networks=parts[3].removeprefix('        @outside_'+name+' not remote_ip ').split(' ')
                 try:
                     networks=client_networks(networks)
                 except (ValueError,RuntimeError): raise RuntimeError('Malformed managed markers or networks')
-                proxy=re.fullmatch(r'        reverse_proxy (https://)?((?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5})( \{)?',parts[5])
+                at=5;redirect=None
+                if len(parts) in (16,20):
+                    target=re.fullmatch(r'        redir @root_'+re.escape(name)+r' (\S+) 302',parts[12])
+                    if not target: raise RuntimeError('Malformed managed markers or redirect')
+                    try: redirect=root_redirect(target[1])
+                    except RuntimeError: raise RuntimeError('Malformed managed markers or redirect') from None
+                    at=13
+                proxy=re.fullmatch(r'        reverse_proxy (https://)?((?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5})( \{)?',parts[at])
                 if not proxy: raise RuntimeError('Malformed managed markers or proxy')
                 scheme='https' if proxy[1] else 'http'
-                ca=parts[7].removeprefix('                tls_trust_pool file ') if scheme=='https' and len(parts)==12 else None
-                if body!=render_block(name,host,proxy[2],networks,scheme,ca): raise RuntimeError('Malformed managed markers or block')
+                ca=parts[at+2].removeprefix('                tls_trust_pool file ') if scheme=='https' and len(parts) in (12,20) else None
+                if body!=render_block(name,host,proxy[2],networks,scheme,ca,redirect): raise RuntimeError('Malformed managed markers or block')
                 anchors=list(re.finditer(r'^\*\.([a-z0-9.-]+)\s*\{[ \t]*\n',text[:start],re.M))
                 if not anchors: raise RuntimeError('Managed markers outside wildcard header')
                 anchor=anchors[-1];prefix=text[anchor.end():start]
@@ -144,6 +170,15 @@ def managed_blocks(text):
         offset+=len(line)
     if opened is not None: raise RuntimeError('Malformed managed markers')
     return result
+
+def host_scan_text(text):
+    # A redirect target in a verified managed block is a local path, never a
+    # host reference, so it is masked before the collision scan. Every other
+    # byte, including all text outside verified blocks, is still scanned.
+    for start,stop,_,_ in sorted(managed_blocks(text).values(),reverse=True):
+        body=re.sub(r'^(        redir @root_[a-z][a-z0-9_]{0,31} )\S+( 302)$',lambda m:m[1]+'/'+m[2],text[start:stop],flags=re.M)
+        text=text[:start]+body+text[stop:]
+    return text
 
 def validate_ca_file(value):
     if not isinstance(value,str) or not re.fullmatch(r'/etc/caddy/trust/[a-zA-Z0-9_-]+\.pem',value):
@@ -213,11 +248,12 @@ def transaction(p):
             if scheme=='https': validate_ca_file(ca)
             elif ca is not None: raise RuntimeError('HTTP upstream must not specify a CA file')
             networks=client_networks(p.get('allowedCidrs'))
-            if re.search(r'(?<![a-zA-Z0-9_.-])'+re.escape(host)+r'\.?(?![a-zA-Z0-9_.-])',text,re.I): raise RuntimeError('Host already occurs outside this managed route')
+            redirect=root_redirect(p['rootRedirect']) if 'rootRedirect' in p else None
+            if re.search(r'(?<![a-zA-Z0-9_.-])'+re.escape(host)+r'\.?(?![a-zA-Z0-9_.-])',host_scan_text(text),re.I): raise RuntimeError('Host already occurs outside this managed route')
             anchor=re.compile(r'^\*\.'+re.escape(zone)+r'\s*\{[ \t]*$',re.M)
             matches=list(anchor.finditer(text))
             if len(matches)!=1: raise RuntimeError('Expected exactly one plain wildcard site header; inspect layout before adapting')
-            block=render_block(name,host,upstream,networks,scheme,ca)
+            block=render_block(name,host,upstream,networks,scheme,ca,redirect)
             insert=matches[0].end()+1
             if text[matches[0].end():insert]!='\n': raise RuntimeError('Wildcard header needs a newline')
             candidate=(text[:insert]+block+text[insert:]).encode()

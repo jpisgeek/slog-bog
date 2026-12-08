@@ -100,6 +100,11 @@ export const Route = Removal.extend({
     nonUniversalClients,
     "Client networks must not collectively cover an entire address family",
   ),
+  rootRedirect: z.string().max(128).regex(
+    /^(?:\/(?!\.\.?(?:\/|$))[a-zA-Z0-9._~-]+)+$/,
+  ).optional().describe(
+    "Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it; every other request to / is proxied unchanged. Needs the helper this version emits",
+  ),
 }).refine(
   (route) =>
     route.upstreamScheme === "https"
@@ -128,27 +133,61 @@ const Operation = Result.extend({
     version: z.number().int().positive(),
   }).strict(),
 });
+// Strict at every level. Field sets: Swamp's DataWriter handle (name, specName,
+// kind, dataId, version, size, optional sha256, tags, metadata, attributes),
+// its resource owner definition (model-method, the model's UUID and optional
+// workflow provenance), and the @swamp/ssh RunResultSchema, identical in
+// 2026.10.23.1 and 2026.11.26.1 except for the optional outputTruncated.
+const Tags = z.record(z.string().max(256), z.string().max(1024)).refine(
+  (tags) => Object.keys(tags).length <= 256,
+);
+const Policy = z.string().max(32);
 const ChildResource = z.object({
   kind: z.literal("resource"),
   specName: z.literal("runResult"),
   name: z.string().max(300),
+  dataId: z.string().min(1).max(64),
   version: z.number().int().positive(),
   size: z.number().int().nonnegative().max(131072),
+  sha256: Digest.optional(),
+  tags: Tags,
   metadata: z.object({
+    contentType: z.literal("application/json"),
+    lifetime: Policy,
+    garbageCollection: z.union([z.number().int().positive(), Policy]),
+    streaming: z.boolean(),
+    tags: Tags,
     ownerDefinition: z.object({
       ownerType: z.literal("model-method"),
       ownerRef: z.string().uuid(),
-    }),
-  }),
+      workflowId: z.string().uuid().optional(),
+      workflowRunId: z.string().uuid().optional(),
+      workflowName: z.string().max(255).optional(),
+      jobName: z.string().max(255).optional(),
+      stepName: z.string().max(255).optional(),
+      source: z.string().max(255).optional(),
+    }).strict(),
+  }).strict(),
   attributes: z.object({
-    host: Name,
     method: z.literal("script"),
+    host: Name,
+    transport: z.enum(["ssh", "tailscale"]),
+    startedAt: z.string().max(64),
+    finishedAt: z.string().max(64),
+    durationMs: z.number().nonnegative().max(86400000),
     exitCode: z.literal(0),
     signal: z.null(),
-    error: z.undefined().optional(),
     stdout: z.string().max(16384),
-  }),
-});
+    stderr: z.string().max(65536).optional(),
+    args: z.record(z.string().max(64), z.unknown()).refine(
+      (args) => Object.keys(args).length <= 32,
+    ),
+    argv: z.array(z.string().max(4096)).max(256),
+    error: z.undefined().optional(),
+    // @swamp/ssh 2026.11.26.1 adds this flag; earlier versions omit it.
+    outputTruncated: z.boolean().optional(),
+  }).strict(),
+}).strict();
 type Definition = {
   definition: { id: string; name: string };
   type: { normalized: string };
@@ -200,7 +239,8 @@ function parseClosed<T extends z.ZodObject>(
   return parsed.data;
 }
 
-function expectedRoute(route: z.infer<typeof Route>): string {
+/** The exact managed block the helper must report for a planned or applied route. */
+export function expectedRoute(route: z.infer<typeof Route>): string {
   const networks = route.allowedCidrs.map((cidr) => {
     const [address, prefix] = cidr.split("/");
     const canonical = address.includes(":")
@@ -217,12 +257,24 @@ function expectedRoute(route: z.infer<typeof Route>): string {
       "        }",
     ]
     : ["        reverse_proxy " + route.upstream];
+  // Caddy orders redir before respond, so the redirect repeats the allowlist.
+  const redirect = route.rootRedirect === undefined ? [] : [
+    "        @root_" + route.name + " {",
+    "            path /",
+    "            method GET",
+    "            header Accept *text/html*",
+    "            not header Upgrade *",
+    "            remote_ip " + networks.join(" "),
+    "        }",
+    "        redir @root_" + route.name + " " + route.rootRedirect + " 302",
+  ];
   return [
     "    # BEGIN swamp-caddy " + route.name,
     "    @swamp_" + route.name + " host " + route.hostname,
     "    handle @swamp_" + route.name + " {",
     "        @outside_" + route.name + " not remote_ip " + networks.join(" "),
     "        respond @outside_" + route.name + ' "Forbidden" 403',
+    ...redirect,
     ...proxy,
     "    }",
     "    # END swamp-caddy " + route.name,
@@ -235,6 +287,14 @@ export const helperSource =
   "#!/usr/bin/python3\n# Generated from driver.ts + helper.ts; do not edit by hand. Install root-owned at /usr/local/sbin/swamp-caddy." +
   driver + helperMain;
 
+/**
+ * Digest of the 2026.10.15.1 helper. A payload without rootRedirect is one
+ * that helper renders byte-identically, so it stays accepted until the next
+ * release; a payload with rootRedirect needs the helper this version emits.
+ */
+export const PREVIOUS_HELPER_SHA256 =
+  "4cc685480a65c397be89fb9f2519eeedb1beee4476d593639234859ac45a79d7";
+
 /** Hex SHA-256 of the helper the host must carry. */
 export async function helperDigest(): Promise<string> {
   const bytes = new TextEncoder().encode(helperSource);
@@ -245,20 +305,39 @@ export async function helperDigest(): Promise<string> {
 }
 
 /**
+ * Helper digests that may run this payload. The first entry is always the
+ * helper this version emits. The previous helper is accepted only for
+ * payloads it can execute with the same result: no rootRedirect key.
+ */
+export async function acceptedDigests(
+  payload: Record<string, unknown>,
+): Promise<string[]> {
+  const current = await helperDigest();
+  return Object.hasOwn(payload, "rootRedirect")
+    ? [current]
+    : [current, PREVIOUS_HELPER_SHA256];
+}
+
+/**
  * The unprivileged script the SSH model runs. It never elevates itself: it
- * checks that the installed helper is byte-identical to the one this
- * extension ships, then hands the payload to `sudo -n <helper>` on stdin.
+ * checks that the installed helper is byte-identical to one of the accepted
+ * helpers, then hands the payload to `sudo -n <helper>` on stdin.
  * `-n` makes a missing sudoers rule fail at once instead of prompting.
  */
 export function wrapperScript(
   helperPath: string,
-  expected: string,
+  accepted: string[],
   payload: unknown,
 ): string {
+  if (
+    accepted.length < 1 || accepted.some((d) => !/^[a-f0-9]{64}$/.test(d))
+  ) {
+    throw new Error("Accepted helper digests must be hex SHA-256 values");
+  }
   return hostSafety + String.raw`
 import hashlib,json,subprocess,sys
 helper=${JSON.stringify(helperPath)}
-expected=${JSON.stringify(expected)}
+accepted=${JSON.stringify(accepted)}
 payload=json.loads(${JSON.stringify(JSON.stringify(payload))})
 try:
     protected_path(helper,'executable')
@@ -271,8 +350,8 @@ try:
     if len(data)>65536: raise RuntimeError('Oversized helper')
 except (OSError,RuntimeError):
     print(json.dumps({'error':'helper must be a protected root-owned regular executable; install the emitted bytes'})); sys.exit(4)
-if hashlib.sha256(data).hexdigest()!=expected:
-    print(json.dumps({'error':'installed helper is not a pinned compatible version'})); sys.exit(4)
+if hashlib.sha256(data).hexdigest() not in accepted:
+    print(json.dumps({'error':'installed helper is not a pinned compatible version; install helper '+accepted[0]+' first'})); sys.exit(4)
 try:
     p=bounded_process(['/usr/bin/sudo','-n',helper],input=json.dumps(payload).encode(),timeout=330)
     out=p.stdout.decode()
@@ -340,7 +419,7 @@ async function execute(
   const payload = { ...route, ...removal, action, requestId };
   const script = wrapperScript(
     global.helperPath,
-    await helperDigest(),
+    await acceptedDigests(payload),
     payload,
   );
   ctx.signal.throwIfAborted();
@@ -361,10 +440,19 @@ async function execute(
   ctx.signal.throwIfAborted();
   if (!invocation.ok || invocation.resources.length !== 1) {
     throw new Error(
-      "Swamp transport operation failed; inspect the SSH model method report. Raw diagnostics withheld.",
+      "Swamp transport operation failed; inspect the SSH model method report. Raw diagnostics withheld." +
+        (route?.rootRedirect === undefined
+          ? ""
+          : " A rootRedirect needs the helper this version emits (sha256 " +
+            await helperDigest() + "); install it before retrying."),
     );
   }
   const checked = ChildResource.safeParse(invocation.resources[0]);
+  if (checked.success && checked.data.attributes.outputTruncated === true) {
+    throw new Error(
+      "SSH transport truncated the helper answer; the operation outcome is unknown. Inspect before retrying.",
+    );
+  }
   if (
     !checked.success ||
     checked.data.name !== "run-script-" + global.host ||
@@ -426,7 +514,7 @@ async function execute(
 /** Own Caddy extension: preserves the existing service, wildcard TLS and other routes. */
 export const model = {
   type: "@jpisgeek/caddy",
-  version: "2026.10.15.1",
+  version: "2026.12.08.1",
   globalArguments: Global,
   upgrades: [
     {
@@ -465,6 +553,15 @@ export const model = {
         "cleartext backends must explicitly set upstreamScheme: http. " +
         "Every Caddyfile writer must honor the helper's lock. " +
         "Global arguments are unchanged; do not install a helper or change a workflow automatically.",
+      upgradeAttributes: (old: Record<string, unknown>) => ({ ...old }),
+    },
+    {
+      toVersion: "2026.12.08.1",
+      description:
+        "Add optional rootRedirect to plan and apply. Routes without it still " +
+        "run on the 2026.10.15.1 helper; a rootRedirect needs the newly " +
+        "emitted helper. Global arguments and existing route blocks are unchanged. " +
+        "Before a downgrade, apply every route without rootRedirect first.",
       upgradeAttributes: (old: Record<string, unknown>) => ({ ...old }),
     },
   ],

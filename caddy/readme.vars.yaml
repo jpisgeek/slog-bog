@@ -25,7 +25,8 @@ example: |
 caveats: |
   **Compatibility:** tested with Swamp `20261014.121640.0-sha.c5d1db96`
   (native `ctx.runModel` resource handles and definition UUID lookup),
-  `@swamp/ssh@2026.10.13.1`, Python 3.9+ and Caddy 2.11.7. The declared
+  `@swamp/ssh@2026.10.13.1` (the `script` arguments it passes are unchanged
+  through `@swamp/ssh@2026.10.23.1`), Python 3.9+ and Caddy 2.11.7. The declared
   platforms describe the Swamp controller, not a macOS systemd target.
   The target is Linux with an already active `caddy` service. This extension
   does not bootstrap the service, DNS or backend. Validation provisions real
@@ -38,7 +39,30 @@ caveats: |
   root-owned non-group/world-writable parents. The narrowly scoped sudoers
   command is `/usr/local/sbin/swamp-caddy`, never a shell or Python interpreter.
   Protect model configuration and any allowed custom helperPath as privileged
-  operator input. Upgrades fail closed until the new helper is installed.
+  operator input. Each release pins the helper digest it emits; see the
+  upgrade note below for the one earlier helper it still accepts.
+
+  **Root redirect (optional):** `rootRedirect: /dashboard` adds a 302 from
+  `/` to that local path, only for an allowlisted browser `GET /` (`Accept`
+  contains `text/html` and no `Upgrade` header). HEAD, POST, JSON, health,
+  WebSocket and off-allowlist requests are unchanged; off-allowlist clients
+  still get 403, because the redirect matcher repeats the same `remote_ip`
+  list. The value is one or more `/segment` parts of `A-Z a-z 0-9 . _ ~ -`,
+  at most 128 characters, with no empty, `.` or `..` segment, no query,
+  scheme, placeholder or trailing slash. A route without `rootRedirect`
+  renders exactly as it did in 2026.10.15.1.
+
+  **Upgrade from 2026.10.15.1:** pull this version first, then install the
+  helper it emits (`helper` method). Until you install it, routes without
+  `rootRedirect` still run on the 2026.10.15.1 helper (sha256
+  `4cc685480a65c397be89fb9f2519eeedb1beee4476d593639234859ac45a79d7`); a
+  `plan` or `apply` with `rootRedirect` is refused before sudo with a message
+  to install the new helper. The next release drops the earlier digest.
+  **Downgrade order:** the 2026.10.15.1 helper cannot parse a block with a
+  redirect. Its `inspect` still works, because it does not parse managed
+  blocks, but its `plan`, `apply` and `remove` refuse every route in that file. First apply every
+  route without `rootRedirect` using the new helper, then reinstall the old
+  helper, then pin the old extension and run `inspect`.
 
   The helper fixes `/etc/caddy/Caddyfile`, `/usr/bin/caddy`, and
   `/usr/bin/systemctl`; these paths cannot be overridden. Protected paths
