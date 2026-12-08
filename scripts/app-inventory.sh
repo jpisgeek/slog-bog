@@ -53,7 +53,7 @@ git ls-files -z --others --exclude-standard -- "$name" ${apps[@]+"${apps[@]}"} >
   { echo "app-inventory: git ls-files failed" >&2; exit 1; }
 classes="$(cat "$tmp/tracked" "$tmp/new" | deno run -q --allow-read scripts/classify.ts)" ||
   { echo "app-inventory: classify failed" >&2; exit 1; }
-text_out="$(deno run -q --allow-read scripts/content-hash.ts "$manifest" --list-text)" ||
+text_out="$(deno run -q --allow-read --allow-run scripts/content-hash.ts "$manifest" --list-text)" ||
   { echo "app-inventory: cannot list the payload for $name" >&2; exit 1; }
 
 bad=0

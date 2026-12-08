@@ -183,6 +183,7 @@ const hash = (root: string, ...args: string[]) =>
     "run",
     "-q",
     "--allow-read",
+    "--allow-run",
     "scripts/content-hash.ts",
     "demo/manifest.yaml",
     ...args,
@@ -252,7 +253,14 @@ Deno.test("content-hash: extensions without apps list only text and no app folde
     } catch {
       continue;
     }
-    const args = ["run", "-q", "--allow-read", "scripts/content-hash.ts", m];
+    const args = [
+      "run",
+      "-q",
+      "--allow-read",
+      "--allow-run",
+      "scripts/content-hash.ts",
+      m,
+    ];
     const apps = await deno([...args, "--apps"], repo);
     assertEquals(apps.code, 0, apps.err);
     if (apps.out) continue; // an app extension: covered by the fixture tests

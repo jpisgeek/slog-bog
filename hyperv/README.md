@@ -10,7 +10,7 @@ not a periodic sweep. Lifecycle methods mutate, and each destructive one makes
 the caller name what it is about to destroy. There is no REST or JSON-RPC
 surface for Hyper-V, so PowerShell is the API and SSH is how it is reached.
 
-**Version** `2026.11.25.1` · **License** MIT · **Source**
+**Version** `2026.12.04.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/hyperv
 
 ## Install
@@ -28,7 +28,7 @@ swamp extension pull @jpisgeek/hyperv
 | `host`       | string  | yes      |         | Address of the Hyper-V host's SSH server. Source it from a vault expression so no machine identity lands in a tracked file. |
 | `user`       | string  | yes      |         | Login user for SSH. Also vault-sourced; on Windows this is frequently an account whose name differs from the fleet default. |
 | `port`       | integer | no       | `22`    |                                                                                                                             |
-| `timeoutSec` | integer | no       | `30`    |                                                                                                                             |
+| `timeoutSec` | integer | no       | `30`    | Seconds each SSH call may take, 1 to 3600. Methods with their own timeoutSec use that instead.                              |
 
 ### Methods
 
@@ -46,9 +46,9 @@ Build a generic Windows image from an exact ISO edition.
 
 #### `createVm`
 
-Create a stopped Generation 2 VM from a Windows image. For a differencing child,
-leave disks in place when deleting the VM, then remove only its child with
-deleteDisk.
+Create a stopped Generation 2 VM from a Windows image, with no guest setup. For
+a configured Windows guest use provisionWindows. For a differencing child, leave
+disks in place when deleting the VM, then remove only its child with deleteDisk.
 
 | argument     | type                     | required | default          | description                         |
 | ------------ | ------------------------ | -------- | ---------------- | ----------------------------------- |
@@ -58,7 +58,26 @@ deleteDisk.
 | `cpuCount`   | integer                  | no       | `2`              |                                     |
 | `memoryGb`   | integer                  | no       | `4`              |                                     |
 | `diskMode`   | `differencing` \| `copy` | no       | `"differencing"` |                                     |
-| `guest`      | any                      | no       |                  |                                     |
+
+#### `provisionWindows`
+
+Create, boot and configure a Windows guest in one run. Setup uses a random
+one-time administrator password, rotated to adminPassword and proven rejected
+before success; adminPassword is never written to a guest file or passed to a
+cmdlet in plain text. A failure before rotation removes the VM and its disk; if
+that cleanup fails, the disk holds a working one-time password and must be
+deleted.
+
+| argument     | type                     | required | default          | description                                                                                                                                                                                                                                                                                                                                          |
+| ------------ | ------------------------ | -------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vmName`     | string                   | yes      |                  | Name of the target virtual machine.                                                                                                                                                                                                                                                                                                                  |
+| `baseImage`  | string                   | yes      |                  |                                                                                                                                                                                                                                                                                                                                                      |
+| `switchName` | string                   | yes      |                  |                                                                                                                                                                                                                                                                                                                                                      |
+| `cpuCount`   | integer                  | no       | `2`              |                                                                                                                                                                                                                                                                                                                                                      |
+| `memoryGb`   | integer                  | no       | `4`              |                                                                                                                                                                                                                                                                                                                                                      |
+| `diskMode`   | `differencing` \| `copy` | no       | `"differencing"` |                                                                                                                                                                                                                                                                                                                                                      |
+| `guest`      | object                   | yes      |                  | Windows guest setup: os ("windows"), computerName (1-15 characters), adminPassword (sensitive, 14-127 characters; set by rotation, never written to a guest file or passed to a cmdlet in plain text), authorizedKeys (up to 16 unique SSH public keys), timeZone (optional, default "UTC") and enableSsh (default true). See "Windows guest" below. |
+| `timeoutSec` | integer                  | no       | `1200`           | Upper bound for the whole run: first boot, setup, rotation and the setup-complete check. The behavior is locked for this long at most.                                                                                                                                                                                                               |
 
 #### `waitReady`
 
@@ -72,15 +91,17 @@ Wait for heartbeat, IPv4, and the optional TCP port.
 
 #### `guestExec`
 
-Execute a PowerShell script inside the VM.
+Execute a PowerShell script inside the VM. Output is stored only when
+storeOutput is set.
 
-| argument     | type    | required | default | description                         |
-| ------------ | ------- | -------- | ------- | ----------------------------------- |
-| `vmName`     | string  | yes      |         | Name of the target virtual machine. |
-| `user`       | string  | yes      |         |                                     |
-| `password`   | string  | yes      |         |                                     |
-| `script`     | string  | yes      |         |                                     |
-| `timeoutSec` | integer | no       | `120`   |                                     |
+| argument      | type    | required | default | description                                                                                                                                                                |
+| ------------- | ------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vmName`      | string  | yes      |         | Name of the target virtual machine.                                                                                                                                        |
+| `user`        | string  | yes      |         | Guest account to run as. Marked sensitive, so Swamp redacts it, like the host login.                                                                                       |
+| `password`    | string  | yes      |         |                                                                                                                                                                            |
+| `script`      | string  | yes      |         | PowerShell to run in the guest. Marked sensitive, so Swamp redacts it, but host and guest PowerShell logs can still record it: keep secrets out of scripts.                |
+| `timeoutSec`  | integer | no       | `120`   |                                                                                                                                                                            |
+| `storeOutput` | boolean | no       | `false` | Store the script's bounded output in the exec record. Off by default: guest output can carry secrets or personal data, and only the supplied password is scrubbed from it. |
 
 #### `deleteDisk`
 
@@ -154,23 +175,25 @@ state of the VM.
 #### `delete`
 
 Delete a VM. DESTRUCTIVE: confirmName must exactly equal vmName. Disks are LEFT
-IN PLACE unless deleteDisks is set, matching Hyper-V's default. For a
-differencing VM from createVm, leave disks in place and use deleteDisk on its
-child.
+IN PLACE unless deleteDisks is set, matching Hyper-V's default. With
+deleteDisks, a base image behind a differencing disk makes it refuse
+(base-disk-in-chain) unless allowBaseDisk is set. For a differencing VM, leave
+disks in place and use deleteDisk on its child.
 
-| argument               | type    | required | default | description                                                                                                                                                                                                                                                                                                                |
-| ---------------------- | ------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vmName`               | string  | yes      |         |                                                                                                                                                                                                                                                                                                                            |
-| `confirmName`          | string  | yes      |         | Must exactly equal vmName. Deleting removes the machine and its checkpoints; a vmName arriving from a workflow input is not something to take on trust.                                                                                                                                                                    |
-| `confirmForcePowerOff` | boolean | no       | `false` | Required when the VM is RUNNING. Deleting a running machine cuts its power -- there is no graceful shutdown in this path and the guest filesystem takes the same risk as pulling the plug. Deletion of a running VM is refused unless this is set, so the power-off is a decision rather than a side effect of the delete. |
-| `deleteDisks`          | boolean | no       | `false` | Also delete the VHDX files. Off by default: Hyper-V's own Remove-VM leaves disks behind, and silently destroying them would be a harsher default than the platform's own.                                                                                                                                                  |
+| argument               | type    | required | default | description                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------- | ------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vmName`               | string  | yes      |         |                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `confirmName`          | string  | yes      |         | Must exactly equal vmName. Deleting removes the machine and its checkpoints; a vmName arriving from a workflow input is not something to take on trust.                                                                                                                                                                                                                                                     |
+| `confirmForcePowerOff` | boolean | no       | `false` | Required when the VM is RUNNING. Deleting a running machine cuts its power -- there is no graceful shutdown in this path and the guest filesystem takes the same risk as pulling the plug. Deletion of a running VM is refused unless this is set, so the power-off is a decision rather than a side effect of the delete.                                                                                  |
+| `deleteDisks`          | boolean | no       | `false` | Also delete the VHDX files. Off by default: Hyper-V's own Remove-VM leaves disks behind, and silently destroying them would be a harsher default than the platform's own.                                                                                                                                                                                                                                   |
+| `allowBaseDisk`        | boolean | no       | `false` | With deleteDisks, also delete a base disk the VM's chain leads to. Off by default: a parent is treated as this VM's own only when the child is a checkpoint disk (.avhdx) in the same folder. Any other parent, such as a golden image behind a differencing disk, makes the delete refuse (base-disk-in-chain) before anything is touched. Unattached children of that base are not visible to this check. |
 
 ### Data written
 
 | resource     | lifetime | fields                                                                                                                                                  | description                                                                                               |
 | ------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `image`      | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                               | Windows golden image metadata.                                                                            |
-| `exec`       | infinite | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                           | PowerShell Direct output and status.                                                                      |
+| `exec`       | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                           | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
 | `diskDelete` | infinite | `path`, `vhdType`, `parentPath`                                                                                                                         | Verified removal of one virtual disk.                                                                     |
 | `vmHost`     | infinite | `name`, `logicalProcessorCount`, `memoryCapacityBytes`, `virtualMachinePath`, `vmCount`, `switchCount`                                                  | The Hyper-V host itself: capacity and where it keeps VMs.                                                 |
 | `vm`         | infinite | `name`, `state`, `status`, `generation`, `cpuCount`, `memoryAssignedBytes`, `uptimeSeconds`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs` | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
@@ -190,8 +213,78 @@ globalArguments:
 
 ## Caveats
 
-**Change notes.** VM-only `delete` is fixed in this version. It skips disk
-ownership checks when `deleteDisks` is false.
+**Change notes (2026.12.04.1, breaking).**
+
+- **`createVm` no longer takes `guest`**, and refuses it rather than ignoring
+  it. Use `provisionWindows` for a configured Windows guest. Earlier versions
+  wrote the caller's administrator password into an answer file on the guest
+  disk, in Windows Setup's reversible encoding. Deleting that file after first
+  boot does not remove its bytes, so the password stayed recoverable from the
+  disk. If you provisioned guests with an earlier version, change their
+  administrator password.
+- **`guestExec` stores output only when `storeOutput` is set.** By default the
+  `exec` record holds the exit status and truncation flag, and `exec` records
+  are kept for seven days.
+- An image in use is reported as `image is in use by a VM`, without the
+  host-supplied VM name.
+- **`guestExec`'s `user` is marked sensitive**, like the host login, so Swamp
+  redacts the guest account name.
+- **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
+  refused instead of leaving SSH calls without a usable timeout.
+- **`delete` with `deleteDisks` no longer deletes a base image.** It used to
+  follow a differencing disk to its root and add every parent to the deletion
+  set, so a golden image that no other VM had attached would have gone with the
+  VM. It now refuses with `base-disk-in-chain` before anything is touched,
+  unless `allowBaseDisk` is set. See "Base images".
+- **`delete` names the guard that refused**, such as `shared-disk`,
+  `base-disk-in-chain` or `disk-chain-unreadable`, instead of `unclassified`. A
+  refused delete no longer powers off a running VM first.
+- **`delete` with `deleteDisks` now runs.** Its script was longer than the
+  Windows command line accepts, so `cmd.exe` refused it before PowerShell
+  started, in every earlier version, and the method failed as `unclassified`
+  without touching anything. It is now sent over stdin, and any command too long
+  for an argument is refused locally.
+- **`deleteDisk` on a dynamic base disk no longer reports a completed delete as
+  a failure.** Get-VHD reports "no parent" as an empty `ParentPath`, which the
+  reply check used to reject.
+- **Requests over stdin no longer hang.** Windows OpenSSH did not always pass
+  the end of stdin to PowerShell for requests of about 6 KB and up, so
+  `provisionWindows`, `createVm`, `guestExec` and `delete` could wait until they
+  timed out. The launcher now reads one newline-terminated line.
+
+**Windows guest (`provisionWindows`).** One run creates the VM, boots it, waits
+for first-boot setup, and sets the administrator password:
+
+| field            | required | what it does on the guest                                                                                                                                                                                             |
+| ---------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `os`             | yes      | `"windows"`, the only guest type.                                                                                                                                                                                     |
+| `computerName`   | yes      | Windows computer name, 1–15 characters.                                                                                                                                                                               |
+| `adminPassword`  | yes      | Built-in Administrator password, 14–127 characters. Sensitive: source it from a vault. Set by rotation after setup, never written to a guest file, and never in plain text in any cmdlet's parameters (see Security). |
+| `authorizedKeys` | yes      | Up to 16 unique SSH public keys, written to `administrators_authorized_keys` (SYSTEM and Administrators only).                                                                                                        |
+| `timeZone`       | no       | Windows time zone name, default `UTC`.                                                                                                                                                                                |
+| `enableSsh`      | no       | Default `true`: installs OpenSSH Server if it is missing, starts it with password authentication off, and opens 22/TCP.                                                                                               |
+
+Windows Setup cannot run headless without a password in its answer file, so the
+answer file carries a random one-time password instead. The run then:
+
+1. turns automatic checkpoints off;
+2. starts the VM, and waits for a per-run value the guest publishes over Hyper-V
+   key-value exchange at the start of first-boot setup. The host reads it
+   without logging in, so no failed logon can count toward an account lockout;
+3. logs in with the one-time password over PowerShell Direct, stopping after 3
+   recognised authentication failures or 5 failed attempts of any kind, whatever
+   language the host's errors are in. It refuses to go on if any checkpoint
+   exists;
+4. sets `adminPassword`, proves with a single attempt that the one-time password
+   is rejected, and checks `adminPassword` works;
+5. waits for first-boot setup to report it finished.
+
+If anything fails before step 4 succeeds, the VM and its disk are removed,
+because the one-time password is still valid on that disk. If removal fails, the
+error says so and tells you to delete the VM and its `system.vhdx`. Don't
+checkpoint or copy a guest before `provisionWindows` returns. The run holds this
+behavior's lock for up to `timeoutSec` (default 1200 seconds) plus about five
+minutes for VM creation and cleanup.
 
 **Authentication is public-key only, and left to ssh.** Load an identity the
 target authorizes before running anything here — from an agent, or from your own
@@ -234,8 +327,78 @@ carry sensitive inputs over SSH stdin using a fixed launcher.
 
 **What is written.** Inventory and lifecycle records include capacity, state,
 checkpoint metadata, and virtual disk paths. PowerShell Direct stores the
-supplied script's bounded output and exit status. Treat guest output as
-sensitive if the script reads private data.
+supplied script's exit status, and its bounded output only when `storeOutput` is
+set. Stored output can hold secrets or personal data the script read; only the
+supplied password is scrubbed from it. `exec` records are kept for seven days.
+`guestExec` runs the PowerShell you give it, as the user you give it: treat it
+as remote code execution on the guest. Its `script` argument is marked
+sensitive, as are its `user` and `password` and `provisionWindows`'s whole
+`guest` object, so Swamp redacts them wherever it records arguments. That
+redaction covers Swamp only, not Windows: the script's text reaches PowerShell
+as a cmdlet argument on the host and as a script block in the guest, so Windows
+logging can record it (see below). Keep secrets out of scripts where you can.
+
+**Guest passwords.** `provisionWindows` never writes `adminPassword` into a
+guest file. The one-time password it does write, in the answer file, is rotated
+away and proven rejected before the method succeeds; a run that fails before
+then removes the VM and its disk (see the accepted trade-off below for when that
+cleanup fails). Both passwords, and `guestExec`'s `password`, travel only as
+request data on SSH stdin, never in script text, so script-block logging cannot
+capture them.
+
+They are also kept out of every cmdlet's parameters in plain text, which is what
+host module logging (event 4103) records; a cmdlet that takes a credential gets
+a SecureString, which the log shows only as its type. The launcher parses each
+request with .NET and removes the password-bearing fields (`password`,
+`adminPassword`, `otp` and `unattend`, whose answer file holds the one-time
+password) before the one cmdlet that reads the request, `ConvertFrom-Json`, sees
+it. It then re-attaches them through .NET. Credentials are built with .NET, the
+answer file is written with .NET, and only a SecureString crosses to the guest.
+Unit tests prove this against the code; it has not yet been observed on a host.
+
+A `guestExec` script is exposed more widely than the passwords. On the host, the
+launcher's `ConvertFrom-Json` and `Invoke-Command -ArgumentList` both carry its
+text, so module logging records it there. In the guest, it runs as a script
+block, so script-block logging (event 4104) can record it. Windows PowerShell
+also logs script blocks it judges suspicious as warning-level 4104 events even
+when script-block logging is not configured. Treat both machines' PowerShell
+logs as able to hold any script you run.
+
+**Accepted by the operator.** Seven trade-offs are deliberate and accepted:
+
+- **The one-time password is on the guest disk.** Unattended Windows setup reads
+  it from the answer file, and deleting that file does not erase its bytes. Once
+  `provisionWindows` succeeds it is useless: rotated away and proven rejected.
+  If setup fails before rotation, the method removes the VM and its disk. **If
+  that cleanup also fails**, the failure message says the disk was left, or the
+  VM was turned off or left running, and that disk still holds a working
+  administrator password. Delete the VM and its `system.vhdx` before anything
+  else can read the disk.
+- Output stored with `guestExec`'s opt-in `storeOutput` can hold secrets or
+  personal data the script read.
+- Resource IDs and tags expose the login user, host address and VM, switch,
+  checkpoint and path names (see "What the identifiers themselves reveal").
+- **ssh chooses the key.** Authentication is restricted to public keys, but
+  which of your keys ssh offers is left to your ssh agent and configuration, so
+  the model cannot guarantee it uses only the one you intend. To pin it, run
+  swamp with an ssh agent or configuration that holds only the intended identity
+  for this host (see "Authentication is public-key only, and left to ssh").
+- **Disk deletion has a time-of-check window.** Disk ownership is checked before
+  `Remove-VM` and again just before each file is deleted, but another VM can
+  attach a disk between the last check and the deletion. It can be narrowed over
+  SSH, not closed (see "Shared disks are refused, but the check cannot be
+  atomic").
+- **Names you pass in appear in errors and logs.** VM and checkpoint names from
+  your arguments are named in error messages and log lines, so they reach
+  retained run records and any log system those feed. They are already in
+  resource IDs and tags; remote output is never echoed (see "Caller-supplied
+  names appear in errors and logs; remote output does not").
+- **Windows can log a `guestExec` script.** Swamp redacts the `script` argument,
+  but host module logging (event 4103) and guest script-block logging
+  (event 4104) can record its full text, and Windows logs suspicious script
+  blocks even when script-block logging is off. Keep secrets out of scripts, and
+  treat both machines' PowerShell logs as able to hold any script you run (see
+  "Guest passwords").
 
 **What the identifiers themselves reveal.** Resource IDs are not opaque. Each is
 built as `<kind>--<target>--<name>[--<name>]-<sha256>`, where `<target>` is the
@@ -311,20 +474,61 @@ two files. A residual window remains: another VM can attach a disk between the
 last check and the delete. Over SSH that window can be narrowed, not closed, and
 it is stated here rather than papered over.
 
+**Base images are refused.** A chain does not only lead to storage the VM owns.
+With `deleteDisks`, a parent counts as the VM's own only when the child is a
+checkpoint disk (`.avhdx`) in the same folder, which is how Hyper-V makes them.
+Any other parent, such as the golden image behind a differencing disk from
+`createVm` or `provisionWindows`, makes `delete` refuse with
+`base-disk-in-chain` before the VM is powered off or removed. `allowBaseDisk`
+lets the base go too, but nothing here can see a base's unattached children, so
+prefer this sequence:
+
+1. `delete` with `deleteDisks: false`;
+2. `deleteDisk` on the VM's own `.vhdx`;
+3. only for an orphan base, after checking that no disk names it as a parent and
+   no VM has it attached: `deleteDisk` with `allowBaseDisk: true`.
+
+**Every refusal is named.** Before `Remove-VM`, each guard in `delete` fails
+with a fixed verdict: `vm-not-unique`, `vm-running-unconfirmed`,
+`power-off-failed`, `disk-chain-too-deep`, `disk-chain-unreadable`,
+`base-disk-in-chain`, `shared-disk`, `disk-attached-twice`, or
+`pre-check-failed` for anything else. `remove-vm-failed` means `Remove-VM`
+itself failed. Only the verdict leaves the host.
+
+**After `delete`, run `discover` before trusting other records.** Swamp treats a
+method named `delete` as deleting the whole behavior's resources, so a
+successful `delete` of one VM marks every `vm`, `vmHost`, `vmSwitch` and
+`diskDelete` record of that behavior as deleted. On the host only the named VM
+is removed. Until the next `discover`, an expression such as `data.latest(...)`
+for another VM can read a record marked deleted. This is true of earlier
+versions too.
+
 **Names must identify one object.** PowerShell's `-Name` parameters accept
 wildcards, so `*` is a well-formed argument that means _every_ machine. Every
-name this model accepts is refused if it contains `*`, `?`, `[` or `]`, along
-with control characters and surrounding whitespace. Without that, the
-confirmation guards above would be satisfiable by passing a wildcard twice —
-which confirms nothing, on every VM at once.
+name this model accepts is refused if it contains `*`, `?`, `[` or `]`, or the
+backtick that escapes them, along with control characters and surrounding
+whitespace. Without that, the confirmation guards above would be satisfiable by
+passing a wildcard twice — which confirms nothing, on every VM at once. Hyper-V
+also matches names regardless of case, so a host can hold two VMs whose names
+differ only in case. Every method that targets a VM by name counts the matches
+and refuses unless there is exactly one, then acts on that VM object or its ID,
+never on the name again. The same rule applies to names read from the host: if a
+VM, switch or checkpoint there has a name with one of these characters,
+`discover` and the checkpoint methods for that VM fail rather than report it.
+Rename it on the host.
 
 **Verification, not exit codes.** `start`, `stop`, and `checkpoint` read the
 resulting state back rather than trusting the cmdlet's exit status, and the
-responses are parsed against declared schemas rather than cast. A required field
-that is absent, or a collection that is missing rather than empty, is an error —
-not "zero found". `delete` reconciles the disk-removal results against the
-number of disks the host reported, because a proof that went missing is not a
-proof of success.
+responses are parsed against declared schemas rather than cast. Every reply from
+the host, success or failure, in every method, is parsed whole against one
+closed schema before any field is read: an unknown key, a missing key or a
+wrongly typed value is a protocol error, never a defaulted outcome. Methods
+whose effect a read-back proves (`start`, `stop` and the checkpoint methods)
+still parse their own reply, a fixed done marker. A required field that is
+absent, or a collection that is missing rather than empty, is an error — not
+"zero found". `delete` reconciles the disk-removal results against the number of
+disks the host reported, because a proof that went missing is not a proof of
+success.
 
 See [SECURITY.md](https://github.com/jpisgeek/slog-bog/blob/main/SECURITY.md)
 for the release gates every version passes before it reaches the registry.

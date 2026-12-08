@@ -94,6 +94,34 @@ jobs:
             deno test $perms ${DENO_IGNORE:+"$DENO_IGNORE"} "$d/"
           done
 
+      - name: real disposable Caddy and systemd integration
+        run: |
+          # An empty GitHub-hosted VM only; the script refuses preexisting
+          # Caddy resources. It never targets the publisher's live proxy.
+          mkdir "$RUNNER_TEMP/caddy-binary"
+          curl --fail --location --silent --show-error \
+            https://github.com/caddyserver/caddy/releases/download/v2.11.7/caddy_2.11.7_linux_amd64.tar.gz \
+            -o "$RUNNER_TEMP/caddy-binary/caddy.tar.gz"
+          echo "727b91701a392de6ebc5027509f548bf39979e5216340d0faed8fa5e69c84f8b  $RUNNER_TEMP/caddy-binary/caddy.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/caddy-binary/caddy.tar.gz" -C "$RUNNER_TEMP/caddy-binary" caddy
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            python3 scripts/test-caddy-systemd.py --disposable-hosted-runner "$RUNNER_TEMP/caddy-binary/caddy"
+
+      - name: fixed evidence schema compatibility
+        run: |
+          # Swamp externalizes Zod; a fresh scorer and an installed consumer
+          # need not use the same minor. Neither may silently discard raw keys.
+          printf '{"imports":{"npm:zod@4":"npm:zod@4.4.3"}}\n' > "$RUNNER_TEMP/zod-installed.json"
+          deno test --import-map "$RUNNER_TEMP/zod-installed.json" documentation-evidence/ inventory-coverage/
+          deno test --unsafe-proto documentation-evidence/ inventory-coverage/
+
+      - name: release evidence boundary regressions
+        run: |
+          # The synthetic repos intentionally execute the helper cached-only.
+          # A fresh runner needs its pinned tooling dependencies prepared first.
+          deno cache scripts/content-hash.ts
+          python3 -m unittest discover -s tests -p committed_reviews_test.py
+
       - name: every extension has tests
         run: |
           missing=""

@@ -49,6 +49,7 @@ async function lines(extra: string[]): Promise<string[]> {
       "run",
       "-q",
       "--allow-read",
+      "--allow-run",
       join(here, "content-hash.ts"),
       manifestPath!,
       ...extra,

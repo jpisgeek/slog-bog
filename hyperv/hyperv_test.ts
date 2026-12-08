@@ -9,6 +9,7 @@
  * methods) stay unexported and are proven against the live host instead.
  */
 import {
+  assert,
   assertEquals,
   assertStringIncludes,
   assertThrows,
@@ -28,6 +29,7 @@ import {
   encodeCommand,
   frameParts,
   GlobalArgsSchema,
+  GuestExecArgsSchema,
   matchCheckpoints,
   MAX_OUTPUT_BYTES,
   num,
@@ -1001,7 +1003,8 @@ Deno.test("disk ownership fails closed, in the script that decides it", async ()
   );
   // An unreadable chain or an over-long one must refuse, never fall back
   // to treating an unreadable parent as "no parent".
-  assertStringIncludes(src, "refusing to judge disk ownership");
+  assertStringIncludes(src, 'throw "hyperv-delete:disk-chain-unreadable"');
+  assertStringIncludes(src, 'throw "hyperv-delete:disk-chain-too-deep"');
   assertEquals(src.includes("catch { $next = $null }"), false);
 });
 
@@ -1015,9 +1018,9 @@ Deno.test("a self-duplicate disk is refused before anything is removed", async (
   const src = await Deno.readTextFile(
     new URL("./hyperv.ts", import.meta.url),
   );
-  assertStringIncludes(src, "attached to this VM more than once");
+  assertStringIncludes(src, "hyperv-delete:disk-attached-twice");
   // Both refusals must precede the removal, not follow it.
-  const guard = src.indexOf("attached to this VM more than once");
+  const guard = src.indexOf("hyperv-delete:disk-attached-twice");
   const removal = src.indexOf("Remove-VM -VM $vm -Force");
   assertEquals(guard < removal && guard !== -1, true);
 });
@@ -1313,7 +1316,7 @@ Deno.test("VM-only delete has no disk ownership or duplicate checks", () => {
   assertStringIncludes(script, "diskCount = 0");
 });
 
-Deno.test("disk deletion matches the exact pre-fix main script", async () => {
+Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)", async () => {
   const script = renderDeleteScript({
     vmName: "fixture-win01",
     confirmName: "fixture-win01",
@@ -1322,7 +1325,7 @@ Deno.test("disk deletion matches the exact pre-fix main script", async () => {
   });
   assertEquals(
     await sha256Hex(script),
-    "262c48e30ce23e3b6e8182537ad7b082ca4655d68dc7a798ff5985cda636cebc",
+    "b13e2332f6a73dbc32be097d4882a489f088e76fccacaa638ac9265490ad9a83",
   );
 });
 
@@ -1382,4 +1385,27 @@ Deno.test("failed VM creation removes only the empty directory it created", () =
     "@([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0",
   );
   assertStringIncludes(rollback, "[IO.Directory]::Delete($folder, $false)");
+});
+
+Deno.test("the global timeout is bounded so every SSH call has a finite deadline", () => {
+  assertEquals(
+    GlobalArgsSchema.parse({ host: "h", user: "u", timeoutSec: 3600 })
+      .timeoutSec,
+    3600,
+  );
+  for (const bad of [0, -1, 3601, 1e9, Number.MAX_SAFE_INTEGER, 1.5]) {
+    assertThrows(() =>
+      GlobalArgsSchema.parse({ host: "h", user: "u", timeoutSec: bad })
+    );
+  }
+  // The largest per-call override any method passes (provisionWindows: its
+  // own 1800 maximum plus 300) also stays within the global bound.
+  const max = GlobalArgsSchema.shape.timeoutSec.unwrap().maxValue;
+  assertEquals(max, 3600);
+  assert(1800 + 300 <= max!);
+});
+
+Deno.test("guestExec's user is sensitive, like the host login", () => {
+  assertEquals(GuestExecArgsSchema.shape.user.meta()?.sensitive, true);
+  assertEquals(GlobalArgsSchema.shape.user.meta()?.sensitive, true);
 });
