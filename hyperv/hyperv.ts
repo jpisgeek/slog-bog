@@ -388,7 +388,9 @@ const VmSchema = z.object({
   cpuCount: z.number().int().nullable(),
   memoryAssignedBytes: z.number().nullable(),
   uptimeSeconds: z.number().nullable(),
-  diskPath: z.string().optional(),
+  // Nullable as well as optional: VmResultRecord, which createVm and
+  // provisionWindows write here, reports a VM without a disk as null.
+  diskPath: z.string().nullable().optional(),
   parentPath: z.string().nullable().optional(),
   ipv4: z.ipv4().optional(),
   heartbeat: z.string().optional(),
@@ -918,6 +920,7 @@ export async function runPowerShell(
     }
   }
   const timedOut = AbortSignal.timeout((g.timeoutSec + 10) * 1000);
+  // swamp-quality-ignore deno-command: ssh is the only transport to the Hyper-V host; the argv comes from sshArgs (fixed options, no shell), and the program name is a literal
   const cmd = new Deno.Command("ssh", {
     args: request?.argv ?? sshArgs(g, encodeCommand(ps)),
     stdin: request ? "piped" : "null",
@@ -3442,6 +3445,78 @@ async function deleteVm(args: z.infer<typeof DeleteArgsSchema>, ctx: Ctx) {
  * accept the first half should not accept the resource records either, and
  * that is the operator-decision the README already asks them to make.
  */
+/** Methods that change the host or a guest; the live check runs before these. */
+export const MUTATING_METHODS = [
+  "buildWindowsImage",
+  "createVm",
+  "provisionWindows",
+  "guestExec",
+  "deleteDisk",
+  "start",
+  "stop",
+  "checkpoint",
+  "restoreCheckpoint",
+  "removeCheckpoint",
+  "delete",
+] as const;
+
+/**
+ * The host-answers pre-flight check: one short, read-only call. A failure
+ * reports the classified reason runPowerShell gives, which carries no host
+ * text, and never the host or user.
+ */
+export async function hostAnswersCheck(
+  globalArgs: Record<string, unknown>,
+): Promise<{ pass: boolean; errors?: string[] }> {
+  const g = GlobalArgsSchema.safeParse(globalArgs);
+  if (!g.success) {
+    return { pass: false, errors: ["global arguments are not valid"] };
+  }
+  try {
+    const out = await runPowerShell(
+      { ...g.data, timeoutSec: Math.min(g.data.timeoutSec, 30) },
+      "@(Get-VMHost).Count",
+      new AbortController().signal,
+    );
+    if (out.trim() === "1") return { pass: true };
+    return {
+      pass: false,
+      errors: ["the host did not report exactly one Hyper-V host"],
+    };
+  } catch (e) {
+    const why = e instanceof Error ? e.message : "unknown failure";
+    return { pass: false, errors: [`the Hyper-V host did not answer: ${why}`] };
+  }
+}
+
+/**
+ * Log a method's start, its end and a failure, at info and warning.
+ *
+ * Only the method name and a record count are logged: never arguments, names,
+ * paths or remote text, which can identify private infrastructure or carry
+ * secrets. A method that has more to say logs it itself.
+ */
+export function logged<A>(
+  method: string,
+  fn: (input: A, ctx: Ctx) => Promise<unknown[]>,
+): (input: A, ctx: Ctx) => Promise<unknown[]> {
+  return async (input, ctx) => {
+    ctx.logger.info("{method}: starting", { method });
+    let handles: unknown[];
+    try {
+      handles = await fn(input, ctx);
+    } catch (e) {
+      ctx.logger.warning("{method}: failed", { method });
+      throw e;
+    }
+    ctx.logger.info("{method}: finished, {records} record(s) written", {
+      method,
+      records: handles.length,
+    });
+    return handles;
+  };
+}
+
 /**
  * The model: read-only collection, plus lifecycle methods that mutate and are
  * guarded. Resource lifetimes are `infinite` with garbage collection rather
@@ -3452,6 +3527,44 @@ export const model = {
   type: "@jpisgeek/hyperv",
   version: "2026.12.04.1",
   globalArguments: GlobalArgsSchema,
+  /**
+   * Swamp runs these before the methods named in appliesTo. Checks receive
+   * the global arguments but not a method's own arguments, so the guards on a
+   * target (confirmName, exactly one match, no wildcard, no shared or base
+   * disk) stay inside each method, before it changes anything.
+   */
+  checks: {
+    "host-answers": {
+      description: "The Hyper-V host answers over SSH and reports exactly " +
+        "one Hyper-V host, before a method that changes it starts. Skip " +
+        "with --skip-check-label live.",
+      labels: ["live"],
+      appliesTo: [...MUTATING_METHODS],
+      execute: (context: { globalArgs: Record<string, unknown> }) =>
+        hostAnswersCheck(context.globalArgs),
+    },
+  },
+
+  /**
+   * Migrations of stored global arguments, applied once per instance by Swamp.
+   *
+   * 2026.12.04.1 caps timeoutSec at 3600; 2026.11.25.1 accepted any positive
+   * integer. A larger stored number is clamped to 3600, the most any SSH call
+   * may now take. Anything else, including a value that is not a plain number,
+   * is left exactly as it was.
+   */
+  upgrades: [
+    {
+      toVersion: "2026.12.04.1",
+      description: "Cap timeoutSec at 3600 seconds",
+      upgradeAttributes: (
+        old: Record<string, unknown>,
+      ): Record<string, unknown> =>
+        typeof old.timeoutSec === "number" && old.timeoutSec > 3600
+          ? { ...old, timeoutSec: 3600 }
+          : old,
+    },
+  ],
 
   resources: {
     image: {
@@ -3506,73 +3619,73 @@ export const model = {
     buildWindowsImage: {
       description: "Build a generic Windows image from an exact ISO edition.",
       arguments: BuildImageArgsSchema,
-      execute: buildWindowsImage,
+      execute: logged("buildWindowsImage", buildWindowsImage),
     },
     createVm: {
       description:
         "Create a stopped Generation 2 VM from a Windows image, with no guest setup. For a configured Windows guest use provisionWindows. For a differencing child, leave disks in place when deleting the VM, then remove only its child with deleteDisk.",
       arguments: CreateBareVmArgsSchema,
-      execute: createVm,
+      execute: logged("createVm", createVm),
     },
     provisionWindows: {
       description:
         "Create, boot and configure a Windows guest in one run. Setup uses a random one-time administrator password, rotated to adminPassword and proven rejected before success; adminPassword is never written to a guest file or passed to a cmdlet in plain text. A failure before rotation removes the VM and its disk; if that cleanup fails, the disk holds a working one-time password and must be deleted.",
       arguments: ProvisionWindowsArgsSchema,
-      execute: provisionWindows,
+      execute: logged("provisionWindows", provisionWindows),
     },
     waitReady: {
       description: "Wait for heartbeat, IPv4, and the optional TCP port.",
       arguments: WaitReadyArgsSchema,
-      execute: waitReady,
+      execute: logged("waitReady", waitReady),
     },
     guestExec: {
       description: "Execute a PowerShell script inside the VM. Output is " +
         "stored only when storeOutput is set.",
       arguments: GuestExecArgsSchema,
-      execute: guestExec,
+      execute: logged("guestExec", guestExec),
     },
     deleteDisk: {
       description: "Remove one unattached disk after exact confirmation.",
       arguments: DeleteDiskArgsSchema,
-      execute: deleteDisk,
+      execute: logged("deleteDisk", deleteDisk),
     },
     discover: {
       description: "Read-only sweep of the Hyper-V host, its VMs, and its " +
         "virtual switches. Writes one resource each and never mutates.",
       arguments: DiscoverArgsSchema,
-      execute: discover,
+      execute: logged("discover", discover),
     },
     start: {
       description: "Start a VM. No-op if already running; verifies by " +
         "reading the state back rather than trusting the cmdlet's exit.",
       arguments: VmNameArgs,
-      execute: start,
+      execute: logged("start", start),
     },
     stop: {
       description: "Stop a VM. Graceful by default, which needs the guest's " +
         "Shutdown integration service responding. force cuts power instead " +
         "and risks the guest filesystem; it warns when used.",
       arguments: StopArgsSchema,
-      execute: stop,
+      execute: logged("stop", stop),
     },
     checkpoint: {
       description: "Take a checkpoint. Verifies the checkpoint actually " +
         "appeared afterwards -- a zero exit is not proof it exists.",
       arguments: CheckpointArgsSchema,
-      execute: checkpoint,
+      execute: logged("checkpoint", checkpoint),
     },
     restoreCheckpoint: {
       description: "Roll a VM back to a checkpoint. DESTRUCTIVE: everything " +
         "since that checkpoint is discarded, silently and with no undo, so " +
         "confirmDiscardSince must repeat the checkpoint name.",
       arguments: RestoreArgsSchema,
-      execute: restoreCheckpoint,
+      execute: logged("restoreCheckpoint", restoreCheckpoint),
     },
     removeCheckpoint: {
       description: "Delete a checkpoint, merging its differencing disk. " +
         "Does not change the running state of the VM.",
       arguments: RemoveCheckpointArgsSchema,
-      execute: removeCheckpoint,
+      execute: logged("removeCheckpoint", removeCheckpoint),
     },
     delete: {
       description: "Delete a VM. DESTRUCTIVE: confirmName must exactly " +
@@ -3582,7 +3695,7 @@ export const model = {
         "allowBaseDisk is set. For a differencing VM, leave disks in place " +
         "and use deleteDisk on its child.",
       arguments: DeleteArgsSchema,
-      execute: deleteVm,
+      execute: logged("delete", deleteVm),
     },
   },
 };

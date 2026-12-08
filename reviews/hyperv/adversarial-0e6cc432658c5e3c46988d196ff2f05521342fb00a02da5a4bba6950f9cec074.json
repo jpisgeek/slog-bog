@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/hyperv",
+  "version": "2026.12.04.1",
+  "reviewedAt": "2026-12-08T16:50:00Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "host and user are sensitive and documented as vault-sourced. Guest passwords (adminPassword, guestExec password) are sensitive, and the whole provisionWindows guest object and guestExec script are sensitive. Secrets travel only as request data on SSH stdin, are lifted out before ConvertFrom-Json and re-attached with a .NET call, so no cmdlet parameter binding (event 4103) sees them. Authentication is SSH public key with strict host-key checking; the extension stores no credential. Residual exposures are recorded as operator decisions in the README and the gate-6 verdict (one-time password on the guest disk, stored output, guestExec script logging)."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Every method is wrapped by logged(): info on start, info on finish with a record count, warning on failure, all with structured placeholders ({method}, {records}). This review found six methods without entry or completion logs; the wrapper fixes that. The wrapper logs only the method name and a count, never arguments, names, paths or remote text; tested with a secret argument. Methods that log more (discover counts, start/stop state changes, checkpoint and delete outcomes) use the caller's VM and checkpoint names, an accepted operator decision. No log carries a secret, host address or remote text."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Every remote reply is parsed whole with a closed schema before any write; a mismatch throws before writeResource. Remote failures are classified to fixed codes (classifyRemote), including every delete refusal by name, so no host text reaches the error. Timeouts and the caller's cancellation are separate signals. A command too long for the Windows command line is refused locally before ssh starts."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "318 Deno tests. All 13 methods run end to end through their real execute handlers with Deno.Command replaced by a fake ssh (hyperv_boundary_test.ts): valid replies are accepted and written, and every reply with an unknown key, a missing key or a wrong type is refused without writing. Also covered: rendered PowerShell (pinned by hash), the stdin launcher's framing and secret handling, every delete refusal's classification, the upgrade, vm schema-write conformance, the logging wrapper and the host-answers check (pass, wrong count, connection failure, invalid arguments never reaching ssh). New tests were mutation-checked. Live host runs on a Windows Server 2025 Hyper-V host on 2026-12-07 and 2026-12-08 covered discover, provisionWindows, guestExec (24 KB scripts), delete refusals, deleteDisk and the live check. Tests use their own context and fakes rather than createModelTestContext."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "start and stop succeed when the VM is already in the target state. discover is read-only. createVm and provisionWindows refuse an existing VM name, and a failure before rotation removes the VM and its disk (if that cleanup fails, the README says the disk must be deleted). delete and deleteDisk refuse rather than guess: a missing disk is disk-missing, a shared or base disk is refused before anything is touched, and a refused delete never powers off a running VM first."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "No HTTP API. The contract is PowerShell output over SSH: one JSON envelope per call, parsed with closed (.strict) schemas, bounded sizes and known enums; .NET forms (TimeSpan, /Date()/ and Get-VHD's empty ParentPath) are normalised explicitly. Output streams are read against a byte cap."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Each ssh child has a hard timeout and the caller's abort signal; stdout and stderr are read against a byte cap and the child is killed on overflow. stdin is written once and closed. buildWindowsImage removes a partial output image in a finally block; the guest's first-boot script removes the answer file and itself after use."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "The published files are LICENSE, README.md, hyperv.ts and manifest.yaml. The README and examples use example hostnames and placeholder paths; no real address, host name or account appears. This round adds an upgrade entry, the logging wrapper, the host-answers check, a schema nullability fix, a quality acceptance comment and README notes; gate 6 reviews the new content hash."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "No .passthrough() or .loose(). Remote replies use .strict() schemas. Mechanical schema-write check, by reading every writeResource site: vmHost, vm (discover, createVm, provisionWindows, waitReady), vmSwitch, checkpoint, diskDelete, image and exec match their resource schemas. One mismatch was found and fixed here: VmResultRecord (createVm, provisionWindows) allows diskPath null but the vm resource schema did not; it is now nullable, with a test."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "Every resource sets lifetime and garbageCollection: exec 7d (output can hold sensitive data), the rest infinite with 10 or 20 versions kept, because inventory and deletion records are worth keeping."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "pass",
+      "note": "Create (createVm, provisionWindows, buildWindowsImage, checkpoint), read and sync (discover), state changes (start, stop, restoreCheckpoint) and delete (delete, deleteDisk, removeCheckpoint). VM settings are not updated in place by design. Known Swamp interaction, documented in the README: a successful delete marks every record of the behavior deleted until the next discover."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "A labelled live check, host-answers, runs before the 11 methods that change the host or a guest (appliesTo), and is skippable with --skip-check-label live. It makes one short read-only call and fails unless exactly one Hyper-V host reports; its errors carry only the classified reason. Verified on the host: it passes, it stops a run against an unreachable address before the method starts, and the label skips it. Swamp checks do not receive a method's own arguments, so the target guards (confirmName and confirmPath, exactly one match, no wildcard, confirmForcePowerOff, no shared or base disk) stay inside each method and run before it changes anything. Swamp validates the global arguments before checks run, so no separate policy check repeats that."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "Instance names come from resourceId: a readable prefix plus a SHA-256 over the target (user, host, port) and the object's names, so the same VM name on two hosts never collides. exec names add a random UUID per run. vm is written by discover, createVm, provisionWindows and waitReady with shapes that all parse under the vm schema."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "The only read-back is buildWindowsImage reading its prior image record through ctx.readResource and validating it before use. No direct dataRepository access."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "upgrades has one entry to 2026.12.04.1: a stored timeoutSec over 3600 (the new cap) is clamped to 3600; anything else, including an expression, is returned unchanged. Pure, tested. The other breaking changes are in method arguments (createVm no longer takes guest), which an upgrade of global arguments cannot repair; the README change notes list them."
+    }
+  ]
+}

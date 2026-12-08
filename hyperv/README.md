@@ -230,7 +230,9 @@ globalArguments:
 - **`guestExec`'s `user` is marked sensitive**, like the host login, so Swamp
   redacts the guest account name.
 - **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
-  refused instead of leaving SSH calls without a usable timeout.
+  refused instead of leaving SSH calls without a usable timeout. An existing
+  behavior that stores a larger number is lowered to 3600 by Swamp's upgrade the
+  first time it runs on this version.
 - **`delete` with `deleteDisks` no longer deletes a base image.** It used to
   follow a differencing disk to its root and add every parent to the deletion
   set, so a golden image that no other VM had attached would have gone with the
@@ -251,6 +253,15 @@ globalArguments:
   the end of stdin to PowerShell for requests of about 6 KB and up, so
   `provisionWindows`, `createVm`, `guestExec` and `delete` could wait until they
   timed out. The launcher now reads one newline-terminated line.
+- **A pre-flight check confirms the host answers.** Before a method that changes
+  the host or a guest, the `host-answers` check (label `live`) makes one short
+  read-only call and stops the run if the host does not report exactly one
+  Hyper-V host. `discover` and `waitReady` skip it. Skip it with
+  `--skip-check-label live`.
+- **Every method logs its start and end**, and a failure, with only the method
+  name and a record count.
+- **`createVm` and `provisionWindows` can record a VM without a disk.** The `vm`
+  record accepted a missing `diskPath` but not a null one.
 
 **Windows guest (`provisionWindows`).** One run creates the VM, boots it, waits
 for first-boot setup, and sets the administrator password:
