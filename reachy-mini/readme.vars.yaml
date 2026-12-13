@@ -21,8 +21,12 @@ example: |
   #
   # Writes are off by default. To allow a wake and sleep cycle:
   #   writesEnabled: true
+  #   expectedHardwareId: <your robot's hardware_id>   # required with writes
   #   allowedWrites: [setMotorMode:enabled, move:wake_up, move:goto_sleep,
   #                   setMotorMode:disabled, moveStop]
+  # Read the hardware_id once from the robot (it stays the same across
+  # reboots and OS reinstalls):
+  #   curl http://<robot-ip>:8000/api/daemon/hardware-id
   # Each run passes the same entry as its approval. Watch the robot.
   # 1. Motors first (a move is refused while the motors are off):
   #   swamp model method run robot setMotorMode --input mode=enabled \
@@ -181,7 +185,20 @@ security: >-
   exported Swamp data.
 
 
-  **Accepted by the operator (operator decision, 2026-12-12 US Eastern time, 2026-12-13 UTC).** Two
+  **Identity pin.** With `writesEnabled: true`, `expectedHardwareId` is
+  required. Every write method (`move`, `moveStop`, `setMotorMode`, the off
+  switch included) first reads `/api/daemon/status` and refuses unless the
+  reply is a daemon status (`type: daemon_status`) whose `hardware_id`
+  equals `expectedHardwareId`. A missing `hardware_id` refuses too. This
+  pins writes to one robot if its address moves to another device; it is
+  not cryptographic proof, because the daemon has no authentication and a
+  device on the network can claim any `hardware_id`. Records store only
+  `deviceIdSha256`, the first 12 hex characters of the SHA-256 of the
+  matched value; refusal errors show only that hash of what the robot
+  reported, never the value. `status` does not need the pin.
+
+
+  **Accepted by the operator (operator decision, 2026-12-12 US Eastern time, 2026-12-13 UTC).** These
   trade-offs are deliberate and accepted:
   - **Plain HTTP opt-in.** `allowInsecureHttp: true` allows unencrypted,
     unauthenticated status traffic to a robot on a private network, because
@@ -190,3 +207,11 @@ security: >-
     OpenAPI requires for its route, with the right types. Extra fields are
     allowed and dropped, and `backend_status` is checked as an object or null
     only, so the model keeps working when the daemon adds fields.
+  - **A sent write finishes.** Once a write request is sent, cancelling the
+    run does not abandon it; it finishes within its 5-second timeout, so a
+    command is never left half-sent.
+  - **Address plus hardware_id pin, no cryptographic identity.** The
+    destination is a private IP address and writes are pinned to
+    `expectedHardwareId`. Neither proves the device is genuine; a device on
+    the robot's network could impersonate it. Control address assignment
+    (a DHCP reservation) and the network.

@@ -7,7 +7,8 @@ description: >
   methods that are off by default: wake up, go to sleep, play an allowlisted
   recorded move, stop running moves, and set the motor mode. Each write needs
   writesEnabled, an exact allowedWrites entry and a matching per-run approval,
-  and checks live preconditions first; a move also needs the motors enabled.
+  checks live preconditions first, and is pinned to the robot's hardware_id
+  (expectedHardwareId); a move also needs the motors enabled.
   A sent move means the daemon accepted it, not that it completed. Status
   stores named scalar fields,
   including the configured baseUrl (the robot's IP address and port), and

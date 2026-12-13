@@ -23,12 +23,13 @@ swamp extension pull @jpisgeek/reachy-mini
 
 ### Arguments
 
-| argument            | type            | required | default | description                                                                      |
-| ------------------- | --------------- | -------- | ------- | -------------------------------------------------------------------------------- |
-| `baseUrl`           | string          | yes      |         | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address |
-| `allowInsecureHttp` | boolean         | no       | `false` | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only) |
-| `writesEnabled`     | boolean         | no       | `false` | Master switch for move, moveStop and setMotorMode. Off by default                |
-| `allowedWrites`     | array of string | no       | `[]`    | Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled         |
+| argument             | type            | required | default | description                                                                                |
+| -------------------- | --------------- | -------- | ------- | ------------------------------------------------------------------------------------------ |
+| `baseUrl`            | string          | yes      |         | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address           |
+| `allowInsecureHttp`  | boolean         | no       | `false` | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)           |
+| `writesEnabled`      | boolean         | no       | `false` | Master switch for move, moveStop and setMotorMode. Off by default                          |
+| `allowedWrites`      | array of string | no       | `[]`    | Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled                   |
+| `expectedHardwareId` | string          | no       |         | The robot's hardware_id (GET /api/daemon/hardware-id). Required when writesEnabled is true |
 
 ### Methods
 
@@ -74,7 +75,7 @@ allowedWrites and approved=setMotorMode:<mode>
 | resource | lifetime | fields                                                                                                                                                                                    | description                                                                                                           |
 | -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `status` | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt` | Allowlisted scalar status fields from one status read                                                                 |
-| `action` | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                           | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop |
+| `action` | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `deviceIdSha256`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`         | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop |
 
 ## Example
 
@@ -91,8 +92,12 @@ globalArguments:
 #
 # Writes are off by default. To allow a wake and sleep cycle:
 #   writesEnabled: true
+#   expectedHardwareId: <your robot's hardware_id>   # required with writes
 #   allowedWrites: [setMotorMode:enabled, move:wake_up, move:goto_sleep,
 #                   setMotorMode:disabled, moveStop]
+# Read the hardware_id once from the robot (it stays the same across
+# reboots and OS reinstalls):
+#   curl http://<robot-ip>:8000/api/daemon/hardware-id
 # Each run passes the same entry as its approval. Watch the robot.
 # 1. Motors first (a move is refused while the motors are off):
 #   swamp model method run robot setMotorMode --input mode=enabled \
@@ -240,8 +245,19 @@ allowlist, so do not use personal or private names. Status records are kept for
 30 days (up to 200 versions) and action records for 90 days (up to 500). Review
 them before you share or publish exported Swamp data.
 
+**Identity pin.** With `writesEnabled: true`, `expectedHardwareId` is required.
+Every write method (`move`, `moveStop`, `setMotorMode`, the off switch included)
+first reads `/api/daemon/status` and refuses unless the reply is a daemon status
+(`type: daemon_status`) whose `hardware_id` equals `expectedHardwareId`. A
+missing `hardware_id` refuses too. This pins writes to one robot if its address
+moves to another device; it is not cryptographic proof, because the daemon has
+no authentication and a device on the network can claim any `hardware_id`.
+Records store only `deviceIdSha256`, the first 12 hex characters of the SHA-256
+of the matched value; refusal errors show only that hash of what the robot
+reported, never the value. `status` does not need the pin.
+
 **Accepted by the operator (operator decision, 2026-12-12 US Eastern time,
-2026-12-13 UTC).** Two trade-offs are deliberate and accepted: - **Plain HTTP
+2026-12-13 UTC).** These trade-offs are deliberate and accepted: - **Plain HTTP
 opt-in.** `allowInsecureHttp: true` allows unencrypted, unauthenticated status
 traffic to a robot on a private network, because the daemon serves HTTP only. It
 is off by default, with the warning above.
@@ -250,6 +266,14 @@ is off by default, with the warning above.
   requires for its route, with the right types. Extra fields are allowed and
   dropped, and `backend_status` is checked as an object or null only, so the
   model keeps working when the daemon adds fields.
+- **A sent write finishes.** Once a write request is sent, cancelling the run
+  does not abandon it; it finishes within its 5-second timeout, so a command is
+  never left half-sent.
+- **Address plus hardware_id pin, no cryptographic identity.** The destination
+  is a private IP address and writes are pinned to `expectedHardwareId`. Neither
+  proves the device is genuine; a device on the robot's network could
+  impersonate it. Control address assignment (a DHCP reservation) and the
+  network.
 
 See [SECURITY.md](https://github.com/jpisgeek/slog-bog/blob/main/SECURITY.md)
 for the release gates every version passes before it reaches the registry.

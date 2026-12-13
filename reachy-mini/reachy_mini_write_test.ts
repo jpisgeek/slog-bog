@@ -7,6 +7,7 @@ import {
   MinWriteIntervalSeconds,
   model,
   moveTarget,
+  shortHash,
   WriteKey,
   WriteRoutes,
 } from "./reachy_mini.ts";
@@ -16,6 +17,8 @@ const fixtureDir = new URL("./fixtures/", import.meta.url);
 const daemon = JSON.parse(
   await Deno.readTextFile(new URL("daemon-status.json", fixtureDir)),
 );
+// The synthetic hardware_id in fixtures/daemon-status.json.
+const hardwareId = "SYNTHETIC-HWID-0000";
 const uuidA = "0b6f4f62-1d0b-4a59-9a39-3f6a5e1f2a01";
 const uuidB = "6c1e2b77-5d4a-4c1f-8a2e-9b7d3c4e5f02";
 
@@ -29,7 +32,11 @@ function context(
 ) {
   const writes: Written[] = [];
   const ctx: Ctx = {
-    globalArgs: model.globalArguments.parse({ baseUrl: base, ...config }),
+    globalArgs: model.globalArguments.parse({
+      baseUrl: base,
+      expectedHardwareId: hardwareId,
+      ...config,
+    }),
     signal,
     logger: { warning: () => {} },
     writeResource: (spec, name, data) => {
@@ -59,7 +66,13 @@ async function withDaemon<T>(
       body: typeof init?.body === "string" ? init.body : undefined,
     };
     calls.push(call);
-    const reply = replies[`${call.method} ${call.path}`];
+    // Every write reads the daemon status for the identity pin; answer it
+    // with the recorded fixture unless a test overrides it.
+    const all: Record<string, Reply | unknown> = {
+      "GET /api/daemon/status": daemon,
+      ...replies,
+    };
+    const reply = all[`${call.method} ${call.path}`];
     if (reply === undefined) {
       return Promise.resolve(new Response("not found", { status: 404 }));
     }
@@ -350,6 +363,8 @@ Deno.test("moveStop stops each running move by UUID from the daemon, never from 
     allowedWrites: ["moveStop"],
   });
   const { calls } = await withDaemon({
+    // A stopped daemon: the state is not a precondition for a stop.
+    "GET /api/daemon/status": { ...daemon, state: "stopped" },
     "GET /api/move/running": [{ uuid: uuidA }, { uuid: uuidB }],
     "POST /api/move/stop": { status: "stopped" },
   }, () => model.methods.moveStop.execute({ approved: "moveStop" }, ctx));
@@ -358,8 +373,8 @@ Deno.test("moveStop stops each running move by UUID from the daemon, never from 
     ["/api/move/stop", { uuid: uuidA }],
     ["/api/move/stop", { uuid: uuidB }],
   ]);
-  // No daemon-state precondition for a stop.
-  equal(calls.some((c) => c.path === "/api/daemon/status"), false);
+  // The daemon status is read once, for the identity pin only.
+  equal(calls.filter((c) => c.path === "/api/daemon/status").length, 1);
   equal(writes.map((w) => w.data.outcome), ["pending", "sent"]);
   equal(writes[1].data.moveUuids, [uuidA, uuidB]);
   equal(
@@ -720,10 +735,19 @@ Deno.test("moveStop: requestSent is unknown when every stop connection fails", a
     allowedWrites: ["moveStop"],
   });
   const original = globalThis.fetch;
-  globalThis.fetch = (_input, init) =>
-    init?.method === "POST"
-      ? Promise.reject(new TypeError("connection refused"))
-      : Promise.resolve(Response.json([{ uuid: uuidA }, { uuid: uuidB }]));
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (init?.method === "POST") {
+      return Promise.reject(new TypeError("connection refused"));
+    }
+    return Promise.resolve(
+      Response.json(
+        url.pathname === "/api/daemon/status"
+          ? daemon
+          : [{ uuid: uuidA }, { uuid: uuidB }],
+      ),
+    );
+  };
   try {
     await rejects(
       model.methods.moveStop.execute({ approved: "moveStop" }, ctx),
@@ -989,4 +1013,112 @@ Deno.test("the off switch keeps the daemon-state check: a stopped daemon refuses
     /Daemon is not running/,
   );
   equal([onlyGets(calls), writes], [true, []]);
+});
+
+Deno.test("writesEnabled needs expectedHardwareId; status works without it", () => {
+  equal(
+    model.globalArguments.safeParse({ baseUrl: base, writesEnabled: true })
+      .success,
+    false,
+  );
+  equal(model.globalArguments.safeParse({ baseUrl: base }).success, true);
+  equal(
+    model.globalArguments.safeParse({
+      baseUrl: base,
+      writesEnabled: true,
+      expectedHardwareId: hardwareId,
+    }).success,
+    true,
+  );
+  for (const bad of ["", "abc", "has space", "a/b", "x".repeat(129)]) {
+    equal(
+      model.globalArguments.safeParse({
+        baseUrl: base,
+        expectedHardwareId: bad,
+      }).success,
+      false,
+      bad,
+    );
+  }
+});
+
+Deno.test("every write refuses on an identity mismatch, sends nothing, and never shows the value", async () => {
+  const other = { ...daemon, hardware_id: "OTHER-ROBOT-1234" };
+  const runs: [string, (ctx: Ctx) => Promise<unknown>][] = [
+    [
+      "move:wake_up",
+      (ctx) =>
+        model.methods.move.execute({
+          action: "wake_up",
+          approved: "move:wake_up",
+        }, ctx),
+    ],
+    [
+      "moveStop",
+      (ctx) => model.methods.moveStop.execute({ approved: "moveStop" }, ctx),
+    ],
+    ["setMotorMode:enabled", (ctx) =>
+      model.methods.setMotorMode.execute(
+        { mode: "enabled", approved: "setMotorMode:enabled" },
+        ctx,
+      )],
+    ["setMotorMode:disabled", (ctx) =>
+      model.methods.setMotorMode.execute(
+        { mode: "disabled", approved: "setMotorMode:disabled" },
+        ctx,
+      )],
+  ];
+  for (
+    const daemonReply of [other, { ...daemon, hardware_id: null }, {
+      ...daemon,
+      type: "other",
+    }]
+  ) {
+    for (const [allowed, run] of runs) {
+      const { ctx, writes } = context({
+        writesEnabled: true,
+        allowedWrites: [allowed],
+      });
+      let calls: Call[] = [];
+      let message = "";
+      await rejects(
+        withDaemon(
+          {
+            ...idle,
+            "GET /api/daemon/status": daemonReply,
+            "GET /api/move/running": [{ uuid: uuidA }],
+          },
+          () => run(ctx),
+        ).catch((e) => {
+          calls = (e as { calls?: Call[] }).calls ?? [];
+          message = (e as Error).message;
+          throw e;
+        }),
+        (error: Error) => error instanceof GateError,
+      );
+      equal([onlyGets(calls), writes], [true, []], allowed);
+      equal(message.includes("OTHER-ROBOT-1234"), false, message);
+      equal(message.includes(hardwareId), false, message);
+    }
+  }
+});
+
+Deno.test("a write record holds only a hash of the matched hardware_id", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["setMotorMode:enabled"],
+  });
+  await withDaemon({
+    ...idle,
+    "POST /api/motors/set_mode/enabled": { status: "ok" },
+  }, () =>
+    model.methods.setMotorMode.execute(
+      { mode: "enabled", approved: "setMotorMode:enabled" },
+      ctx,
+    ));
+  const expected = await shortHash(hardwareId);
+  for (const w of writes) {
+    equal(w.data.deviceIdSha256, expected);
+    equal(JSON.stringify(w.data).includes(hardwareId), false);
+  }
 });

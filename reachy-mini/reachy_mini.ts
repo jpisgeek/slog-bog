@@ -82,6 +82,9 @@ export const BaseUrl = z.string().max(256)
     "Host must be a loopback, private (RFC 1918), CGNAT or IPv6 unique-local IP address",
   );
 
+/** A daemon hardware_id: the robot's audio-device USB serial. */
+const HardwareId = z.string().regex(/^[A-Za-z0-9._-]{4,128}$/);
+
 /** Pattern for a dataset or recorded-move name used in a path segment. */
 const Segment = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
 const MotorModeValue = z.enum(["enabled", "disabled", "gravity_compensation"]);
@@ -110,7 +113,17 @@ const Config = z.strictObject({
   allowedWrites: z.array(WriteKey).max(32).default([]).describe(
     "Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled",
   ),
+  // Identity pin against address drift (not cryptographic proof: the daemon
+  // has no authentication and can be spoofed on the LAN). Required when
+  // writes are enabled; status works without it.
+  expectedHardwareId: HardwareId.optional().describe(
+    "The robot's hardware_id (GET /api/daemon/hardware-id). Required when writesEnabled is true",
+  ),
 }).refine(
+  ({ writesEnabled, expectedHardwareId }) =>
+    !writesEnabled || expectedHardwareId !== undefined,
+  "writesEnabled: true needs expectedHardwareId (the robot's hardware_id)",
+).refine(
   ({ baseUrl, allowInsecureHttp }) => {
     // An invalid baseUrl already has its own error; do not parse it here.
     if (!URL.canParse(baseUrl)) return true;
@@ -453,6 +466,9 @@ export const Action = z.strictObject({
   // acted.
   requestSent: z.boolean().nullable(),
   daemonState: DaemonState.nullable(),
+  // SHA-256 prefix of the hardware_id that passed the identity pin. The value
+  // itself is never stored.
+  deviceIdSha256: z.string().regex(/^[0-9a-f]{12}$/),
   runningMovesBefore: z.number().int().min(0).nullable(),
   httpStatuses: z.array(z.number().int().min(100).max(599)).max(64),
   moveUuids: z.array(Uuid).max(64),
@@ -562,15 +578,59 @@ type WriteContext = {
   readResource(instance: string): Promise<Record<string, unknown> | null>;
 };
 
-async function readDaemonState(ctx: WriteContext) {
+/** First 12 hex characters of the SHA-256 of a value: safe to store and log. */
+export async function shortHash(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return [...new Uint8Array(digest)].slice(0, 6)
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const DaemonIdentity = z.object({
+  type: z.literal("daemon_status"),
+  hardware_id: z.string().max(256).nullable().optional(),
+});
+
+/**
+ * Read the daemon status, check the identity pin, and return the daemon state
+ * and the hash of the matched hardware_id. The pin refuses unless the reply
+ * is a daemon status whose hardware_id equals expectedHardwareId. It guards
+ * against address drift; it is not proof (the daemon can be spoofed).
+ */
+async function readDaemon(
+  ctx: WriteContext,
+): Promise<{ state: z.infer<typeof DaemonState>; deviceIdSha256: string }> {
+  const expected = ctx.globalArgs.expectedHardwareId;
+  if (expected === undefined) {
+    throw new GateError(
+      "expectedHardwareId is not set; writes need the identity pin",
+    );
+  }
   const { httpStatus, body } = await readRoute(
     ctx.globalArgs.baseUrl,
     StatusRoutes.daemon,
     ctx.signal,
   );
   const outcome = validate("daemon", httpStatus, body);
-  if (!outcome.ok) throw new GateError("Daemon status reply is malformed");
-  return enumOr(DaemonState, outcome.body.state, "unknown");
+  const identity = DaemonIdentity.safeParse(body);
+  if (!outcome.ok || !identity.success) {
+    throw new GateError("Daemon status reply is malformed");
+  }
+  const actual = identity.data.hardware_id;
+  if (typeof actual !== "string" || actual !== expected) {
+    const seen = typeof actual === "string"
+      ? `robot sha256 ${await shortHash(actual)}`
+      : "robot reports no hardware_id";
+    throw new GateError(
+      `Device identity check failed: hardware_id does not match expectedHardwareId (${seen})`,
+    );
+  }
+  return {
+    state: enumOr(DaemonState, outcome.body.state, "unknown"),
+    deviceIdSha256: await shortHash(actual),
+  };
 }
 
 /** Read the motor mode for a precondition. Unreadable or malformed refuses. */
@@ -672,7 +732,7 @@ async function gatedWrite(
   const instance = `action-${opts.method}`;
   const now = new Date();
   if (!opts.offSwitch) await checkInterval(ctx, instance, now);
-  const daemonState = await readDaemonState(ctx);
+  const { state: daemonState, deviceIdSha256 } = await readDaemon(ctx);
   if (daemonState !== "running") {
     throw new GateError(`Daemon is not running (state ${daemonState})`);
   }
@@ -701,6 +761,7 @@ async function gatedWrite(
     outcome: "pending",
     requestSent: null,
     daemonState,
+    deviceIdSha256,
     runningMovesBefore: running === null ? null : running.length,
     httpStatuses: [],
     moveUuids: [],
@@ -798,6 +859,9 @@ async function stopAll(ctx: WriteContext) {
   const { baseUrl } = ctx.globalArgs;
   const instance = "action-moveStop";
   const startedAt = new Date().toISOString();
+  // Identity pin first, like every write. The daemon state is not a
+  // precondition for a stop, so it is not checked.
+  const { deviceIdSha256 } = await readDaemon(ctx);
   const running = await readRunning(ctx);
   const base: Action = {
     method: "moveStop",
@@ -805,6 +869,7 @@ async function stopAll(ctx: WriteContext) {
     outcome: running.length ? "pending" : "nothing-to-stop",
     requestSent: running.length ? null : false,
     daemonState: null,
+    deviceIdSha256,
     runningMovesBefore: running.length,
     httpStatuses: [],
     moveUuids: running,

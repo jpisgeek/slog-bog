@@ -46,6 +46,14 @@ trade-offs below are accepted.
    its contents are not read or stored. A reply meant for another status route
    is refused. For the write routes, see "Write methods": the set_mode and stop
    replies share one shape.
+3. **A sent write finishes** (operator decision, 2026-12-13 UTC). Once a write
+   request is sent, cancellation does not abandon it; it finishes within its
+   5-second timeout.
+4. **Address plus hardware_id pin, no cryptographic identity** (operator
+   decision, 2026-12-13 UTC). Writes need `expectedHardwareId`; every write
+   checks that the daemon status is `type: daemon_status` with that
+   `hardware_id`. It guards against address drift, not against a spoofing device
+   on the LAN. Records keep only a 12-hex SHA-256 prefix.
 
 ## Write methods
 
