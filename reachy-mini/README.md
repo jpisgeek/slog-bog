@@ -77,8 +77,10 @@ because direct SDK clients do not take the lock.
 Tested against daemon 1.16.0, whose OpenAPI is pinned in the tests. Each reply
 must have the fields that version requires for its route, with the right types;
 extra fields are allowed and dropped, because the daemon adds fields between
-releases, so a change in a field this model does not read is not detected. Enum
-values the daemon adds later are stored as `unknown`.
+releases, so a change in a field this model does not read is not detected.
+`backend_status` in the daemon reply is checked as an object or null only: its
+contents are not read, not stored and not treated as checked. Enum values the
+daemon adds later are stored as `unknown`.
 
 ## Security
 
@@ -123,6 +125,17 @@ address (often a private IP address and port), and `appName` holds the name of
 the app the robot runs, which can name a private project or a person. Status
 records are kept for 30 days (up to 200 versions). Review them before you share
 or publish exported Swamp data.
+
+**Accepted by the operator (operator decision, 2026-12-13).** Two trade-offs are
+deliberate and accepted: - **Plain HTTP opt-in.** `allowInsecureHttp: true`
+allows unencrypted, unauthenticated status traffic to a robot on a private
+network, because the daemon serves HTTP only. It is off by default, with the
+warning above.
+
+- **Partial reply checks.** Each reply must have the fields the daemon's OpenAPI
+  requires for its route, with the right types. Extra fields are allowed and
+  dropped, and `backend_status` is checked as an object or null only, so the
+  model keeps working when the daemon adds fields.
 
 See [SECURITY.md](https://github.com/jpisgeek/slog-bog/blob/main/SECURITY.md)
 for the release gates every version passes before it reaches the registry.

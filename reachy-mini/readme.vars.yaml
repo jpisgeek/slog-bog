@@ -41,7 +41,9 @@ caveats: >-
   reply must have the fields that version requires for its route, with the
   right types; extra fields are allowed and dropped, because the daemon adds
   fields between releases, so a change in a field this model does not read is
-  not detected. Enum values the daemon adds later are stored as `unknown`.
+  not detected. `backend_status` in the daemon reply is checked as an object
+  or null only: its contents are not read, not stored and not treated as
+  checked. Enum values the daemon adds later are stored as `unknown`.
 security: >-
   **Plain HTTP is an explicit opt-in.** The Reachy Mini daemon serves plain
   HTTP only and has no authentication. A plain `http://` `baseUrl` to a host
@@ -88,3 +90,14 @@ security: >-
   the name of the app the robot runs, which can name a private project or a
   person. Status records are kept for 30 days (up to 200 versions). Review
   them before you share or publish exported Swamp data.
+
+
+  **Accepted by the operator (operator decision, 2026-12-13).** Two
+  trade-offs are deliberate and accepted:
+  - **Plain HTTP opt-in.** `allowInsecureHttp: true` allows unencrypted,
+    unauthenticated status traffic to a robot on a private network, because
+    the daemon serves HTTP only. It is off by default, with the warning above.
+  - **Partial reply checks.** Each reply must have the fields the daemon's
+    OpenAPI requires for its route, with the right types. Extra fields are
+    allowed and dropped, and `backend_status` is checked as an object or null
+    only, so the model keeps working when the daemon adds fields.

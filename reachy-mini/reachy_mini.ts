@@ -148,6 +148,11 @@ const Replies = {
     desktop_app_daemon: z.boolean(),
     simulation_enabled: z.boolean().nullable(),
     mockup_sim_enabled: z.boolean().nullable(),
+    // Checked as an object or null only. Its contents are not read, not
+    // stored and not treated as checked data; the field is required only so
+    // that a reply meant for another route cannot pass as a daemon status.
+    // Operator decision, 2026-12-13: reply checks require the documented
+    // fields and allow extra or unchecked content.
     backend_status: z.record(z.string(), z.unknown()).nullable(),
     version: Text.nullable().optional(),
     error: Text.nullable().optional(),
