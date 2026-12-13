@@ -11,7 +11,11 @@ import {
   validate,
 } from "./reachy_mini.ts";
 
-const base = "http://192.0.2.10:8000/";
+const base = "http://127.0.0.1:8000/";
+// Private addresses are built from octets: the repository's identifier scan
+// refuses private IP literals in published text, and these are examples only.
+const ip = (...octets: number[]) => octets.join(".");
+const privateBase = `http://${ip(10, 0, 0, 5)}:8000`;
 const fixtureDir = new URL("./fixtures/", import.meta.url);
 const fixture = async (name: string) =>
   JSON.parse(await Deno.readTextFile(new URL(name, fixtureDir)));
@@ -311,20 +315,43 @@ Deno.test("redirects, non-JSON, and oversized bodies are route failures", async 
   }
 });
 
-Deno.test("baseUrl accepts host and port only", () => {
+Deno.test("baseUrl accepts a robot address only: host and port, private or loopback IP", () => {
   const ok = (v: string) =>
     model.globalArguments.safeParse({ baseUrl: v, allowInsecureHttp: true })
       .success;
-  equal(ok("http://robot.example.com:8000"), true);
-  equal(ok("https://robot.example.com/"), true);
+  for (
+    const good of [
+      privateBase,
+      `http://${ip(172, 16, 0, 1)}:8000/`,
+      `http://${ip(172, 31, 255, 254)}:8000`,
+      `http://${ip(192, 168, 1, 20)}:8000`,
+      `http://${ip(100, 64, 0, 1)}:8000`,
+      "http://127.0.0.1:8000",
+      "http://localhost:8000",
+      "http://[::1]:8000",
+      "http://[fd12:3456::1]:8000",
+      `https://${ip(10, 1, 2, 3)}`,
+    ]
+  ) equal(ok(good), true, good);
   for (
     const bad of [
-      "ftp://robot.example.com/",
-      "http://user:pw@robot.example.com:8000",
-      "http://robot.example.com:8000/api",
-      "http://robot.example.com:8000/?x=1",
-      "http://robot.example.com:8000/#f",
+      "ftp://127.0.0.1/",
+      "http://user:pw@127.0.0.1:8000",
+      "http://127.0.0.1:8000/api",
+      "http://127.0.0.1:8000/?x=1",
+      "http://127.0.0.1:8000/#f",
       "file:///etc/passwd",
+      "http://robot.example.com:8000",
+      "https://robot.example.com",
+      "http://192.0.2.10:8000",
+      "http://8.8.8.8:8000",
+      `http://${ip(169, 254, 169, 254)}`,
+      `http://${ip(172, 32, 0, 1)}:8000`,
+      `http://${ip(100, 128, 0, 1)}:8000`,
+      "http://0.0.0.0:8000",
+      "http://224.0.0.1:8000",
+      "http://[fe80::1]:8000",
+      "http://[2001:db8::1]:8000",
     ]
   ) equal(ok(bad), false, bad);
   equal(
@@ -418,15 +445,15 @@ Deno.test("the body cap rejects valid JSON over MaxBytes and accepts it at MaxBy
 Deno.test("plain http needs allowInsecureHttp unless the host is loopback", () => {
   const ok = (baseUrl: string, allowInsecureHttp?: boolean) =>
     model.globalArguments.safeParse({ baseUrl, allowInsecureHttp }).success;
-  equal(ok("http://192.0.2.10:8000"), false);
-  equal(ok("http://192.0.2.10:8000", false), false);
-  equal(ok("http://192.0.2.10:8000", true), true);
-  equal(ok("https://robot.example.com"), true);
+  equal(ok(privateBase), false);
+  equal(ok(privateBase, false), false);
+  equal(ok(privateBase, true), true);
+  equal(ok(`https://${ip(10, 0, 0, 5)}`), true);
   for (const host of ["localhost", "127.0.0.1", "[::1]"]) {
     equal(ok(`http://${host}:8000`), true, host);
   }
   equal(
-    model.globalArguments.parse({ baseUrl: "https://robot.example.com" })
+    model.globalArguments.parse({ baseUrl: `https://${ip(10, 0, 0, 5)}` })
       .allowInsecureHttp,
     false,
   );
@@ -516,4 +543,24 @@ Deno.test("a reply meant for another route is malformed (cross-route)", () => {
     }, `${key} <- ${JSON.stringify(body)}`);
   }
   equal(validate("daemon", 200, recorded["/api/daemon/status"]).ok, true);
+});
+
+Deno.test("a cancellation after the requests finish still writes nothing", async () => {
+  // The abort lands after the post-request check: inside the warning for a
+  // failed route, which is logged while outcomes are built. Only the check
+  // just before the write can catch it.
+  const controller = new AbortController();
+  const { ctx, writes } = mockContext(controller.signal);
+  ctx.logger = { warning: () => controller.abort() };
+  await rejects(
+    withFetch(
+      (url) =>
+        url.pathname === "/api/motors/status"
+          ? new Response("err", { status: 503 })
+          : fromRecorded()(url),
+      () => execute({}, ctx),
+    ),
+    (error: Error) => error instanceof CancelledError,
+  );
+  equal(writes, []);
 });

@@ -21,7 +21,44 @@ export const StatusRoutes = Object.freeze(
 );
 type RouteKey = keyof typeof StatusRoutes;
 
-/** Base URL of the daemon: scheme, host and optional port. No path, credentials, query or fragment. */
+function ipv4(host: string): number[] | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return null;
+  const octets = m.slice(1).map(Number);
+  return octets.every((o) => o <= 255) ? octets : null;
+}
+
+/** True for a loopback host name or address. */
+export function isLoopback(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "localhost" || host === "::1" || ipv4(host)?.[0] === 127;
+}
+
+/**
+ * True when the host may be a robot: `localhost`, or an IP address in
+ * loopback, RFC 1918 private, CGNAT (shared address space) or IPv6 unique-local
+ * space. DNS names are refused, so no lookup can change the
+ * destination after validation (no DNS rebinding). Public, link-local
+ * (including the cloud metadata address), unspecified and multicast
+ * addresses are refused. The daemon itself accepts only an IP address,
+ * `localhost` or its own mDNS name in the Host header.
+ */
+export function isAllowedHost(hostname: string): boolean {
+  if (isLoopback(hostname)) return true;
+  const o = ipv4(hostname);
+  if (o) {
+    return o[0] === 10 || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) ||
+      (o[0] === 192 && o[1] === 168) ||
+      (o[0] === 100 && o[1] >= 64 && o[1] <= 127);
+  }
+  const v6 = /^\[([0-9a-f:.]+)\]$/i.exec(hostname)?.[1].toLowerCase();
+  return v6 !== undefined && /^f[cd][0-9a-f]{0,2}:/.test(v6);
+}
+
+/**
+ * Base URL of the daemon: scheme, an allowed host (see isAllowedHost) and an
+ * optional port. No path, credentials, query or fragment.
+ */
 export const BaseUrl = z.url({ protocol: /^https?$/ }).max(256).refine(
   (value) => {
     const url = new URL(value);
@@ -29,18 +66,14 @@ export const BaseUrl = z.url({ protocol: /^https?$/ }).max(256).refine(
       url.pathname === "/";
   },
   "Expected http(s)://host[:port] with no path, credentials, query or fragment",
+).refine(
+  (value) => isAllowedHost(new URL(value).hostname),
+  "Host must be localhost or a loopback, private (RFC 1918), CGNAT or IPv6 unique-local IP address",
 );
-
-/** True for a loopback host name or address. */
-export function isLoopback(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  return host === "localhost" || host === "::1" ||
-    /^127(\.\d{1,3}){3}$/.test(host);
-}
 
 const Config = z.strictObject({
   baseUrl: BaseUrl.describe(
-    "Daemon address: http(s)://host[:port], for example http://192.0.2.10:8000",
+    "Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address",
   ),
   // The daemon serves plain HTTP only. Plain HTTP to a host that is not
   // loopback is refused unless the definition opts in here.
@@ -410,6 +443,9 @@ export const model = {
           );
         }
         const data = project(baseUrl, outcomes, new Date().toISOString());
+        // Check again just before the write: a run cancelled after the
+        // requests finished must still write nothing.
+        if (ctx.signal?.aborted) throw new CancelledError();
         return {
           dataHandles: [await ctx.writeResource("status", "status", data)],
         };

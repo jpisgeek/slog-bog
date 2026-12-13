@@ -22,7 +22,7 @@ swamp extension pull @jpisgeek/reachy-mini
 
 | argument            | type    | required | default | description                                                                      |
 | ------------------- | ------- | -------- | ------- | -------------------------------------------------------------------------------- |
-| `baseUrl`           | string  | yes      |         | Daemon address: http(s)://host[:port], for example http://192.0.2.10:8000        |
+| `baseUrl`           | string  | yes      |         | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address |
 | `allowInsecureHttp` | boolean | no       | `false` | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only) |
 
 ### Methods
@@ -43,10 +43,10 @@ No arguments.
 
 ```yaml
 # swamp model create @jpisgeek/reachy-mini robot \
-#   --global-arg baseUrl=http://192.0.2.10:8000 \
+#   --global-arg baseUrl=http://<robot-ip>:8000 \
 #   --global-arg allowInsecureHttp=true --json
 globalArguments:
-  baseUrl: http://192.0.2.10:8000 # the robot's address and daemon port
+  baseUrl: http://<robot-ip>:8000 # the robot's private IP address and daemon port
   allowInsecureHttp: true # the daemon serves plain HTTP only
 # swamp model method run robot status
 # Read it back:
@@ -55,11 +55,15 @@ globalArguments:
 
 ## Caveats
 
-Use the robot's IP address in `baseUrl`. The daemon checks the HTTP Host header
-and accepts an IP address, `localhost` and its own mDNS name; it answers any
-other DNS name with HTTP 400 "Untrusted Host header". If all four routes fail,
-the method fails, writes nothing, and its error names only the HTTP status
-codes, for example `(HTTP 400)`.
+`baseUrl` must name the robot by IP address: `localhost`, or a loopback, private
+(RFC 1918), CGNAT (shared address space) or IPv6 unique-local address. DNS
+names, public, link-local, unspecified and multicast addresses are refused when
+the model is configured. This matches the daemon, which checks the HTTP Host
+header, accepts an IP address, `localhost` and its own mDNS name, and answers
+any other DNS name with HTTP 400 "Untrusted Host header". Give the robot a fixed
+address (a DHCP reservation). If all four routes fail, the method fails, writes
+nothing, and its error names only the HTTP status codes, for example
+`(HTTP 400)`.
 
 A route that fails while others succeed is recorded per route (`ok`,
 `httpStatus`, `problem`: `http`, `network`, `timeout` or `malformed`), and its
@@ -71,8 +75,11 @@ null when the app route failed or returned an unknown state. A `free` app lock
 means no managed app holds the robot; it does not prove the robot is idle,
 because direct SDK clients do not take the lock.
 
-Tested against daemon 1.16.0, whose OpenAPI is pinned in the tests. Enum values
-the daemon adds later are stored as `unknown`.
+Tested against daemon 1.16.0, whose OpenAPI is pinned in the tests. Each reply
+must have the fields that version requires for its route, with the right types;
+extra fields are allowed and dropped, because the daemon adds fields between
+releases, so a change in a field this model does not read is not detected. Enum
+values the daemon adds later are stored as `unknown`.
 
 ## Security
 
@@ -88,8 +95,11 @@ The daemon API has no authentication, so this model sends no credentials:
 requests omit them, reject redirects, time out after 5 seconds, accept only
 `application/json`, and stop reading at 64 KiB. `baseUrl` must be
 `http(s)://host[:port]` with no path, user info, query or fragment. The route
-list is fixed in code; no argument selects a route. Each request honours the
-run's cancellation signal as well as its own timeout.
+list is fixed in code; no argument selects a route. The destination is an IP
+address checked when the model is configured, never a DNS name, so no lookup can
+redirect it (no DNS rebinding), and cloud metadata addresses (link-local) are
+refused. Each request honours the run's cancellation signal as well as its own
+timeout, and a cancelled run writes nothing.
 
 Only these GET routes are called: `/api/daemon/status`,
 `/api/daemon/robot-app-lock-status`, `/api/motors/status`,
