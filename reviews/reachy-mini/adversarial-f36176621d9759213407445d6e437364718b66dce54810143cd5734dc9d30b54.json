@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/reachy-mini",
+  "version": "2026.12.12.2",
+  "reviewedAt": "2026-12-13T02:36:28Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "The expected hardware ID is marked sensitive and documented with vault placeholders. Requests omit credentials and reject redirects. Non-loopback HTTP requires explicit opt-in. Runtime vault enforcement was not independently exercised."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Route warnings and write errors exclude response bodies. Identity failures expose neither the hardware ID nor its hash. Action records retain only identityPinned for identity evidence."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Pending records preserve delivery uncertainty. Failed requests distinguish HTTP responses from unknown delivery. Partial stop failures are reported. Clarify the README distinction between connection and response-body timeouts."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "Static inspection found coverage for write gates, identity failures, sensitive metadata, removal of identity hashes, upgrades, motor preconditions, rate limits, cancellation, malformed replies, persistence failures and partial stops. Tests were not rerun."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Physical commands have no automatic POST retries. Rate-limited methods check stored history and reject unreadable or invalid timestamps. Pending records precede dispatch. Motor disable and stop retain their documented exemptions."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "Write routes, motor modes, move UUIDs and stop request bodies agree with the pinned daemon 1.16.0 OpenAPI. The README distinguishes move acceptance from completion and discloses the shared string-object reply shape."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Requests have five-second timeouts and 64 KiB response limits. Readers are cancelled and released. The running-move schema bounds stop fan-out to 64 requests."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "The manifest selects the model, README and MIT license. No home identifiers or credentials were found in the published files. Vault examples use placeholders. All four operator decisions are dated. Minor documentation corrections may wait."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Configuration and stored records use strict schemas. Write keys, path segments, hardware IDs and motor modes are constrained. Reply validation follows the accepted compatibility policy. Each write checks daemon type and exact hardware identity."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "Status retention is 30 days with 200 versions. Action retention is 90 days with 500 versions. Both limits are documented."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The extension observes robot state and issues bounded commands. It manages no remote resource creation or deletion lifecycle."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "Mandatory checks execute inside each write method. Exact approval, allowlisting and identity pinning apply to every write. Normal moves require enabled motors. Motor disable and stop retain their documented exceptions."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "Status uses a fixed instance name. Actions use fixed method-specific names. Hardware IDs, dataset names and caller-provided UUIDs cannot select resource instances."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "The implementation uses readResource for interval history and writeResource for observations and action records. It excludes response bodies, hardware IDs and hardware ID hashes. The README discloses stored identifying fields."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "Manifest and model versions agree. The explicit no-op upgrade preserves existing arguments. Existing definitions retain read-only behavior with writes disabled and an empty allowlist. The hardware pin is required only when writes are enabled."
+    }
+  ]
+}
