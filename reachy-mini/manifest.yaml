@@ -7,7 +7,9 @@ description: >
   methods that are off by default: wake up, go to sleep, play an allowlisted
   recorded move, stop running moves, and set the motor mode. Each write needs
   writesEnabled, an exact allowedWrites entry and a matching per-run approval,
-  and checks live preconditions first. Status stores named scalar fields,
+  and checks live preconditions first; a move also needs the motors enabled.
+  A sent move means the daemon accepted it, not that it completed. Status
+  stores named scalar fields,
   including the configured baseUrl (the robot's IP address and port), and
   drops camera-derived data, daemon identity fields and error text. No camera
   or microphone routes.
