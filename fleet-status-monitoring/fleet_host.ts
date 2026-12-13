@@ -1,5 +1,5 @@
 import { z } from "npm:zod@4";
-import { State } from "./fleet_contract.ts";
+import { reconcileState } from "./fleet_assess.ts";
 import { renderFleet } from "./fleet_view.ts";
 import { ViewOptions } from "./view_options.ts";
 
@@ -80,7 +80,8 @@ export function createFleetHandler(
         return json(403, { ok: false });
       }
       if (read) {
-        const state = State.parse(await bounded(host.readState(active)));
+        // Stored snapshots may predate current rules: re-derive before display.
+        const state = reconcileState(await bounded(host.readState(active)));
         return new Response(renderFleet(state, view), {
           headers: {
             ...headers,

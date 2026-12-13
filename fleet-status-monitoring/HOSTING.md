@@ -11,7 +11,10 @@ Supply one exact HTTPS report URL, plus these callbacks:
 - `authorize(request, action)` authenticates and authorizes every read or
   refresh.
 - `readState(request)` reads only the caller-authorized latest versioned fleet
-  state; it does not run probes.
+  state; it does not run probes. The handler does not trust stored health,
+  totals or OS counts: it assesses each stored system again with the stored
+  policy at the stored generation time. It refuses a state with mixed scan
+  cycles or duplicate system IDs.
 - `refresh(request)` runs one host-configured, input-free Swamp workflow as the
   authorized caller and returns its actual `workflowRunId`.
 

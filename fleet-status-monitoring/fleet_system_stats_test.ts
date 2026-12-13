@@ -477,3 +477,45 @@ Deno.test("an invalid cycle workflow identity names its behavior and recovery st
   );
   assert(t.getWrittenResources().length === 0);
 });
+
+Deno.test("an SSH target without sourceHost uses its ID for both evidence lookup and validation", async () => {
+  const now = Date.now(), run = "00000000-0000-4000-8000-000000000002";
+  const marker = {
+    cycleId: "00000000-0000-4000-8000-000000000001",
+    startedAt: new Date(now - 2000).toISOString(),
+  };
+  const targets = [{
+    id: "example-host",
+    label: "Example system",
+    group: "linux",
+    kind: "vm",
+    collector: "ssh",
+  }];
+  const t = createModelTestContext({
+    globalArgs: { targets, cycleBehavior: "fleet-health" },
+  });
+  const rows = [fixtureRecord(
+    {
+      host: "example-host",
+      startedAt: new Date(now - 1000).toISOString(),
+      finishedAt: new Date(now - 500).toISOString(),
+      exitCode: 0,
+      stdout: JSON.stringify(sample(now)),
+    },
+    "run-example-host",
+    run,
+  )];
+  t.context.readModelData = (name) =>
+    Promise.resolve(
+      name === "fleet-health" ? [fixtureRecord(marker, "cycle", run)] : rows,
+    );
+  await model.methods.collect.execute({}, t.context);
+  const output = model.resources.observations.schema.parse(
+    t.getWrittenResources()[0].data,
+  );
+  assert(
+    output.systems[0].state === "observed" &&
+      output.systems[0].sample !== null &&
+      output.systems[0].sourceHost === "example-host",
+  );
+});

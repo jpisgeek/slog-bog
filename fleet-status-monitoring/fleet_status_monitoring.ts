@@ -2,15 +2,15 @@ import { z } from "npm:zod@4";
 import { renderFleet } from "./fleet_view.ts";
 import {
   type FleetState,
-  Observation,
   Policy,
   projectObservation,
-  Row,
   State,
 } from "./fleet_contract.ts";
+import { assess, deriveSummary } from "./fleet_assess.ts";
+export { assess, reconcileState } from "./fleet_assess.ts";
 import { ViewOptions } from "./view_options.ts";
 export { type FleetState, Policy, State } from "./fleet_contract.ts";
-import { Collected, Cycle, knownOsVersion } from "./schema.ts";
+import { Collected, Cycle } from "./schema.ts";
 import {
   type EvidenceReader,
   evidenceRun,
@@ -41,72 +41,6 @@ type Context = EvidenceReader & {
     name: string,
   ) => { writeText: (text: string) => Promise<unknown> };
 };
-/** Classify explicit measurements without treating missing counters as zero. */
-export function assess(
-  raw: z.infer<typeof Observation>,
-  policy: z.infer<typeof Policy>,
-  now: number,
-): z.infer<typeof Row> {
-  const r = Observation.parse(raw);
-  let health: z.infer<typeof Row>["health"] = "unknown";
-  const issues: string[] = [];
-  if (r.state === "access-required") health = "access-required";
-  else if (r.state === "unreachable") health = "unreachable";
-  else if (r.state === "unsupported") health = "unsupported";
-  else if (r.state !== "observed" || !r.sample) issues.push(r.reason);
-  else {
-    const s = r.sample;
-    const age = now - Date.parse(s.observedAt);
-    if (age < -60000) issues.push("System clock is ahead; freshness unknown");
-    else if (age > policy.maxAgeSeconds * 1000) {
-      health = "stale";
-      issues.push("Observation is stale");
-    } else {
-      const capacities = [[s.memoryAvailableBytes, s.memoryTotalBytes], [
-        s.diskAvailableBytes,
-        s.diskTotalBytes,
-      ]];
-      const validCapacity = ([a, t]: Array<number | null>) =>
-        a !== null && t !== null && t > 0 && a <= t;
-      const memoryValid = validCapacity(capacities[0]),
-        diskValid = validCapacity(capacities[1]);
-      const valid = memoryValid && diskValid;
-      if (
-        memoryValid &&
-        s.memoryAvailableBytes! / s.memoryTotalBytes! * 100 <
-          policy.minMemoryPercent
-      ) issues.push("Low memory headroom");
-      if (
-        diskValid &&
-        (s.diskAvailableBytes! / s.diskTotalBytes! * 100 <
-            policy.minDiskPercent ||
-          s.diskAvailableBytes! < policy.minDiskBytes)
-      ) issues.push("Low startup-data disk space");
-      if (
-        s.load1 !== null && s.logicalCores !== null &&
-        s.load1 / s.logicalCores > policy.maxLoadPerCore
-      ) issues.push("High one-minute load per core");
-      health = issues.length
-        ? "attention"
-        : valid && s.load1 !== null && s.logicalCores !== null &&
-            knownOsVersion(s) !== null
-        ? "healthy"
-        : "unknown";
-      if (knownOsVersion(s) === null) issues.push("OS version unavailable");
-      if (!valid) issues.push("Memory or disk counters unavailable or invalid");
-      if (s.load1 === null || s.logicalCores === null) {
-        issues.push("CPU load coverage incomplete");
-      }
-    }
-  }
-  if (
-    health === "unreachable" || health === "access-required" ||
-    health === "unsupported"
-  ) {
-    issues.push(r.reason);
-  }
-  return Row.parse({ ...r, health, issues });
-}
 /** Summarize exactly one scan cycle, counting OS observations separately from health. */
 export function summarize(
   raw: unknown,
@@ -135,25 +69,6 @@ export function summarize(
   const systems = source.systems.map((s) =>
     assess(projectObservation(s), policy, now)
   );
-  const os = new Map<
-    string,
-    { family: string; version: string; count: number }
-  >();
-  for (const r of systems) {
-    const version = knownOsVersion(r.sample);
-    if (
-      !r.sample || version === null || r.state !== "observed" ||
-      now - Date.parse(r.sample.observedAt) > policy.maxAgeSeconds * 1000 ||
-      Date.parse(r.sample.observedAt) > now + 60000
-    ) continue;
-    const key = r.sample.family + " " + version;
-    const old = os.get(key);
-    os.set(key, {
-      family: r.sample.family,
-      version,
-      count: (old?.count ?? 0) + 1,
-    });
-  }
   return State.parse({
     schemaVersion: 1,
     title: "Fleet Status Monitoring",
@@ -164,21 +79,7 @@ export function summarize(
     workflowRunId: runId,
     policy,
     systems,
-    totals: {
-      configured: systems.length,
-      scanned: systems.filter((s) =>
-        s.state === "observed" && s.sample &&
-        knownOsVersion(s.sample) !== null &&
-        now - Date.parse(s.sample.observedAt) <= policy.maxAgeSeconds * 1000 &&
-        now - Date.parse(s.sample.observedAt) >= -60000
-      ).length,
-      healthy: systems.filter((s) => s.health === "healthy").length,
-      attention: systems.filter((s) => s.health === "attention").length,
-      gaps: systems.filter((s) =>
-        !["healthy", "attention"].includes(s.health)
-      ).length,
-    },
-    operatingSystems: [...os.values()],
+    ...deriveSummary(systems, policy, now),
     exclusions: [
       ...coverageNotes,
       "Mounted disk images, installers and non-startup volumes are excluded from disk alerts.",

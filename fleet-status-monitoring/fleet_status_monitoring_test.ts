@@ -1,9 +1,12 @@
 import {
   assess,
+  type FleetState,
   model as behavior,
   Policy,
+  reconcileState,
   summarize,
 } from "./fleet_status_monitoring.ts";
+import { createFleetHandler } from "./fleet_host.ts";
 import { createModelTestContext } from "jsr:@swamp-club/swamp-testing@0.20261105.71";
 import { projectObservation } from "./fleet_contract.ts";
 import { renderFleet } from "./fleet_view.ts";
@@ -275,6 +278,7 @@ import vm from "node:vm";
 function controlsFixture(
   versionMissing = false,
   version: string | null = null,
+  stored: (state: FleetState) => unknown = (state) => state,
 ) {
   const good = row();
   if (versionMissing) good.sample = { ...sample, osVersion: version };
@@ -302,7 +306,21 @@ function controlsFixture(
     5,
     "run-proof",
   );
-  const html = renderFleet(state);
+  const html = renderFleet(stored(state) as FleetState);
+  // Drive the controls from what the page actually embeds, not from the input.
+  const shown: FleetState = JSON.parse(
+    html.match(
+      /<script id="fleet-state" type="application\/json">([\s\S]*?)<\/script>/,
+    )![1],
+  );
+  const badges = [
+    ...html.matchAll(/<article class="system"[^>]*data-health="([^"]+)"/g),
+  ]
+    .map((m) => m[1]);
+  check(
+    badges.length === shown.systems.length &&
+      badges.every((h, i) => h === shown.systems[i].health),
+  );
   const elements = new Map<string, any>();
   for (
     const id of [
@@ -326,7 +344,7 @@ function controlsFixture(
     elements.set(id, {
       value: ["group", "status"].includes(id) ? "all" : "",
       textContent: id === "fleet-state"
-        ? JSON.stringify(state)
+        ? JSON.stringify(shown)
         : id === "fleet-view-settings"
         ? JSON.stringify({ refreshPath: "/fleet/refresh" })
         : "",
@@ -334,7 +352,7 @@ function controlsFixture(
       disabled: false,
     });
   }
-  const cards = state.systems.map((s) => ({
+  const cards = shown.systems.map((s) => ({
     dataset: {
       name: s.label.toLowerCase(),
       group: s.group,
@@ -371,7 +389,8 @@ function controlsFixture(
   };
   vm.runInNewContext(html.match(/<script>([\s\S]*)<\/script>/)![1], context);
   return {
-    state,
+    state: shown,
+    html,
     elements,
     cards,
     intervals,
@@ -483,4 +502,122 @@ Deno.test("an empty or whitespace-only OS version is a coverage gap in state and
       f.elements.get("scanned").textContent === 1 &&
       f.elements.get("healthy").textContent === 1,
   );
+});
+
+/** An older-style stored snapshot: blank version, stored as healthy, totals inflated. */
+function olderSnapshot(state: FleetState, version: string): FleetState {
+  return {
+    ...state,
+    systems: state.systems.map((r, i) =>
+      i === 0
+        ? {
+          ...r,
+          health: "healthy" as const,
+          issues: [],
+          sample: r.sample && { ...r.sample, osVersion: version },
+        }
+        : r
+    ),
+    totals: { ...state.totals, scanned: 2, healthy: 2, gaps: 0 },
+    operatingSystems: [{ family: "macos", version: version, count: 2 }],
+  };
+}
+
+Deno.test("an older stored snapshot with a blank OS version marked healthy is re-derived before display", async () => {
+  for (const version of ["", " ", "\u3000"]) {
+    const f = controlsFixture(false, null, (s) => olderSnapshot(s, version));
+    // State embedded in the page: classification and totals agree with systems.
+    check(
+      f.state.systems[0].health === "unknown" &&
+        f.state.systems[0].issues.includes("OS version unavailable"),
+    );
+    check(
+      f.state.totals.configured === 2 && f.state.totals.scanned === 0 &&
+        f.state.totals.healthy === 0 && f.state.totals.attention === 0 &&
+        f.state.totals.gaps === 2 && f.state.operatingSystems.length === 0,
+    );
+    // Server-rendered counters and badges.
+    check(
+      f.html.includes('<strong id="healthy">0</strong>') &&
+        f.html.includes('<strong id="scanned">0</strong>') &&
+        f.html.includes('<strong id="gaps">2</strong>') &&
+        !f.html.includes('class="badge healthy"'),
+    );
+    // Client-side controls after they run.
+    check(
+      f.elements.get("scanned").textContent === 0 &&
+        f.elements.get("healthy").textContent === 0 &&
+        f.elements.get("gaps").textContent === 2,
+    );
+    // The authenticated host path re-derives the same stored record.
+    const h = createFleetHandler({
+      reportUrl: "https://example.test/fleet",
+      authorize: async () => true,
+      readState: async () => olderSnapshot(controlsFixture().state, version),
+      refresh: async () => ({ workflowRunId: crypto.randomUUID() }),
+    });
+    const page = await (await h(new Request("https://example.test/fleet")))
+      .text();
+    check(
+      page.includes('<strong id="healthy">0</strong>') &&
+        page.includes('<strong id="scanned">0</strong>') &&
+        !page.includes('class="badge healthy"'),
+    );
+  }
+});
+
+Deno.test("stored totals and OS coverage never override the stored systems", () => {
+  const fresh = controlsFixture().state;
+  const forged = reconcileState({
+    ...fresh,
+    totals: { configured: 9, scanned: 9, healthy: 9, attention: 0, gaps: 0 },
+    operatingSystems: [{ family: "linux", version: "forged", count: 9 }],
+  });
+  check(JSON.stringify(forged) === JSON.stringify(fresh));
+  // A stored attention row with healthy counters is re-assessed as healthy,
+  // and a stored healthy row with low disk is re-assessed as attention.
+  const lowDisk = reconcileState({
+    ...fresh,
+    systems: fresh.systems.map((r, i) =>
+      i === 0 && r.sample
+        ? { ...r, sample: { ...r.sample, diskAvailableBytes: 0 } }
+        : r
+    ),
+  });
+  check(
+    lowDisk.systems[0].health === "attention" &&
+      lowDisk.totals.attention === 1 && lowDisk.totals.healthy === 0,
+  );
+});
+
+Deno.test("reconciling a freshly written snapshot changes nothing", () => {
+  for (const f of [controlsFixture(), controlsFixture(true, "")]) {
+    check(JSON.stringify(reconcileState(f.state)) === JSON.stringify(f.state));
+  }
+});
+
+Deno.test("stored snapshots that break scan rules are rejected, not displayed", () => {
+  const fresh = controlsFixture().state;
+  const rejects = (input: unknown, text: string) => {
+    try {
+      reconcileState(input);
+    } catch (e) {
+      return String(e).includes(text);
+    }
+    return false;
+  };
+  check(rejects({
+    ...fresh,
+    systems: [fresh.systems[0], {
+      ...fresh.systems[1],
+      id: fresh.systems[0].id,
+    }],
+  }, "duplicate system identities"));
+  check(rejects({
+    ...fresh,
+    systems: [fresh.systems[0], {
+      ...fresh.systems[1],
+      cycleId: "00000000-0000-4000-8000-00000000000f",
+    }],
+  }, "mixes scan cycles"));
 });

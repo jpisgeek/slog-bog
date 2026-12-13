@@ -59,8 +59,8 @@ an agent-owned scheduler alongside Swamp's scheduler.
 For remote systems, pull the official `@swamp/ssh` extension separately and
 configure exact targets with your own scoped vault-backed credentials and
 trusted host keys. Add `collector: ssh` inventory rows with `sourceHost`
-matching each SSH host name, set `transportBehavior`, and place the SSH probe
-after the scan marker and before collection. Its output must follow the contract
-in DESIGN.md. Prefer a key restricted to a fixed probe, without shell or
-forwarding access. Key installation and privileged bootstrap are outside this
-package.
+matching each SSH host name (if you omit it, the row `id` is the host name), set
+`transportBehavior`, and place the SSH probe after the scan marker and before
+collection. Its output must follow the contract in DESIGN.md. Prefer a key
+restricted to a fixed probe, without shell or forwarding access. Key
+installation and privileged bootstrap are outside this package.
