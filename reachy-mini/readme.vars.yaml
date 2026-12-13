@@ -49,8 +49,8 @@ example: |
   # Speak (macOS host): fixed phrases only, one approval per phrase.
   #   phrases:
   #     backup_done: Backup finished.
-  #   speechVoices: [Samantha]
-  #   speechVoice: Samantha
+  #   speechVoices: ["Ava (Premium)", Daniel]   # exact names from say -v '?'
+  #   speechVoice: "Ava (Premium)"
   #   quietHours: { start: "22:00", end: "08:00", timeZone: America/New_York }
   #   allowedWrites: [..., speak:backup_done]
   #   swamp model method run robot speak --input phrase=backup_done \
@@ -96,8 +96,11 @@ security: >-
   available. Synthesis uses macOS `/usr/bin/say` on the Swamp host (macOS
   only): the text goes through a 0600 file in a private temp folder, never
   through process arguments, with an empty environment and a 10 s timeout.
-  The voice must be in `speechVoices` and installed (`say` silently falls back
-  to its default voice for unknown names, so the model checks). The WAV is
+  The voice must be in `speechVoices` and match a `say -v '?'` line exactly,
+  for example `Ava (Premium)` or `Daniel` (`say` silently falls back to its
+  default voice for unknown names, so the model checks). Samantha is listed
+  only as `Samantha (English (US))`, a form `say` does not select reliably,
+  so it cannot be used; the default is `Daniel`. The WAV is
   checked before upload (PCM 16-bit, 16-48 kHz, at most 30 s and 2 MiB, not
   silent); the daemon itself does not enforce a size limit. It is uploaded
   under a generated name (`swamp-<16 hex>.wav` or `swamp-<16 hex>-<8 hex>.wav`)

@@ -23,20 +23,20 @@ swamp extension pull @jpisgeek/reachy-mini
 
 ### Arguments
 
-| argument              | type            | required | default        | description                                                                                                         |
-| --------------------- | --------------- | -------- | -------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `baseUrl`             | string          | yes      |                | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address                                    |
-| `allowInsecureHttp`   | boolean         | no       | `false`        | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)                                    |
-| `writesEnabled`       | boolean         | no       | `false`        | Master switch for move, moveStop, setMotorMode and speak. Off by default                                            |
-| `allowedWrites`       | array of string | no       | `[]`           | Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled                                            |
-| `expectedHardwareId`  | string          | no       |                | The robot's hardware_id (GET /api/daemon/hardware-id), from a vault expression. Required when writesEnabled is true |
-| `phrases`             | object          | no       | `{}`           | Phrases speak may say: key ([a-z0-9_], up to 32) to text (up to 200 printable characters)                           |
-| `speechVoices`        | array of string | no       | `["Samantha"]` | Allowed macOS voices for speak                                                                                      |
-| `speechVoice`         | string          | no       | `"Samantha"`   | The macOS voice speak uses; must be in speechVoices and installed                                                   |
-| `quietHours`          | object          | no       |                | Quiet hours for speak, e.g. { start: 22:00, end: 08:00, timeZone: America/New_York }                                |
-| `quietHours.start`    | string          | yes      |                |                                                                                                                     |
-| `quietHours.end`      | string          | yes      |                |                                                                                                                     |
-| `quietHours.timeZone` | string          | yes      |                |                                                                                                                     |
+| argument              | type            | required | default      | description                                                                                                         |
+| --------------------- | --------------- | -------- | ------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `baseUrl`             | string          | yes      |              | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address                                    |
+| `allowInsecureHttp`   | boolean         | no       | `false`      | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)                                    |
+| `writesEnabled`       | boolean         | no       | `false`      | Master switch for move, moveStop, setMotorMode and speak. Off by default                                            |
+| `allowedWrites`       | array of string | no       | `[]`         | Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled                                            |
+| `expectedHardwareId`  | string          | no       |              | The robot's hardware_id (GET /api/daemon/hardware-id), from a vault expression. Required when writesEnabled is true |
+| `phrases`             | object          | no       | `{}`         | Phrases speak may say: key ([a-z0-9_], up to 32) to text (up to 200 printable characters)                           |
+| `speechVoices`        | array of string | no       | `["Daniel"]` | Allowed macOS voices for speak, named exactly as say -v ? lists them                                                |
+| `speechVoice`         | string          | no       | `"Daniel"`   | The macOS voice speak uses; must be in speechVoices and listed by say -v ?                                          |
+| `quietHours`          | object          | no       |              | Quiet hours for speak, e.g. { start: 22:00, end: 08:00, timeZone: America/New_York }                                |
+| `quietHours.start`    | string          | yes      |              |                                                                                                                     |
+| `quietHours.end`      | string          | yes      |              |                                                                                                                     |
+| `quietHours.timeZone` | string          | yes      |              |                                                                                                                     |
 
 ### Methods
 
@@ -141,8 +141,8 @@ globalArguments:
 # Speak (macOS host): fixed phrases only, one approval per phrase.
 #   phrases:
 #     backup_done: Backup finished.
-#   speechVoices: [Samantha]
-#   speechVoice: Samantha
+#   speechVoices: ["Ava (Premium)", Daniel]   # exact names from say -v '?'
+#   speechVoice: "Ava (Premium)"
 #   quietHours: { start: "22:00", end: "08:00", timeZone: America/New_York }
 #   allowedWrites: [..., speak:backup_done]
 #   swamp model method run robot speak --input phrase=backup_done \
@@ -190,31 +190,34 @@ stored before anything is uploaded and fails closed. It refuses unless the
 daemon is running and its media is available. Synthesis uses macOS
 `/usr/bin/say` on the Swamp host (macOS only): the text goes through a 0600 file
 in a private temp folder, never through process arguments, with an empty
-environment and a 10 s timeout. The voice must be in `speechVoices` and
-installed (`say` silently falls back to its default voice for unknown names, so
-the model checks). The WAV is checked before upload (PCM 16-bit, 16-48 kHz, at
-most 30 s and 2 MiB, not silent); the daemon itself does not enforce a size
-limit. It is uploaded under a generated name (`swamp-<16 hex>.wav` or
-`swamp-<16 hex>-<8 hex>.wav`) and played by that name; no daemon path is ever
-sent. Before playing, `speak` always disables the daemon's audio-driven head
-wobble, so speech never moves the head (with motors enabled this can let small
-speech offsets settle). A ledger in Swamp data records which files this
-definition uploaded to the pinned robot, bound by a salted HMAC of the
-hardware_id (never the value). Upload names are `swamp-<16 hex>-<8 hex>.wav`: a
-content hash plus a sequence number that only goes up and is stored before the
-upload, so a name is never reused. An unreadable or invalid ledger refuses the
-run. Cached phrases play without a new upload. Before each upload, owned files
-the robot no longer lists are retired, and the oldest owned files are deleted so
-that at most 20 are kept (a delete answered 404 counts as already gone; any
-other failure stops before the upload). A retired name is never reused. Files
-the ledger does not own are never replaced or deleted. Speak records hold the
-phrase key, voice, outcome (`played`, `synthesis-failed`, `upload-failed`,
-`uploaded-not-played`, `play-failed`, `wobble-disable-failed`, `uncertain`,
-`cancelled`, `ledger-write-failed`, `cleanup-failed`), HTTP codes and duration,
-never the text or audio; nothing is replayed automatically. `played` means the
-daemon answered HTTP 200 (any other answer is a failure); it means accepted, not
-proven heard. A device on the robot's network could replace an owned file before
-it plays; this sits inside the accepted address-plus-pin trust boundary.
+environment and a 10 s timeout. The voice must be in `speechVoices` and match a
+`say -v '?'` line exactly, for example `Ava (Premium)` or `Daniel` (`say`
+silently falls back to its default voice for unknown names, so the model
+checks). Samantha is listed only as `Samantha (English (US))`, a form `say` does
+not select reliably, so it cannot be used; the default is `Daniel`. The WAV is
+checked before upload (PCM 16-bit, 16-48 kHz, at most 30 s and 2 MiB, not
+silent); the daemon itself does not enforce a size limit. It is uploaded under a
+generated name (`swamp-<16 hex>.wav` or `swamp-<16 hex>-<8 hex>.wav`) and played
+by that name; no daemon path is ever sent. Before playing, `speak` always
+disables the daemon's audio-driven head wobble, so speech never moves the head
+(with motors enabled this can let small speech offsets settle). A ledger in
+Swamp data records which files this definition uploaded to the pinned robot,
+bound by a salted HMAC of the hardware_id (never the value). Upload names are
+`swamp-<16 hex>-<8 hex>.wav`: a content hash plus a sequence number that only
+goes up and is stored before the upload, so a name is never reused. An
+unreadable or invalid ledger refuses the run. Cached phrases play without a new
+upload. Before each upload, owned files the robot no longer lists are retired,
+and the oldest owned files are deleted so that at most 20 are kept (a delete
+answered 404 counts as already gone; any other failure stops before the upload).
+A retired name is never reused. Files the ledger does not own are never replaced
+or deleted. Speak records hold the phrase key, voice, outcome (`played`,
+`synthesis-failed`, `upload-failed`, `uploaded-not-played`, `play-failed`,
+`wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`,
+`cleanup-failed`), HTTP codes and duration, never the text or audio; nothing is
+replayed automatically. `played` means the daemon answered HTTP 200 (any other
+answer is a failure); it means accepted, not proven heard. A device on the
+robot's network could replace an owned file before it plays; this sits inside
+the accepted address-plus-pin trust boundary.
 
 **Writes are gated and off by default.** `move`, `moveStop`, `speak` and
 `setMotorMode` refuse to send anything unless `writesEnabled` is true, the exact

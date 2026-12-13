@@ -147,12 +147,15 @@ const Config = z.strictObject({
   phrases: Phrases.default({}).describe(
     "Phrases speak may say: key ([a-z0-9_], up to 32) to text (up to 200 printable characters)",
   ),
-  speechVoices: z.array(VoiceName).min(1).max(16).default(["Samantha"])
-    .describe(
-      "Allowed macOS voices for speak",
-    ),
-  speechVoice: VoiceName.default("Samantha").describe(
-    "The macOS voice speak uses; must be in speechVoices and installed",
+  // Voice names must match a `say -v ?` line exactly (for example
+  // "Ava (Premium)" or "Daniel"). Samantha is listed only as
+  // "Samantha (English (US))", a form say does not select reliably, and it is
+  // also say's silent fallback, so it is not the default.
+  speechVoices: z.array(VoiceName).min(1).max(16).default(["Daniel"]).describe(
+    "Allowed macOS voices for speak, named exactly as say -v ? lists them",
+  ),
+  speechVoice: VoiceName.default("Daniel").describe(
+    "The macOS voice speak uses; must be in speechVoices and listed by say -v ?",
   ),
   quietHours: QuietHours.optional().describe(
     "Quiet hours for speak, e.g. { start: 22:00, end: 08:00, timeZone: America/New_York }",
@@ -1294,6 +1297,9 @@ async function speak(
   };
   const httpStatuses: number[] = [];
   let deleted = 0;
+  // True once the daemon answered any write request in this run (a DELETE
+  // answered 404 included), so requestSent is never false after that.
+  let answered = false;
 
   // The robot's sound list. A cancellation here is a cancellation.
   let listing: { httpStatus: number; body: unknown };
@@ -1362,7 +1368,7 @@ async function speak(
       if (error instanceof SpeechCancelled || ctx.signal?.aborted) {
         return await fail("cancelled", "Speak cancelled", {
           cacheHit,
-          requestSent: deleted > 0,
+          requestSent: answered,
           httpStatuses,
           deletedOwnedFiles: deleted,
         });
@@ -1393,7 +1399,7 @@ async function speak(
       if (ctx.signal?.aborted) {
         return await fail("cancelled", "Speak cancelled", {
           cacheHit,
-          requestSent: deleted > 0 ? true : false,
+          requestSent: answered,
           deletedOwnedFiles: deleted,
         });
       }
@@ -1407,6 +1413,7 @@ async function speak(
         );
         httpStatuses.push(res.httpStatus);
         deleted++;
+        answered = true;
       } catch (error) {
         const code = httpStatusOf(error);
         if (code !== 404) {
@@ -1429,6 +1436,7 @@ async function speak(
           );
         }
         httpStatuses.push(code);
+        answered = true;
       }
       try {
         await saveLedger(retire([old.name]));
@@ -1452,10 +1460,13 @@ async function speak(
     const taken = (candidate: string) =>
       listed.has(candidate) || ledger.retired.includes(candidate) ||
       ledger.entries.some((e) => e.name === candidate);
+    const ledgerId = (await sha256Hex(`ledger-id\n${ledger.salt}`)).slice(0, 8);
     let seq = ledger.nextSeq;
     let candidate: string | null = null;
     for (let i = 0; i < 64 && seq <= 0xffffffff; i++, seq++) {
-      const next = `swamp-${wavSha256.slice(0, 16)}-${
+      // <8 hex ledger id><8 hex content hash>-<8 hex sequence>: the ledger id
+      // keeps two definitions from ever generating the same name.
+      const next = `swamp-${ledgerId}${wavSha256.slice(0, 8)}-${
         seq.toString(16).padStart(8, "0")
       }.wav`;
       if (!taken(next)) {
@@ -1472,7 +1483,7 @@ async function speak(
           "Cannot reserve an upload name",
           {
             cacheHit,
-            requestSent: deleted > 0,
+            requestSent: answered,
             httpStatuses,
             deletedOwnedFiles: deleted,
           },
@@ -1482,7 +1493,7 @@ async function speak(
     if (candidate === null || !OwnedName.safeParse(candidate).success) {
       return await fail("upload-failed", "No free upload name", {
         cacheHit,
-        requestSent: deleted > 0,
+        requestSent: answered,
         httpStatuses,
         deletedOwnedFiles: deleted,
       });
@@ -1491,7 +1502,7 @@ async function speak(
     if (ctx.signal?.aborted) {
       return await fail("cancelled", "Speak cancelled", {
         cacheHit,
-        requestSent: deleted > 0,
+        requestSent: answered,
         httpStatuses,
         deletedOwnedFiles: deleted,
       });
@@ -1560,7 +1571,7 @@ async function speak(
   }
 
   // No motion from speech: always disable audio-driven head wobble first.
-  const sentSoFar = !cacheHit || deleted > 0;
+  const sentSoFar = !cacheHit || answered;
   if (ctx.signal?.aborted) {
     return await fail("cancelled", "Speak cancelled", {
       cacheHit,
@@ -1683,7 +1694,7 @@ export const model = {
     {
       toVersion: "2026.12.12.3",
       description:
-        "Add the speak method. No change to existing arguments: phrases defaults to {}, speechVoices to [Samantha], speechVoice to Samantha, quietHours is optional",
+        "Add the speak method. No change to existing arguments: phrases defaults to {}, speechVoices to [Daniel], speechVoice to Daniel, quietHours is optional",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

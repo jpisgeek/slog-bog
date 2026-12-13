@@ -28,8 +28,9 @@ const daemon = JSON.parse(
   ),
 );
 const TEXT = "Backup finished.";
+// The real macOS listing format (Samantha appears only with a locale suffix).
 const listing =
-  "Samantha            en_US    # Hello! My name is Samantha.\nDaniel              en_GB    # Hello! My name is Daniel.\n";
+  "Samantha (English (US)) en_US    # Hello! My name is Samantha.\nDaniel              en_GB    # Hello! My name is Daniel.\nAva (Premium)       en_US    # Hello! My name is Ava.\n";
 
 /** A 16-bit mono PCM WAV with a sine tone (or silence). */
 function wav(seconds = 1, rate = 22050, amplitude = 8000): Uint8Array {
@@ -219,7 +220,11 @@ Deno.test("quiet hours: across midnight, in the given time zone, start == end is
 });
 
 Deno.test("voiceListed matches an exact installed name only", () => {
-  equal(voiceListed(listing, "Samantha"), true);
+  equal(voiceListed(listing, "Daniel"), true);
+  equal(voiceListed(listing, "Ava (Premium)"), true);
+  equal(voiceListed(listing, "Ava"), false);
+  // Listed only as "Samantha (English (US))": not selectable by exact name.
+  equal(voiceListed(listing, "Samantha"), false);
   equal(voiceListed(listing, "Sam"), false);
   equal(voiceListed(listing, "Nonexistent"), false);
 });
@@ -236,8 +241,15 @@ Deno.test("phrases, voices and speak keys are validated", () => {
   ) {
     equal(parse({ phrases: { k: text } }), false, JSON.stringify(text));
   }
-  equal(parse({ speechVoice: "Daniel" }), false);
-  equal(parse({ speechVoices: ["Daniel"], speechVoice: "Daniel" }), true);
+  equal(parse({ speechVoice: "Karen" }), false);
+  equal(parse({ speechVoices: ["Karen"], speechVoice: "Karen" }), true);
+  equal(
+    parse({
+      speechVoices: ["Ava (Premium)", "Zoe (Premium)"],
+      speechVoice: "Ava (Premium)",
+    }),
+    true,
+  );
   equal(WriteKey.safeParse("speak:backup_done").success, true);
   equal(WriteKey.safeParse("speak:backup_done:quiet-hours").success, true);
   equal(WriteKey.safeParse("speak:Backup").success, false);
@@ -306,7 +318,7 @@ Deno.test("speak, cache miss: budget then pending, private text file, upload our
   const { calls } = await withDaemon({}, () => speak(ctx, approve));
   equal(sayCalls.length, 1);
   equal([sayCalls[0].voice, sayCalls[0].text, sayCalls[0].mode], [
-    "Samantha",
+    "Daniel",
     TEXT,
     0o600,
   ]);
@@ -488,7 +500,7 @@ Deno.test("failures record the right outcome and never replay", async () => {
   equal([r.last?.outcome, r.last?.requestSent], ["synthesis-failed", false]);
   equal(writesOf(r.calls), []);
   r = await run({}, () => {
-    speechDeps.listVoices = () => Promise.resolve("Daniel en_GB # hi\n");
+    speechDeps.listVoices = () => Promise.resolve("Karen en_AU # hi\n");
   });
   equal(r.last?.outcome, "synthesis-failed");
   r = await run({
@@ -727,18 +739,48 @@ Deno.test("listed names are skipped: the next free sequence number is used and s
   const { calls: c1 } = await withDaemon({}, () => speak(probe.ctx, approve));
   const first = writesOf(c1)[0].fileName!;
   const stem = first.slice(0, -"-00000000.wav".length);
-  const { ctx, writes } = context();
+  speakDeps.now = () => new Date("2026-12-13T17:01:00Z");
+  const { ctx, writes } = context({}, probe.store);
   const { calls } = await withDaemon({
+    // The first file is gone (retired); seq 1 and 2 are taken by other files.
     "GET /api/media/sounds": Response.json({
-      files: [`${stem}-00000000.wav`, `${stem}-00000001.wav`],
+      files: [`${stem}-00000001.wav`, `${stem}-00000002.wav`],
     }),
   }, () => speak(ctx, approve));
-  equal(writesOf(calls)[0].fileName, `${stem}-00000002.wav`);
-  // The reservation (nextSeq 3) was stored before the upload's ownership write.
+  equal(writesOf(calls)[0].fileName, `${stem}-00000003.wav`);
+  // The reservation (nextSeq 4) was stored before the upload's ownership write.
   const seqs = writes.filter((w) => w.spec === "soundLedger").map((w) =>
     w.data.nextSeq
   );
-  equal(seqs, [3, 3]);
+  equal(seqs.slice(-2), [4, 4]);
+});
+
+Deno.test("two definitions never generate the same name, even after the robot's files are cleared", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const a = context();
+  const { calls: ca } = await withDaemon({}, () => speak(a.ctx, approve));
+  const nameA = writesOf(ca)[0].fileName!;
+  // The robot reboots (list cleared); definition B says the same phrase.
+  const b = context();
+  const { calls: cb } = await withDaemon({}, () => speak(b.ctx, approve));
+  const nameB = writesOf(cb)[0].fileName!;
+  equal(nameA === nameB, false);
+  // A runs again: its own file is gone, B's is listed. A never touches B's file.
+  speakDeps.now = () => new Date("2026-12-13T17:01:00Z");
+  const a2 = context({}, a.store);
+  const { calls } = await withDaemon({
+    "GET /api/media/sounds": Response.json({ files: [nameB] }),
+  }, () => speak(a2.ctx, approve));
+  const used = writesOf(calls)[0].fileName!;
+  equal(used === nameB, false);
+  equal(calls.some((c) => c.method === "DELETE"), false);
+  equal(
+    (a2.store["sound-ledger"] as { entries: { name: string }[] }).entries.some((
+      e,
+    ) => e.name === nameB),
+    false,
+  );
 });
 
 Deno.test("capacity is enforced before upload; missing owned files are reconciled, a DELETE 404 is already gone, other errors stop", async () => {
@@ -986,4 +1028,43 @@ Deno.test("WAV check refuses a second fmt chunk and data before fmt", () => {
   swapped.set(good.subarray(36), 12);
   swapped.set(good.subarray(12, 36), 12 + 8 + dataLen);
   throws(() => checkWav(swapped), /data before fmt/);
+});
+
+Deno.test("a DELETE answered 404 counts as answered: a later cancellation records requestSent true", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const salt = "44".repeat(16);
+  const entries = await Promise.all(
+    Array.from({ length: SpeakLimits.maxOwnedFiles }, async (_, i) => ({
+      name: `swamp-${(i + 1).toString(16).padStart(16, "0")}.wav`,
+      phraseKey: "other",
+      cacheKey: await sha256Hex(`x${i}`),
+      wavSha256: await sha256Hex(`y${i}`),
+      uploadedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+    })),
+  );
+  const ledger = {
+    salt,
+    robotTag: await robotTag(salt, hardwareId),
+    entries,
+    retired: [],
+    nextSeq: 0,
+  };
+  const controller = new AbortController();
+  const c = context({}, { "sound-ledger": ledger }, controller.signal);
+  await rejects(withDaemon({
+    "GET /api/media/sounds": Response.json({
+      files: entries.map((e) => e.name),
+    }),
+    [`DELETE /api/media/sounds/${entries[0].name}`]: () => {
+      controller.abort();
+      return new Response("gone", { status: 404 });
+    },
+  }, () => speak(c.ctx, approve)));
+  const last = c.writes.filter((w) => w.spec === "speech").at(-1)?.data;
+  equal([last?.outcome, last?.requestSent, last?.deletedOwnedFiles], [
+    "cancelled",
+    true,
+    0,
+  ]);
 });
