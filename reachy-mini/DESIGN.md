@@ -144,3 +144,23 @@ recorded moves (`expressions.ts`).
 - **Fleet signals (suggested mapping):** backup_done → success1, backup_failed →
   downcast1, approval_waiting → inquiring2, agent_blocked → uncertain1,
   good_morning → welcoming1, agent_needs_you → come1, agent_finished → yes1.
+
+## Look and antennas
+
+Built in 2026.12.12.5. `look` and `antennas` send one `POST /api/move/goto`
+each, to a fixed preset in `poses.ts`, through the shared gated write (gate,
+identity pin, daemon running, motors enabled, no running move, 60 s per method,
+pending then final record).
+
+- **Presets, not angles.** Seven head presets (neutral; yaw 25 degrees left or
+  right; pitch 15 degrees up or down; roll 15 degrees either side) and three
+  antenna presets (neutral = the daemon's wake-up position, half, folded = its
+  sleep position). Each needs its own allowlist entry. All head presets keep
+  body yaw 0 and stay far inside the documented limits (pitch and roll 40
+  degrees, head-body yaw difference 65 degrees).
+- **Directions.** From Pollen's world-frame diagram: x forward, y to the robot's
+  left, z up. A positive yaw turns left, a positive pitch tips the nose down, a
+  positive roll tilts toward the robot's right. The combined live test confirms
+  each direction by sight before release.
+- **Residual risk.** `sent` means the daemon accepted the goto; a failure inside
+  the daemon is reported only on `/api/move/ws/updates`.

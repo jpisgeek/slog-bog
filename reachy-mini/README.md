@@ -5,12 +5,12 @@
 Is the Reachy Mini on your desk awake, which daemon version does it run, are its
 motors on, and which app holds it? The `status` method reads four fixed GET
 routes of the robot's daemon HTTP API (port 8000) once and writes one record of
-named scalar fields. The write methods `move`, `express`, `moveStop`,
-`setMotorMode` and `speak` drive the robot, and they are off until you turn them
-on: each needs `writesEnabled: true`, the exact entry in `allowedWrites`, and
-`approved=<that entry>` on every run.
+named scalar fields. The write methods `move`, `express`, `look`, `antennas`,
+`moveStop`, `setMotorMode` and `speak` drive the robot, and they are off until
+you turn them on: each needs `writesEnabled: true`, the exact entry in
+`allowedWrites`, and `approved=<that entry>` on every run.
 
-**Version** `2026.12.12.4` · **License** MIT · **Source**
+**Version** `2026.12.12.5` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/reachy-mini
 
 ## Install
@@ -76,6 +76,27 @@ allowedWrites and approved=setMotorMode:<mode>
 | ---------- | ------------------------------------------------- | -------- | ------- | ----------- |
 | `mode`     | `enabled` \| `disabled` \| `gravity_compensation` | yes      |         |             |
 | `approved` | string                                            | yes      |         |             |
+
+#### `look`
+
+Gated: move the head to one fixed pose preset over 1 s (body yaw 0, antennas
+unchanged). Needs writesEnabled, look:<preset> in allowedWrites and
+approved=look:<preset>
+
+| argument    | type                                                                            | required | default | description                                                             |
+| ----------- | ------------------------------------------------------------------------------- | -------- | ------- | ----------------------------------------------------------------------- |
+| `direction` | `neutral` \| `left` \| `right` \| `up` \| `down` \| `tilt_left` \| `tilt_right` | yes      |         | Head pose preset: neutral, left, right, up, down, tilt_left, tilt_right |
+| `approved`  | string                                                                          | yes      |         |                                                                         |
+
+#### `antennas`
+
+Gated: move both antennas to one fixed preset over 1 s (head unchanged). Needs
+writesEnabled, antennas:<preset> in allowedWrites and approved=antennas:<preset>
+
+| argument   | type                            | required | default | description                           |
+| ---------- | ------------------------------- | -------- | ------- | ------------------------------------- |
+| `pose`     | `neutral` \| `half` \| `folded` | yes      |         | Antenna preset: neutral, half, folded |
+| `approved` | string                          | yes      |         |                                       |
 
 #### `express`
 
@@ -166,6 +187,11 @@ globalArguments:
 #   allowedWrites: [..., express:success1, express:simple_nod]
 #   swamp model method run robot express --input expression=success1 \
 #     --input approved=express:success1
+#
+# Look and antennas: fixed pose presets (motors enabled).
+#   allowedWrites: [..., look:left, look:neutral, antennas:half]
+#   swamp model method run robot look --input direction=left \
+#     --input approved=look:left
 ```
 
 ## Caveats
@@ -198,6 +224,19 @@ contents are not read, not stored and not treated as checked. Enum values the
 daemon adds later are stored as `unknown`.
 
 ## Security
+
+**Look and antennas.** `look` moves the head to one fixed preset over 1 s:
+`neutral`, `left` and `right` (yaw 25 degrees), `up` and `down` (pitch 15
+degrees), `tilt_left` and `tilt_right` (roll 15 degrees), with the body yaw at 0
+and the antennas unchanged. `antennas` moves both antennas to one fixed preset
+over 1 s: `neutral` (the daemon's wake-up position), `half` or `folded` (its
+sleep position), with the head unchanged. There are no free angles. Each preset
+needs its own `look:<preset>` or `antennas:<preset>` entry and approval, the
+identity pin, a running daemon, motors `enabled` and no running move; each
+method runs at most once per 60 s. Directions follow Pollen's world frame (x
+forward, y to the robot's left, z up): a positive yaw turns the head to the
+robot's left, a positive pitch tips the nose down. Both send one
+`POST /api/move/goto`; `sent` means the daemon accepted it.
 
 **Express.** `express` plays one move from a fixed table of 13 Pollen Robotics
 recorded moves (public, Apache-2.0 datasets
@@ -272,48 +311,49 @@ answer is a failure); it means accepted, not proven heard. A device on the
 robot's network could replace an owned file before it plays; this sits inside
 the accepted address-plus-pin trust boundary.
 
-**Writes are gated and off by default.** `move`, `express`, `moveStop`, `speak`
-and `setMotorMode` refuse to send anything unless `writesEnabled` is true, the
-exact write is listed in `allowedWrites` (for example `move:wake_up`,
-`move:recorded:<dataset>/<move>`, `moveStop`, `setMotorMode:disabled`; there are
-no wildcards), and the run passes `approved=` with that same entry. The gate is
-checked inside each method, before any request, so it cannot be skipped with
-Swamp's pre-flight check options. `move` and `setMotorMode` then read the daemon
-first and refuse unless it is running and no move is running, and each runs at
-most once per 60 seconds. `move` also refuses unless the motor status reads
-`enabled` (an unreadable or malformed status refuses too): the daemon accepts a
-move while the motors are off and then does nothing, because `wake_up` does not
-turn them on. `setMotorMode` with `mode=disabled` is the off switch: it skips
-the rate limit and the running-move check (it keeps the gate, the approval, the
-daemon-state check, the action record and the mode confirmation). Because it
-skips the running-move check, sending it during a move (for example during
-`goto_sleep`) cuts torque mid-motion; that is its purpose in an emergency, not a
-normal step. `confirmedMotorMode` is read after the request and only reports
-what the daemon says; software cannot guarantee that torque is off. For a real
-emergency, switch the robot off. The rate limit fails closed: if the last action
-record cannot be read or has no valid start time, the write is refused.
-`moveStop` has a lighter gate (no rate limit, no daemon-state check), so a stop
-is not held back by them; it still needs the gate, a successful read of the
-running moves and a stored pending record. It stops only the moves the daemon
-lists as running, never a move named in an argument. Recorded-move names are
-checked against a narrow pattern and must match an allowlist entry. A write
-refused by its gate or a precondition sends nothing and stores nothing; its
-error says why. A write that passes them stores an `action` record: `pending`
-before the request, then `sent`, `failed` (the error says whether it was an HTTP
-status, a timeout or a failed connection) or `cancelled`. A `moveStop` with
-nothing running stores `nothing-to-stop` directly, with no `pending` record
-first. Records hold HTTP status codes only, never response bodies. A reply that
-does not have the expected shape (a move UUID, or an object of strings) makes
-the write `failed`, not `sent`. `requestSent` is `false` only when it is proven
-that no request was sent (cancelled before the POST, or nothing to stop), `true`
-when the daemon answered (so it got the request), and `null` when it is unknown:
-a pending record is `null`, and so is a write whose connection failed or timed
-out. If a run dies after its request, the stored record still says unknown. A
-`failed` record with `requestSent` `true` or `null` means the robot may have
-acted, so read `status`. The set_mode and stop replies share one shape, so their
-reply check cannot tell those two routes apart; a move UUID is read only from a
-move reply. A run cancelled before its request is sent sends nothing (its
-pending record becomes `cancelled`). A request already sent is not abandoned; it
+**Writes are gated and off by default.** `move`, `express`, `look`, `antennas`,
+`moveStop`, `speak` and `setMotorMode` refuse to send anything unless
+`writesEnabled` is true, the exact write is listed in `allowedWrites` (for
+example `move:wake_up`, `move:recorded:<dataset>/<move>`, `moveStop`,
+`setMotorMode:disabled`; there are no wildcards), and the run passes `approved=`
+with that same entry. The gate is checked inside each method, before any
+request, so it cannot be skipped with Swamp's pre-flight check options. `move`
+and `setMotorMode` then read the daemon first and refuse unless it is running
+and no move is running, and each runs at most once per 60 seconds. `move` also
+refuses unless the motor status reads `enabled` (an unreadable or malformed
+status refuses too): the daemon accepts a move while the motors are off and then
+does nothing, because `wake_up` does not turn them on. `setMotorMode` with
+`mode=disabled` is the off switch: it skips the rate limit and the running-move
+check (it keeps the gate, the approval, the daemon-state check, the action
+record and the mode confirmation). Because it skips the running-move check,
+sending it during a move (for example during `goto_sleep`) cuts torque
+mid-motion; that is its purpose in an emergency, not a normal step.
+`confirmedMotorMode` is read after the request and only reports what the daemon
+says; software cannot guarantee that torque is off. For a real emergency, switch
+the robot off. The rate limit fails closed: if the last action record cannot be
+read or has no valid start time, the write is refused. `moveStop` has a lighter
+gate (no rate limit, no daemon-state check), so a stop is not held back by them;
+it still needs the gate, a successful read of the running moves and a stored
+pending record. It stops only the moves the daemon lists as running, never a
+move named in an argument. Recorded-move names are checked against a narrow
+pattern and must match an allowlist entry. A write refused by its gate or a
+precondition sends nothing and stores nothing; its error says why. A write that
+passes them stores an `action` record: `pending` before the request, then
+`sent`, `failed` (the error says whether it was an HTTP status, a timeout or a
+failed connection) or `cancelled`. A `moveStop` with nothing running stores
+`nothing-to-stop` directly, with no `pending` record first. Records hold HTTP
+status codes only, never response bodies. A reply that does not have the
+expected shape (a move UUID, or an object of strings) makes the write `failed`,
+not `sent`. `requestSent` is `false` only when it is proven that no request was
+sent (cancelled before the POST, or nothing to stop), `true` when the daemon
+answered (so it got the request), and `null` when it is unknown: a pending
+record is `null`, and so is a write whose connection failed or timed out. If a
+run dies after its request, the stored record still says unknown. A `failed`
+record with `requestSent` `true` or `null` means the robot may have acted, so
+read `status`. The set_mode and stop replies share one shape, so their reply
+check cannot tell those two routes apart; a move UUID is read only from a move
+reply. A run cancelled before its request is sent sends nothing (its pending
+record becomes `cancelled`). A request already sent is not abandoned; it
 finishes within its 5-second timeout. **Known limit: `sent` means accepted, not
 completed.** The daemon runs each move as a background task and answers at once
 with a move UUID; it reports completion or failure only to WebSocket listeners,
@@ -348,13 +388,14 @@ as its own timeout, and a cancelled `status` run writes nothing.
 `/api/apps/current-app-status`. The write methods add `GET /api/move/running`
 and these POST routes: `/api/move/play/wake_up`, `/api/move/play/goto_sleep`,
 `/api/move/play/recorded-move-dataset/<dataset>/<move>`, `/api/move/goto`
-(express only, to the move's start pose), `/api/move/stop` and
-`/api/motors/set_mode/<mode>`. `speak` and `express` also call these media
-routes: `POST /api/media/wobbling/disable` (both); `GET /api/media/status`,
-`GET /api/media/sounds`, `POST /api/media/sounds/upload`,
-`DELETE /api/media/sounds/<owned name>` and `POST /api/media/play_sound` (speak
-only). No camera, microphone, volume, Wi-Fi, NFC, Hugging Face auth, app
-install, update or daemon start/stop route is called.
+(express, to the move's start pose; look and antennas, to a preset),
+`/api/move/stop` and `/api/motors/set_mode/<mode>`. `speak` and `express` also
+call these media routes: `POST /api/media/wobbling/disable` (both);
+`GET /api/media/status`, `GET /api/media/sounds`,
+`POST /api/media/sounds/upload`, `DELETE /api/media/sounds/<owned name>` and
+`POST /api/media/play_sound` (speak only). No camera, microphone, volume, Wi-Fi,
+NFC, Hugging Face auth, app install, update or daemon start/stop route is
+called.
 
 Written data: `baseUrl`, `reachable`, `daemonState`, `daemonVersion`,
 `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`,

@@ -28,6 +28,12 @@ import {
   expressKey,
   StartGotoSeconds,
 } from "./expressions.ts";
+import {
+  AntennaPreset,
+  antennasGotoBody,
+  lookGotoBody,
+  LookPreset,
+} from "./poses.ts";
 
 // Status reads and gated writes for a Reachy Mini daemon HTTP API (port 8000).
 // Writes are off by default (see writesEnabled, allowedWrites and approved).
@@ -124,7 +130,7 @@ const MotorModeValue = z.enum(["enabled", "disabled", "gravity_compensation"]);
  * `moveStop`, or `setMotorMode:<mode>`.
  */
 export const WriteKey = z.string().regex(
-  /^(move:(wake_up|goto_sleep|recorded:[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})|moveStop|setMotorMode:(enabled|disabled|gravity_compensation)|speak:[a-z0-9_]{1,32}(:quiet-hours)?|express:[a-z0-9_]{1,32}(:quiet-hours)?)$/,
+  /^(move:(wake_up|goto_sleep|recorded:[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})|moveStop|setMotorMode:(enabled|disabled|gravity_compensation)|speak:[a-z0-9_]{1,32}(:quiet-hours)?|express:[a-z0-9_]{1,32}(:quiet-hours)?|look:(neutral|left|right|up|down|tilt_left|tilt_right)|antennas:(neutral|half|folded))$/,
 );
 
 const Config = z.strictObject({
@@ -502,7 +508,7 @@ const RunningMoves = z.array(MoveUuid).max(64);
 
 /** One write attempt. Written as `pending` before the request, then final. */
 export const Action = z.strictObject({
-  method: z.enum(["move", "moveStop", "setMotorMode"]),
+  method: z.enum(["move", "moveStop", "setMotorMode", "look", "antennas"]),
   target: z.string().max(160),
   outcome: z.enum([
     "pending",
@@ -780,7 +786,9 @@ async function cancelPending(
 async function gatedWrite(
   ctx: WriteContext,
   opts: {
-    method: "move" | "setMotorMode";
+    method: "move" | "setMotorMode" | "look" | "antennas";
+    /** JSON body for the POST (look and antennas send a goto). */
+    body?: unknown;
     target: string;
     path: string;
     reply: z.ZodType;
@@ -838,7 +846,7 @@ async function gatedWrite(
   if (ctx.signal?.aborted) await cancelPending(ctx, instance, base);
   let reply: { httpStatus: number; body: unknown };
   try {
-    reply = await postRoute(baseUrl, opts.path);
+    reply = await postRoute(baseUrl, opts.path, opts.body);
   } catch (error) {
     const httpStatus = httpStatusOf(error);
     const problem = error instanceof RouteError ? error.problem : "network";
@@ -880,7 +888,7 @@ async function gatedWrite(
     );
   }
   // Only a move reply carries a move UUID. Other replies never set one.
-  const uuid = opts.method === "move"
+  const uuid = opts.method !== "setMotorMode"
     ? pick(MoveUuid, reply.body)?.uuid
     : undefined;
   let confirmedMotorMode: Action["confirmedMotorMode"] = null;
@@ -1003,6 +1011,16 @@ const MoveArgs = z.object({
   approved: Approval,
 });
 const MoveStopArgs = z.object({ approved: Approval });
+const LookArgs = z.object({
+  direction: LookPreset.describe(
+    "Head pose preset: neutral, left, right, up, down, tilt_left, tilt_right",
+  ),
+  approved: Approval,
+});
+const AntennasArgs = z.object({
+  pose: AntennaPreset.describe("Antenna preset: neutral, half, folded"),
+  approved: Approval,
+});
 const SetMotorModeArgs = z.object({
   mode: MotorModeValue,
   approved: Approval,
@@ -2023,7 +2041,7 @@ type StatusContext = {
 /** Swamp model for a Pollen Robotics / Hugging Face Reachy Mini daemon: status reads, and gated writes that are off by default. */
 export const model = {
   type: "@jpisgeek/reachy-mini",
-  version: "2026.12.12.4",
+  version: "2026.12.12.5",
   upgrades: [
     {
       toVersion: "2026.12.12.2",
@@ -2043,9 +2061,15 @@ export const model = {
         "Add the express method (a fixed allowlist of Pollen moves). No new arguments",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.12.5",
+      description:
+        "Add the look and antennas methods (fixed pose presets). No new arguments",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   description:
-    "Read Reachy Mini status over its local HTTP API, plus gated moves, expressions, move stop, motor mode and spoken phrases that are off by default",
+    "Read Reachy Mini status over its local HTTP API, plus gated moves, expressions, head and antenna poses, move stop, motor mode and spoken phrases that are off by default",
   globalArguments: Config,
   resources: {
     status: {
@@ -2196,6 +2220,40 @@ export const model = {
           reply: WriteReplies.strings,
           confirmMode: true,
           offSwitch: args.mode === "disabled",
+        });
+      },
+    },
+    look: {
+      description:
+        "Gated: move the head to one fixed pose preset over 1 s (body yaw 0, antennas unchanged). Needs writesEnabled, look:<preset> in allowedWrites and approved=look:<preset>",
+      arguments: LookArgs,
+      execute: (args: z.infer<typeof LookArgs>, ctx: WriteContext) => {
+        const key = `look:${args.direction}`;
+        checkGate(ctx.globalArgs, key, args.approved);
+        return gatedWrite(ctx, {
+          method: "look",
+          target: args.direction,
+          path: WriteRoutes.goto,
+          body: lookGotoBody(args.direction),
+          reply: WriteReplies.move,
+          requireMotorsEnabled: true,
+        });
+      },
+    },
+    antennas: {
+      description:
+        "Gated: move both antennas to one fixed preset over 1 s (head unchanged). Needs writesEnabled, antennas:<preset> in allowedWrites and approved=antennas:<preset>",
+      arguments: AntennasArgs,
+      execute: (args: z.infer<typeof AntennasArgs>, ctx: WriteContext) => {
+        const key = `antennas:${args.pose}`;
+        checkGate(ctx.globalArgs, key, args.approved);
+        return gatedWrite(ctx, {
+          method: "antennas",
+          target: args.pose,
+          path: WriteRoutes.goto,
+          body: antennasGotoBody(args.pose),
+          reply: WriteReplies.move,
+          requireMotorsEnabled: true,
         });
       },
     },
