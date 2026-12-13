@@ -7,6 +7,7 @@ import { z } from "npm:zod@4";
 import {
   buildToolchain,
   cell,
+  normalizePath,
   OptionsSchema,
   OutputSchema,
   parseOptions,
@@ -647,4 +648,68 @@ Deno.test("Windows paths with forward slashes are masked too", () => {
   assertEquals(shapePath("c:/users/demo", "home"), "~");
   assertEquals(shapePath("C:/Users/demo/project", "omit"), null);
   assertEquals(shapePath("D:/srv/x", "home"), "D:/srv/x");
+});
+
+Deno.test("paths are normalized before masking", () => {
+  assertEquals(shapePath("/home//demo/project", "home"), "~/project");
+  assertEquals(shapePath("/home/x/../demo/p", "home"), "~/p");
+  assertEquals(shapePath("/Users/./demo", "home"), "~");
+  assertEquals(shapePath("C:\\Users\\\\demo\\x", "home"), "~\\x");
+  assertEquals(normalizePath("/a/./b//c/"), "/a/b/c");
+  const out = buildToolchain(
+    [rec("node", node("alpha", { dir: "/home//demo/project" }))],
+    DEFAULTS,
+    RUN,
+  );
+  assert(!JSON.stringify(out).includes("demo"));
+});
+
+Deno.test("rows of a host with no stored record are orphans, not current", () => {
+  const out = buildToolchain(
+    [
+      rec("node", node("alpha", { toolCount: 1, configCount: 0 })),
+      rec("tool", tool("alpha", "node", "22.0.0")),
+      rec("tool", tool("ghost", "node", "20.0.0")),
+      rec("summary", { ...SUMMARY, nodes: 2, nodesUnmeasured: 0 }),
+    ],
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(out.completeness.orphanRows, 1);
+  assertEquals(out.completeness.missingHosts, 1);
+  assertEquals(out.completeness.complete, false);
+  const m = out.matrix.find((x) => x.tool === "node")!;
+  assertEquals([m.skew, m.resolvedVersions], [false, ["22.0.0"]]);
+  assertEquals(out.tools.find((t) => t.node === "ghost")!.superseded, true);
+  assertStringIncludes(renderToolchain(out), "| orphan |");
+  assert(out.warnings.some((w) => w.includes("no stored host record")));
+  assert(out.warnings.some((w) => w.includes("more host(s) than are stored")));
+});
+
+Deno.test("closed-set node fields withhold anything outside the set", () => {
+  const out = buildToolchain(
+    [
+      rec(
+        "node",
+        node("alpha", {
+          measured: false,
+          error: "failed at /home/demo/project",
+          failureKind: "weird /home/demo",
+          transport: "/home/demo",
+          failedSubcommands: ["config", "/home/demo"],
+        }),
+      ),
+      rec("node", node("beta", { error: "timed-out", failureKind: "failed" })),
+    ],
+    DEFAULTS,
+    RUN,
+  );
+  assert(!JSON.stringify(out).includes("/home/demo"));
+  const a = out.hosts.find((h) => h.name === "alpha")!;
+  assertEquals(
+    [a.error, a.failureKind, a.transport, a.failedSubcommands],
+    ["<withheld>", "<withheld>", "<withheld>", ["config", "<withheld>"]],
+  );
+  const b = out.hosts.find((h) => h.name === "beta")!;
+  assertEquals([b.error, b.failureKind], ["timed-out", "failed"]);
 });

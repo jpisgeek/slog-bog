@@ -60,7 +60,7 @@ export const DRIFT_ORDER = [
 /** Report options, read from definition tags `mise.report.<option>`. */
 export const OptionsSchema = z.object({
   paths: z.enum(["home", "full", "omit"]).default("home").describe(
-    "Path fields (dir, installPath, file sourcePath, config path): home replaces the account home directory (macOS, Linux, Windows) with ~, full keeps paths as stored, omit sets them to null.",
+    "Path fields (dir, installPath, file sourcePath, config path): home normalizes the path and replaces the account home directory (macOS, Linux, Windows) with ~, full keeps paths as stored, omit sets them to null.",
   ),
   errorDetail: z.enum(["hide", "show"]).default("hide").describe(
     "Host error excerpts stored when the model's errorDetail option is on. hide sets them to null.",
@@ -106,8 +106,10 @@ const HostRow = z.object({
   failureKind: z.string().nullable().describe(
     "notfound, failed or unparseable for an unmeasured host; else null.",
   ),
-  transport: z.string().describe("local or ssh."),
-  error: z.string().nullable().describe("Closed-set error code."),
+  transport: z.string().describe("local or ssh; anything else is <withheld>."),
+  error: z.string().nullable().describe(
+    "Closed-set error code. A stored value that is not a lowercase dash-joined code is <withheld>.",
+  ),
   errorDetail: z.string().nullable().describe(
     "Host error excerpt. null unless the model stored one and errorDetail=show.",
   ),
@@ -132,7 +134,7 @@ const ToolRow = z.object({
     "Stored flag: retained from an earlier sweep; not a current reading.",
   ),
   superseded: z.boolean().describe(
-    "The host was swept later and this row was not rewritten (a targeted run). Treated as stale.",
+    "Not current: the host was swept later without rewriting this row (a targeted run), or the host has no stored record. Treated as stale.",
   ),
   requestedVersion: z.string().nullable().describe(
     "Version the config asks for.",
@@ -167,7 +169,7 @@ const ConfigRow = z.object({
     "Stored flag: retained from an earlier sweep; not a current reading.",
   ),
   superseded: z.boolean().describe(
-    "The host was swept later and this row was not rewritten. Treated as stale.",
+    "Not current: the host was swept later without rewriting this row, or the host has no stored record. Treated as stale.",
   ),
   degraded: z.boolean().describe("The host answered in part."),
   path: z.string().nullable().describe(
@@ -275,6 +277,12 @@ export const OutputSchema = z.object({
     hostsDegraded: z.number().int(),
     staleRows: z.number().int().describe("Stale or superseded rows."),
     invalidRecords: z.number().int(),
+    orphanRows: z.number().int().describe(
+      "Tool and config rows whose host has no stored host record. Treated as stale.",
+    ),
+    missingHosts: z.number().int().describe(
+      "Hosts the fleet summary counts beyond the stored host records.",
+    ),
     missingRows: z.number().int().describe(
       "Tool and config rows a fully measured host counts (toolCount, configCount) but that are not stored as current rows.",
     ),
@@ -285,7 +293,7 @@ export const OutputSchema = z.object({
       "true when more records are stored than the report reads (MAX_RECORDS).",
     ),
     complete: z.boolean().describe(
-      "true when every host answered in full, no row is stale, superseded or missing, nothing is invalid and nothing was left unread.",
+      "true when every host answered in full, every counted host and row is stored and current, nothing is orphaned or invalid, and nothing was left unread.",
     ),
   }),
   summary: Summary.nullable().describe(
@@ -407,6 +415,25 @@ function isFilePath(p: string): boolean {
   return p.startsWith("/") || p.startsWith("~") || /^[A-Za-z]:[\\/]/.test(p);
 }
 
+/**
+ * Lexical normalization: collapse repeated separators and resolve `.` and
+ * `..`, so that /home//<name>/x and /home/x/../<name> match the home
+ * patterns. A Windows path keeps its first separator style.
+ */
+export function normalizePath(p: string): string {
+  const win = /^[A-Za-z]:[\\/]/.test(p);
+  const sep = win ? p[2] : "/";
+  const head = win ? p.slice(0, 2) : p.startsWith("~") ? "~" : "";
+  const rest = win ? p.slice(3) : head ? p.slice(1) : p.slice(1);
+  const out: string[] = [];
+  for (const part of rest.split(win ? /[\\/]+/ : /\/+/)) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") out.pop();
+    else out.push(part);
+  }
+  return `${head}${sep}${out.join(sep)}`;
+}
+
 /** Apply the `paths` option to one path value. */
 export function shapePath(
   p: string | null | undefined,
@@ -416,6 +443,7 @@ export function shapePath(
   if (!isFilePath(p)) return p;
   if (mode === "full") return p;
   if (mode === "omit") return null;
+  p = normalizePath(p);
   for (const re of HOME_PATTERNS) {
     if (re.test(p)) return p.replace(re, "~");
   }
@@ -445,6 +473,14 @@ export function shapeName(
   const digest = /-([0-9a-f]{16,})$/.exec(name)?.[1];
   return digest ? `${safe(specName)}-…-${digest}` : "<withheld>";
 }
+
+/** A closed-set code: lowercase words joined by dashes. Anything else is withheld. */
+const CODE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+const code = (v: string | null): string | null =>
+  v === null ? null : v.length <= 64 && CODE.test(v) ? v : "<withheld>";
+const FAILURE_KINDS = new Set(["notfound", "failed", "unparseable"]);
+const SUBCOMMANDS = new Set(["config", "outdated", "trust", "version"]);
+const TRANSPORTS = new Set(["local", "ssh"]);
 
 const NodeIn = z.looseObject({
   name: z.string(),
@@ -536,6 +572,8 @@ export function buildToolchain(
       hostsDegraded: 0,
       staleRows: 0,
       invalidRecords: 0,
+      orphanRows: 0,
+      missingHosts: 0,
       missingRows: 0,
       recordsStored: run.recordsStored ?? records.length,
       truncated: (run.recordsStored ?? records.length) > records.length,
@@ -574,12 +612,22 @@ export function buildToolchain(
   // config row tagged with an older sweep was not rewritten when the host was
   // last swept (a targeted run deletes nothing), so it is not current.
   const hostSwept = new Map<string, string>();
+  const hostNames = new Set<string>();
   for (const r of records) {
-    if (r.specName !== "node" || !r.tags?.sweptAt) continue;
+    if (r.specName !== "node") continue;
     const p = NodeIn.safeParse(r.content);
-    if (p.success) hostSwept.set(p.data.name, r.tags.sweptAt);
+    if (!p.success) continue;
+    hostNames.add(p.data.name);
+    if (r.tags?.sweptAt) hostSwept.set(p.data.name, r.tags.sweptAt);
   }
+  // A row is not current when its host has no stored record (an orphan) or
+  // when its host was swept later without rewriting it.
+  let orphanRows = 0;
   const supersededRow = (r: StoredRecord, node: string, stale: boolean) => {
+    if (!hostNames.has(node)) {
+      orphanRows++;
+      return !stale;
+    }
     const host = hostSwept.get(node), row = r.tags?.sweptAt;
     return !stale && host !== undefined && row !== undefined && row !== host;
   };
@@ -609,11 +657,15 @@ export function buildToolchain(
         name: n.name,
         measured: n.measured,
         degraded: n.degraded,
-        failedSubcommands: n.failedSubcommands,
+        failedSubcommands: n.failedSubcommands.map((x) =>
+          SUBCOMMANDS.has(x) ? x : "<withheld>"
+        ),
         droppedEntries: n.droppedEntries,
-        failureKind: n.failureKind,
-        transport: n.transport,
-        error: n.error,
+        failureKind: n.failureKind === null || FAILURE_KINDS.has(n.failureKind)
+          ? n.failureKind
+          : "<withheld>",
+        transport: TRANSPORTS.has(n.transport) ? n.transport : "<withheld>",
+        error: code(n.error),
         errorDetail: options.errorDetail === "show" ? n.errorDetail : null,
         miseVersion: n.miseVersion,
         dir: shapePath(n.dir, options.paths),
@@ -789,7 +841,10 @@ export function buildToolchain(
       Math.max(0, (h.configCount ?? 0) - (freshConfigs.get(h.name) ?? 0)),
     0,
   );
+  c.orphanRows = orphanRows;
+  c.missingHosts = Math.max(0, (out.summary?.nodes ?? 0) - c.hosts);
   c.complete = c.hosts > 0 && c.hostsUnmeasured === 0 &&
+    c.orphanRows === 0 && c.missingHosts === 0 &&
     c.hostsDegraded === 0 && staleRows === 0 && c.invalidRecords === 0 &&
     c.missingRows === 0 && !c.truncated;
 
@@ -814,6 +869,16 @@ export function buildToolchain(
   if (staleRows) {
     out.warnings.push(
       `${staleRows} row(s) are stale or superseded: historical values, not current readings.`,
+    );
+  }
+  if (c.orphanRows) {
+    out.warnings.push(
+      `${c.orphanRows} row(s) belong to a host with no stored host record.`,
+    );
+  }
+  if (c.missingHosts) {
+    out.warnings.push(
+      `The fleet summary counts ${c.missingHosts} more host(s) than are stored.`,
     );
   }
   if (c.missingRows) {
@@ -998,19 +1063,20 @@ export function renderToolchain(out: Output): string {
   }
   if (s.has("stale")) {
     parts.push(`## Stale rows\n`);
+    const hostNames = new Set(out.hosts.map((h) => h.name));
     const stale = [
       ...out.tools.filter((t) => t.stale || t.superseded).map((t) => [
         "tool",
         t.node,
         t.tool,
-        t.stale ? "stale" : "superseded",
+        t.stale ? "stale" : hostNames.has(t.node) ? "superseded" : "orphan",
         t.record.createdAt,
       ]),
       ...out.configs.filter((cf) => cf.stale || cf.superseded).map((cf) => [
         "config",
         cf.node,
         cf.path,
-        cf.stale ? "stale" : "superseded",
+        cf.stale ? "stale" : hostNames.has(cf.node) ? "superseded" : "orphan",
         cf.record.createdAt,
       ]),
     ];
