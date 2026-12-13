@@ -93,7 +93,7 @@ globalArguments:
 # Writes are off by default. To allow a wake and sleep cycle:
 #   writesEnabled: true
 #   # required with writes; sensitive, so it must come from a vault:
-#   expectedHardwareId: ${{ vault.get('myvault', 'Reachy Mini/hardware_id') }}
+#   expectedHardwareId: ${{ vault.get('YOUR_VAULT', 'YOUR_REACHY_HARDWARE_ID_ITEM') }}
 #   allowedWrites: [setMotorMode:enabled, move:wake_up, move:goto_sleep,
 #                   setMotorMode:disabled, moveStop]
 # Read the hardware_id once from the robot (it stays the same across
