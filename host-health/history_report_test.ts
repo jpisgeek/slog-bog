@@ -397,3 +397,61 @@ Deno.test("no rate or projection over a span under an hour", () => {
   const md = renderHistory(buildHistory(quick, DEFAULTS, RUN, {}));
   assert(!md.includes("-0.0%"));
 });
+
+Deno.test("disk projection uses the fraction threshold when it is larger", () => {
+  // 1 TiB disk: 5% is 51.2 GiB, above the 10 GiB byte threshold.
+  const big = [1, 2, 3].map((i) => ({
+    ...disk(i, 0),
+    content: {
+      ...(disk(i, 0).content as Record<string, unknown>),
+      facts: { totalBytes: 1024 * GiB, availableBytes: (100 - i) * GiB },
+    },
+  }));
+  const p = buildHistory(big, DEFAULTS, RUN, {}).checks[1].projection!;
+  assertEquals(p.thresholdFrom, "fraction");
+  assertEquals(p.thresholdBytes, 0.05 * 1024 * GiB);
+  // 97 GiB left, 51.2 GiB threshold, 1 GiB/hour: 45.8 hours.
+  assertAlmostEquals(p.daysToThreshold!, 45.8 / 24, 1e-9);
+  const small = buildHistory(FALLING, DEFAULTS, RUN, {}).checks[1].projection!;
+  assertEquals(small.thresholdFrom, "bytes");
+});
+
+Deno.test("a projection past the Date range has no date and does not throw", () => {
+  const slow = [0, 1, 2].map((d) => ({
+    check: "disk",
+    version: d + 1,
+    createdAt: null,
+    content: {
+      checkedAt: new Date(T0 + d * 86_400_000).toISOString(),
+      host: "example-host",
+      check: "disk",
+      healthy: true,
+      facts: { totalBytes: 2048 * GiB, availableBytes: 1024 * GiB - d * 4096 },
+    },
+  }));
+  const out = buildHistory(slow, DEFAULTS, RUN, {});
+  const p = out.checks[1].projection!;
+  assertEquals(p.reachesThresholdAt, null);
+  assert(p.daysToThreshold! > 1e8);
+  OutputSchema.parse(out);
+});
+
+Deno.test("records are held to the model schema; metadata times must be ISO", () => {
+  const bad = { ...(disk(9, 40).content as Record<string, unknown>) };
+  bad.checkedAt = "private-text";
+  const out = buildHistory(
+    [...FALLING, { check: "disk", version: 9, createdAt: null, content: bad }, {
+      ...disk(10, 40),
+      createdAt: "yesterday",
+    }],
+    DEFAULTS,
+    RUN,
+    {},
+  );
+  const text = JSON.stringify(out) + renderHistory(out);
+  assert(!text.includes("private-text"));
+  assert(!text.includes("yesterday"));
+  assertEquals(out.checks[1].series.at(-1)!.createdAt, null);
+  assertEquals(out.checks[1].samples, 6);
+  OutputSchema.parse(out);
+});

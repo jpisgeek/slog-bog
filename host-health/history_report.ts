@@ -3,15 +3,17 @@
  *
  * `@jpisgeek/host-health` writes one `summary` record per check (`memory`,
  * `disk`, `workspace`) and keeps up to 48 versions of each for 7 days. This
- * model-scope report reads the latest version of each check and up to
- * `window` earlier versions, and shows for each check:
+ * model-scope report reads up to `window` versions of each check, latest
+ * first, and shows for each check:
  *
  * - the current state and every fact, with units,
  * - the trend of every numeric fact: first, latest, minimum, maximum, mean and
  *   change over the window,
  * - the healthy share and the last healthy and unhealthy times,
  * - for disk and memory, the available fraction and a linear projection of
- *   when available bytes reach the configured threshold,
+ *   when available bytes reach the threshold the model applies (for disk,
+ *   the larger of diskMinAvailableBytes and diskMinAvailableFraction of the
+ *   latest total),
  * - the full series, oldest first.
  *
  * Options come from definition tags with the prefix `host-health.report.` (see
@@ -24,7 +26,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { GlobalArgsSchema } from "./host_health.ts";
+import { GlobalArgsSchema, SummarySchema } from "./host_health.ts";
 
 /** Registered report name. */
 export const REPORT_NAME = "@jpisgeek/host-health/history";
@@ -97,13 +99,16 @@ const FactTrend = z.object({
 const Projection = z.object({
   fact: z.literal("availableBytes"),
   thresholdBytes: z.number().describe(
-    "The model's memoryMinAvailableBytes or diskMinAvailableBytes.",
+    "The threshold the model applies: memoryMinAvailableBytes; for disk the larger of diskMinAvailableBytes and diskMinAvailableFraction × the latest totalBytes.",
+  ),
+  thresholdFrom: z.enum(["bytes", "fraction"]).describe(
+    "Which setting gives thresholdBytes.",
   ),
   bytesPerDay: z.number().describe(
     "Linear least-squares slope over the window.",
   ),
   reachesThresholdAt: z.string().nullable().describe(
-    "When availableBytes reaches the threshold at this slope (ISO 8601 UTC); null when it is not falling.",
+    "When availableBytes reaches the threshold at this slope (ISO 8601 UTC); null when it is not falling or the date is beyond the representable range.",
   ),
   daysToThreshold: z.number().nullable(),
   method: z.literal("linear-least-squares"),
@@ -269,13 +274,15 @@ export function unitOf(fact: string): z.infer<typeof Unit> {
   return "count";
 }
 
-const RecordIn = z.object({
-  checkedAt: z.string(),
-  host: z.string(),
-  check: z.enum(CHECKS),
-  healthy: z.boolean(),
-  facts: z.record(z.string(), z.union([z.number(), z.boolean()])),
-});
+/** Stored records are held to the model's own schema (ISO timestamps, finite facts). */
+const RecordIn = SummarySchema;
+
+/** An ISO 8601 timestamp, or null for anything else. */
+function isoOrNull(v: unknown): string | null {
+  return typeof v === "string" && z.iso.datetime().safeParse(v).success
+    ? v
+    : null;
+}
 
 function fractionOf(facts: SampleT["facts"]): number | null {
   const a = facts.availableBytes, t = facts.totalBytes;
@@ -361,20 +368,34 @@ function projectionOf(
   }
   const k = slope(pts);
   if (k === null) return null;
-  const threshold = check === "memory"
+  let threshold = check === "memory"
     ? thresholds.memoryMinAvailableBytes
     : thresholds.diskMinAvailableBytes;
+  let thresholdFrom: "bytes" | "fraction" = "bytes";
+  const total = series.at(-1)?.facts.totalBytes;
+  if (check === "disk" && typeof total === "number" && total > 0) {
+    const byFraction = thresholds.diskMinAvailableFraction * total;
+    if (byFraction > threshold) {
+      threshold = byFraction;
+      thresholdFrom = "fraction";
+    }
+  }
   const bytesPerDay = k * DAY;
   const [lastX, lastY] = pts[pts.length - 1];
   let at: string | null = null, days: number | null = null;
   if (k < 0) {
     const t = lastX + (threshold - lastY) / k;
     days = Math.max(0, (t - lastX) / DAY);
-    at = new Date(Math.max(t, lastX)).toISOString();
+    const when = Math.max(t, lastX);
+    // Date holds ±8.64e15 ms; a shallow slope can project past that.
+    at = Number.isFinite(when) && Math.abs(when) <= 8.64e15
+      ? new Date(when).toISOString()
+      : null;
   }
   return {
     fact: "availableBytes",
     thresholdBytes: threshold,
+    thresholdFrom,
     bytesPerDay,
     reachesThresholdAt: at,
     daysToThreshold: days,
@@ -446,7 +467,7 @@ export function buildHistory(
       if (options.host === "show") hosts.add(p.data.host);
       series.push({
         version: v.version,
-        createdAt: v.createdAt,
+        createdAt: isoOrNull(v.createdAt),
         checkedAt: p.data.checkedAt,
         host: options.host === "show" ? p.data.host : null,
         healthy: p.data.healthy,
