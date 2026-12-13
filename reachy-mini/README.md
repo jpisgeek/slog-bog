@@ -223,12 +223,15 @@ again for a cancellation and, for a move with sound, for quiet hours that began
 during the run (`quiet-hours-started`), and then plays. The daemon refreshes
 these datasets from Hugging Face every 24 hours and downloads one on first use
 if it is not cached, so a first play can be slow or time out (`uncertain`), and
-a later Pollen edit to a move could change its first frame. Express records hold
-the move name, outcome (`sent`, `goto-failed`, `goto-not-finished`,
-`wobble-disable-failed`, `play-failed`, `quiet-hours-started`, `uncertain`,
-`cancelled`), HTTP codes and move UUIDs. `requestSent` is `true` once any
-request of the attempt was answered, and `null` only when nothing was answered.
-`sent` means the daemon accepted the move, not that it completed.
+a later Pollen edit to a move could change its first frame. An empty
+running-moves list shows that the goto ended, not that it reached the pose: a
+goto that fails inside the daemon is reported only on its WebSocket, so the move
+could then start away from its first frame. Express records hold the move name,
+outcome (`sent`, `goto-failed`, `goto-not-finished`, `wobble-disable-failed`,
+`play-failed`, `quiet-hours-started`, `uncertain`, `cancelled`), HTTP codes and
+move UUIDs. `requestSent` is `true` once any request of the attempt was
+answered, and `null` only when nothing was answered. `sent` means the daemon
+accepted the move, not that it completed.
 
 **Speak.** `speak` says one phrase from the definition's `phrases` map (keys
 `[a-z0-9_]` up to 32 characters; texts up to 200 printable characters). There is
@@ -344,9 +347,14 @@ as its own timeout, and a cancelled `status` run writes nothing.
 `/api/daemon/robot-app-lock-status`, `/api/motors/status`,
 `/api/apps/current-app-status`. The write methods add `GET /api/move/running`
 and these POST routes: `/api/move/play/wake_up`, `/api/move/play/goto_sleep`,
-`/api/move/play/recorded-move-dataset/<dataset>/<move>`, `/api/move/stop` and
-`/api/motors/set_mode/<mode>`. No camera, microphone, media, volume, Wi-Fi, NFC,
-Hugging Face auth, app install, update or daemon start/stop route is called.
+`/api/move/play/recorded-move-dataset/<dataset>/<move>`, `/api/move/goto`
+(express only, to the move's start pose), `/api/move/stop` and
+`/api/motors/set_mode/<mode>`. `speak` and `express` also call these media
+routes: `POST /api/media/wobbling/disable` (both); `GET /api/media/status`,
+`GET /api/media/sounds`, `POST /api/media/sounds/upload`,
+`DELETE /api/media/sounds/<owned name>` and `POST /api/media/play_sound` (speak
+only). No camera, microphone, volume, Wi-Fi, NFC, Hugging Face auth, app
+install, update or daemon start/stop route is called.
 
 Written data: `baseUrl`, `reachable`, `daemonState`, `daemonVersion`,
 `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`,

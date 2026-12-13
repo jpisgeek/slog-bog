@@ -131,12 +131,16 @@ recorded moves (`expressions.ts`).
   to them (override with its own approval, as for `speak`); the head wobble is
   turned off first (HTTP 200 only), so audio never adds motion. Dance moves are
   silent and need no override.
-- **Residual risk.** The daemon refreshes the default datasets every 24 hours
-  and downloads one on first use; a Pollen edit could change a move's first
-  frame, so the goto would no longer match it exactly. A first play can block on
-  the download and time out (`uncertain`). A move another client starts between
-  the idle check and the play makes the daemon refuse the play inside its task;
-  the reply is still a UUID (`sent` means accepted).
+- **Residual risk.** An empty `/api/move/running` list shows the goto ended, not
+  that it reached the pose: a goto that fails inside the daemon is reported only
+  on `/api/move/ws/updates`, so the move could then start away from its first
+  frame (the same jump the goto is meant to avoid). The daemon refreshes the
+  default datasets every 24 hours and downloads one on first use; a Pollen edit
+  could change a move's first frame, so the goto would no longer match it
+  exactly. A first play can block on the download and time out (`uncertain`). A
+  move another client starts between the idle check and the play makes the
+  daemon refuse the play inside its task; the reply is still a UUID (`sent`
+  means accepted).
 - **Fleet signals (suggested mapping):** backup_done → success1, backup_failed →
   downcast1, approval_waiting → inquiring2, agent_blocked → uncertain1,
   good_morning → welcoming1, agent_needs_you → come1, agent_finished → yes1.
