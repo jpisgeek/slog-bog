@@ -54,8 +54,9 @@ Deno.test("workspace entries must be one safe path segment", () => {
 });
 
 Deno.test("each check writes its own record, named after the check", async () => {
-  const dir = await Deno.realPath(await Deno.makeTempDir());
+  const tmp = await Deno.makeTempDir();
   try {
+    const dir = await Deno.realPath(tmp);
     await Deno.writeTextFile(`${dir}/.swamp.yaml`, "x: 1\n");
     const { written, c } = ctx({ hostLabel: "example-host" }, dir);
     // memory and disk need --allow-sys, which CI does not grant; their rules
@@ -72,13 +73,14 @@ Deno.test("each check writes its own record, named after the check", async () =>
     }
     assertEquals(SummarySchema.parse(written[0].data).healthy, true);
   } finally {
-    await Deno.remove(dir, { recursive: true });
+    await Deno.remove(tmp, { recursive: true });
   }
 });
 
 Deno.test("workspace: a missing entry and a symlink are unhealthy", async () => {
-  const dir = await Deno.realPath(await Deno.makeTempDir());
+  const tmp = await Deno.makeTempDir();
   try {
+    const dir = await Deno.realPath(tmp);
     await Deno.symlink("/", `${dir}/link`);
     const { written, c } = ctx({
       hostLabel: "example-host",
@@ -93,7 +95,7 @@ Deno.test("workspace: a missing entry and a symlink are unhealthy", async () => 
     assertEquals(s.facts, { expected: 2, present: 0, missing: 1, invalid: 1 });
   } finally {
     // Removes the symlink itself, never its target.
-    await Deno.remove(dir, { recursive: true });
+    await Deno.remove(tmp, { recursive: true });
   }
 });
 

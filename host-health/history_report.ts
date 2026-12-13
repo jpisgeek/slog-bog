@@ -561,13 +561,20 @@ export function buildHistory(
   // sample never stands in for "now".
   const stored = out.checks.filter((c) => c.stored);
   const known = stored.filter((c) => c.currentIsLatest && !c.failedThisRun);
+  // A check whose method failed this run counts as unknown even when it has
+  // no stored record at all.
+  const anyFailed = out.checks.some((c) => c.failedThisRun);
   out.healthy = known.some((c) => !c.current!.healthy)
     ? false
-    : stored.length && known.length === stored.length
+    : stored.length && known.length === stored.length && !anyFailed
     ? true
     : null;
   for (const c of out.checks) {
-    if (!c.stored) {
+    if (!c.stored && c.failedThisRun) {
+      out.warnings.push(
+        `The ${c.check} method failed this run and no ${c.check} record is stored; health now is unknown.`,
+      );
+    } else if (!c.stored) {
       out.warnings.push(
         `No ${c.check} record is stored. Run the ${c.check} method to record one.`,
       );
@@ -708,6 +715,8 @@ export function renderHistory(out: Output): string {
               : c.currentIsLatest
               ? ""
               : " (older sample)")
+          : c.failedThisRun
+          ? "unknown (method failed this run)"
           : c.stored
           ? "stored, unreadable"
           : "not recorded",

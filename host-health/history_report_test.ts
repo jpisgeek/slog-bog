@@ -600,3 +600,16 @@ Deno.test("a check whose method failed this run is not reported as healthy now",
   assertEquals(other.checks[1].failedThisRun, false);
   assertEquals(other.healthy, true);
 });
+
+Deno.test("a failed check with no stored record keeps health now unknown", () => {
+  const failed = { ...RUN, methodName: "disk", executionStatus: "failed" };
+  const out = buildHistory([memory(1)], DEFAULTS, failed, {});
+  assertEquals(out.checks[1].stored, false);
+  assertEquals(out.checks[1].failedThisRun, true);
+  assertEquals(out.healthy, null);
+  assertStringIncludes(renderHistory(out), "Healthy now: unknown");
+  assertStringIncludes(renderHistory(out), "unknown (method failed this run)");
+  assert(
+    out.warnings.some((w) => w.includes("no disk record is stored")),
+  );
+});
