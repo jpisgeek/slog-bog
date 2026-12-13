@@ -1,0 +1,441 @@
+import {
+  assert,
+  assertEquals,
+  assertStringIncludes,
+} from "jsr:@std/assert@1.0.19";
+import { z } from "npm:zod@4";
+import {
+  buildToolchain,
+  cell,
+  OptionsSchema,
+  OutputSchema,
+  parseOptions,
+  renderToolchain,
+  report,
+  shapePath,
+  type StoredRecord,
+  type ToolchainContext,
+} from "./toolchain_report.ts";
+import { model } from "./mise.ts";
+
+const RUN = {
+  modelType: "@jpisgeek/mise",
+  modelName: "fleet",
+  methodName: "discover",
+  executionStatus: "succeeded",
+  generatedAt: "2026-12-13T00:00:00.000Z",
+};
+
+function node(name: string, extra: Record<string, unknown> = {}) {
+  return {
+    name,
+    measured: true,
+    degraded: false,
+    failedSubcommands: [],
+    droppedEntries: 0,
+    failureKind: null,
+    transport: "local",
+    error: null,
+    errorDetail: null,
+    miseVersion: "2026.12.0",
+    dir: "/home/demo/project",
+    configCount: 1,
+    toolCount: 2,
+    drift: [],
+    ...extra,
+  };
+}
+
+function tool(
+  nodeName: string,
+  name: string,
+  resolved: string,
+  extra: Record<string, unknown> = {},
+) {
+  return {
+    node: nodeName,
+    stale: false,
+    tool: name,
+    requestedVersion: resolved.split(".")[0],
+    resolvedVersion: resolved,
+    installPath: `/Users/demo/.local/share/mise/installs/${name}/${resolved}`,
+    sourceType: "mise.toml",
+    sourcePath: "/home/demo/project/mise.toml",
+    installed: true,
+    active: true,
+    outdated: false,
+    latestVersion: resolved,
+    drift: [],
+    ...extra,
+  };
+}
+
+let seq = 0;
+function rec(specName: string, content: unknown): StoredRecord {
+  seq++;
+  return {
+    specName,
+    dataName: `${specName}-${seq}`,
+    version: 1,
+    createdAt: `2026-12-12T23:00:${String(seq % 60).padStart(2, "0")}.000Z`,
+    content,
+  };
+}
+
+const SUMMARY = {
+  nodes: 3,
+  nodesMeasured: 2,
+  nodesUnmeasured: 1,
+  nodesDegraded: 0,
+  tools: 4,
+  notinstalled: 1,
+  notactive: 0,
+  configsNotInEffect: null,
+  outdated: null,
+  expected: null,
+  sweptAt: "2026-12-12T23:00:00.000Z",
+};
+
+function fleet(): StoredRecord[] {
+  return [
+    rec("node", node("alpha")),
+    rec("node", node("beta")),
+    rec(
+      "node",
+      node("gamma", {
+        measured: false,
+        failureKind: "notfound",
+        error: "mise-not-found",
+        errorDetail: "secret-ish host text",
+        configCount: null,
+        toolCount: null,
+        miseVersion: null,
+        drift: ["unmeasured"],
+      }),
+    ),
+    rec("tool", tool("alpha", "node", "22.23.2")),
+    rec(
+      "tool",
+      tool("beta", "node", "20.11.0", {
+        outdated: true,
+        latestVersion: "22.23.2",
+        drift: ["outdated"],
+      }),
+    ),
+    rec("tool", tool("alpha", "python", "3.12.14")),
+    rec(
+      "tool",
+      tool("beta", "python", "3.12.14", {
+        installed: false,
+        active: false,
+        outdated: null,
+        drift: ["notinstalled"],
+      }),
+    ),
+    rec(
+      "tool",
+      tool("gamma", "go", "1.22.0", { stale: true, drift: ["outdated"] }),
+    ),
+    rec("config", {
+      node: "alpha",
+      stale: false,
+      degraded: false,
+      path: "/home/demo/project/mise.toml",
+      trusted: true,
+      toolsDeclared: ["node", "python", "go"],
+      toolsInEffect: ["node", "python"],
+      toolsNotInEffect: ["go"],
+    }),
+    rec("summary", SUMMARY),
+  ];
+}
+
+const DEFAULTS = parseOptions({}).options;
+
+Deno.test("output parses against the published output schema", () => {
+  const out = buildToolchain(fleet(), DEFAULTS, RUN);
+  OutputSchema.parse(out);
+  assertEquals(out.schema, "@jpisgeek/mise/toolchain");
+  assertEquals(out.schemaVersion, 1);
+});
+
+Deno.test("every host and tool field is carried, with record metadata", () => {
+  const out = buildToolchain(fleet(), DEFAULTS, RUN);
+  assertEquals(out.hosts.map((h) => h.name), ["alpha", "beta", "gamma"]);
+  const gamma = out.hosts.find((h) => h.name === "gamma")!;
+  assertEquals(gamma.failureKind, "notfound");
+  assertEquals(gamma.toolCount, null, "unmeasured stays null, never zero");
+  assert(gamma.record.dataName.startsWith("node-"));
+  assertEquals(gamma.record.version, 1);
+  const keys = Object.keys(out.tools[0]).sort();
+  assertEquals(keys, [
+    "active",
+    "drift",
+    "installPath",
+    "installed",
+    "latestVersion",
+    "node",
+    "outdated",
+    "record",
+    "requestedVersion",
+    "resolvedVersion",
+    "sourcePath",
+    "sourceType",
+    "stale",
+    "tool",
+  ]);
+});
+
+Deno.test("matrix marks skew only across fresh rows", () => {
+  const out = buildToolchain(fleet(), DEFAULTS, RUN);
+  const nodeRow = out.matrix.find((m) => m.tool === "node")!;
+  assertEquals(nodeRow.skew, true);
+  assertEquals(nodeRow.resolvedVersions, ["20.11.0", "22.23.2"]);
+  assertEquals(nodeRow.hostsOutdated, 1);
+  const py = out.matrix.find((m) => m.tool === "python")!;
+  assertEquals(py.skew, false);
+  assertEquals(py.hostsOutdatedUnknown, 1);
+  const go = out.matrix.find((m) => m.tool === "go")!;
+  assertEquals(go.resolvedVersions, [], "a stale row is not a reading");
+  assertEquals(go.hosts[0].stale, true);
+});
+
+Deno.test("drift worklist orders by severity, stale last within a class", () => {
+  const out = buildToolchain(fleet(), DEFAULTS, RUN);
+  assertEquals(
+    out.drift.map((d) => [d.worst, d.node, d.tool, d.stale]),
+    [
+      ["unmeasured", "gamma", null, false],
+      ["notinstalled", "beta", "python", false],
+      ["outdated", "beta", "node", false],
+      ["outdated", "gamma", "go", true],
+    ],
+  );
+});
+
+Deno.test("completeness and warnings never present unknowns as clean", () => {
+  const out = buildToolchain(fleet(), DEFAULTS, RUN);
+  assertEquals(out.completeness.complete, false);
+  assertEquals(out.completeness.hostsUnmeasured, 1);
+  assertEquals(out.completeness.staleRows, 1);
+  assert(out.warnings.some((w) => w.includes("unknown, not zero")));
+  assert(out.warnings.some((w) => w.includes("stale")));
+  assertEquals(out.summary?.outdated, null);
+});
+
+Deno.test("a clean fleet is complete with no warnings", () => {
+  const out = buildToolchain(
+    [
+      rec("node", node("alpha")),
+      rec("tool", tool("alpha", "node", "22.23.2")),
+      rec("summary", { ...SUMMARY, nodes: 1, nodesUnmeasured: 0 }),
+    ],
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(out.completeness.complete, true);
+  assertEquals(out.warnings, []);
+});
+
+Deno.test("paths default to home-relative; full and omit are honored", () => {
+  assertEquals(
+    shapePath("/Users/demo/.local/x", "home"),
+    "~/.local/x",
+  );
+  assertEquals(shapePath("/home/demo", "home"), "~");
+  assertEquals(shapePath("/root/.cache", "home"), "~/.cache");
+  assertEquals(shapePath("C:\\Users\\demo\\x", "home"), "~\\x");
+  assertEquals(shapePath("/srv/project", "home"), "/srv/project");
+  assertEquals(shapePath("/Users/demo/x", "full"), "/Users/demo/x");
+  assertEquals(shapePath("/Users/demo/x", "omit"), null);
+  assertEquals(
+    shapePath("https://github.com/example/tool", "omit"),
+    "https://github.com/example/tool",
+    "a URL source is not a path",
+  );
+  const out = buildToolchain(fleet(), DEFAULTS, RUN);
+  const json = JSON.stringify(out);
+  assert(!json.includes("/Users/demo"), "no account name by default");
+  assert(!json.includes("/home/demo"), "no account name by default");
+  const omit = buildToolchain(
+    fleet(),
+    parseOptions({ "mise.report.paths": "omit" }).options,
+    RUN,
+  );
+  assertEquals(omit.hosts[0].dir, null);
+  assertEquals(omit.tools[0].installPath, null);
+});
+
+Deno.test("errorDetail is hidden unless asked for", () => {
+  const hidden = buildToolchain(fleet(), DEFAULTS, RUN);
+  assert(!JSON.stringify(hidden).includes("secret-ish"));
+  const shown = buildToolchain(
+    fleet(),
+    parseOptions({ "mise.report.errorDetail": "show" }).options,
+    RUN,
+  );
+  assertEquals(
+    shown.hosts.find((h) => h.name === "gamma")!.errorDetail,
+    "secret-ish host text",
+  );
+});
+
+Deno.test("stale=exclude drops retained rows from tables, matrix and worklist", () => {
+  const out = buildToolchain(
+    fleet(),
+    parseOptions({ "mise.report.stale": "exclude" }).options,
+    RUN,
+  );
+  assertEquals(out.tools.some((t) => t.stale), false);
+  assertEquals(out.matrix.some((m) => m.tool === "go"), false);
+  assertEquals(out.completeness.staleRows, 1, "still counted");
+});
+
+Deno.test("bad option values warn and fall back; they never throw", () => {
+  const { options, warnings } = parseOptions({
+    "mise.report.paths": "everything",
+    "mise.report.maxRows": "-3",
+    "mise.report.sections": "hosts,bogus",
+    "mise.report.colour|x": "red",
+    "unrelated": "kept out",
+  });
+  assertEquals(options.paths, "home");
+  assertEquals(options.maxRows, 200);
+  assertEquals(options.sections, "hosts,matrix,drift,configs,stale");
+  assertEquals(warnings.length, 4);
+  assert(warnings.every((w) => !w.includes("|")), "tag text is sanitized");
+  const ok = parseOptions({
+    "mise.report.maxRows": "5",
+    "mise.report.sections": " drift , hosts ",
+  });
+  assertEquals(ok.options.maxRows, 5);
+  assertEquals(ok.options.sections, "drift,hosts");
+  assertEquals(ok.warnings, []);
+});
+
+Deno.test("invalid records are listed by name, never quoted", () => {
+  const out = buildToolchain(
+    [...fleet(), rec("tool", { nonsense: "token=hunter2" })],
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(out.invalidRecords.length, 1);
+  assert(!JSON.stringify(out).includes("hunter2"));
+  assert(!renderToolchain(out).includes("hunter2"));
+});
+
+Deno.test("another model type gives an inapplicable report, not an error", () => {
+  const out = buildToolchain([], DEFAULTS, { ...RUN, modelType: "other/x" });
+  assertEquals(out.applicable, false);
+  OutputSchema.parse(out);
+  assertStringIncludes(renderToolchain(out), "another type");
+});
+
+Deno.test("markdown has every section, caps rows, escapes cells", () => {
+  const out = buildToolchain(
+    fleet(),
+    parseOptions({ "mise.report.maxRows": "1" }).options,
+    RUN,
+  );
+  const md = renderToolchain(out);
+  for (
+    const h of [
+      "## Sweep",
+      "## Hosts",
+      "## Version matrix",
+      "## Drift worklist",
+      "## Configs",
+      "## Stale rows",
+    ]
+  ) assertStringIncludes(md, h);
+  assertStringIncludes(md, "more row(s) in the JSON output");
+  assertEquals(out.hosts.length, 3, "JSON is never truncated");
+  assertEquals(cell("a|b\nc<d`"), "a\\|b c&lt;d\\`");
+  assertEquals(cell(null), "—");
+  const only = renderToolchain(
+    buildToolchain(
+      fleet(),
+      parseOptions({ "mise.report.sections": "drift" }).options,
+      RUN,
+    ),
+  );
+  assert(!only.includes("## Hosts"));
+  assertStringIncludes(only, "## Drift worklist");
+});
+
+Deno.test("execute reads stored records through the data repository", async () => {
+  const records = fleet();
+  const enc = new TextEncoder();
+  const store = new Map(
+    records.map((r) => [r.dataName, enc.encode(JSON.stringify(r.content))]),
+  );
+  const calls: Array<[string, number | undefined]> = [];
+  const ctx: ToolchainContext = {
+    modelType: { toString: () => "@jpisgeek/mise" },
+    modelId: "id-1",
+    definition: { name: "fleet", tags: { "mise.report.maxRows": "50" } },
+    methodName: "discover",
+    executionStatus: "succeeded",
+    dataRepository: {
+      findAllForModel: () =>
+        Promise.resolve<
+          Awaited<
+            ReturnType<ToolchainContext["dataRepository"]["findAllForModel"]>
+          >
+        >([
+          ...records.map((r) => ({
+            name: r.dataName,
+            version: r.version,
+            createdAt: new Date(r.createdAt!),
+            lifecycle: "active",
+            tags: { type: "resource", specName: r.specName },
+          })),
+          {
+            name: "report-x",
+            version: 1,
+            tags: { type: "report" },
+          },
+          {
+            name: "gone",
+            version: 2,
+            lifecycle: "deleted",
+            tags: { type: "resource", specName: "tool" },
+          },
+        ]),
+      getContent: (_t, _id, name, version) => {
+        calls.push([name, version]);
+        return Promise.resolve(store.get(name) ?? null);
+      },
+    },
+  };
+  const result = await report.execute(ctx);
+  OutputSchema.parse(result.json);
+  assertEquals(
+    calls.length,
+    records.length,
+    "reports and deleted rows skipped",
+  );
+  assert(calls.every(([, v]) => v === 1), "reads the listed version");
+  assertEquals(result.json.options.maxRows, 50);
+  assertEquals(result.json.hosts.length, 3);
+  assertStringIncludes(result.markdown, "# mise toolchain");
+});
+
+Deno.test("the model lists the report as a type default and versions agree", async () => {
+  assertEquals(
+    (model as unknown as { reports: string[] }).reports,
+    [report.name],
+  );
+  const manifest = await Deno.readTextFile(
+    new URL("./manifest.yaml", import.meta.url),
+  );
+  assertStringIncludes(manifest, "- toolchain_report.ts");
+  assertStringIncludes(manifest, `version: ${model.version}`);
+});
+
+Deno.test("option and output schemas convert to JSON Schema for the README", () => {
+  for (const schema of [OptionsSchema, OutputSchema]) {
+    const json = z.toJSONSchema(schema, { io: "input" });
+    assertEquals((json as { type?: string }).type, "object");
+  }
+});

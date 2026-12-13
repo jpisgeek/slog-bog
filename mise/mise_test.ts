@@ -1876,6 +1876,24 @@ Deno.test("a full sweep prunes rows the fleet no longer reports", async () => {
   }
 });
 
+Deno.test("a full sweep never prunes report artifacts or other non-resource data", async () => {
+  const m = await fakeMiseSuite({ ls: LS_CURRENT_CLEAN });
+  try {
+    const c = mockCtx({ nodes: [{ name: "workstation", misePath: m.path }] });
+    c.ctx.dataRepository.findAllForModel = () =>
+      Promise.resolve([
+        { name: "tool-workstation-go-1234abcd", tags: { type: "resource" } },
+        { name: "report-jpisgeek-mise-toolchain", tags: { type: "report" } },
+        { name: "report-swamp-method-summary-json", tags: { type: "report" } },
+        { name: "sweep-log", tags: { type: "file" } },
+      ]);
+    await model.methods.discover.execute({}, c.ctx);
+    assertEquals(c.deleted, ["tool-workstation-go-1234abcd"]);
+  } finally {
+    await m.cleanup();
+  }
+});
+
 Deno.test("a single-node run never deletes anything", async () => {
   const m = await fakeMiseSuite({ ls: LS_CURRENT_CLEAN });
   try {

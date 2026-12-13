@@ -9,8 +9,8 @@ declared in a config that never took, or simply behind. Installs nothing and
 upgrades nothing. mise already does that job. This one wades through the fleet,
 writes down what it finds, and leaves the acting to whatever workflow wants it.
 
-**Version** `2026.10.14.1` · **License** MIT · **Source**
-https://github.com/jpisgeek/slog-bog/tree/extensions-2026.10.14.1/mise
+**Version** `2026.12.13.1` · **License** MIT · **Source**
+https://github.com/jpisgeek/slog-bog/tree/main/mise
 
 ## Install
 
@@ -63,6 +63,177 @@ the fleet summary from one host's worth of data.
 | `tool`    | infinite | `node`, `stale`, `tool`, `requestedVersion`, `resolvedVersion`, `installPath`, `sourceType`, `sourcePath`, `installed`, `active`, `outdated`, `latestVersion`, `drift`               | One record per tool per host: what the config asked for, what the host resolved it to, and whether it is installed, active, or behind.                                                                                                                                                                                         |
 | `config`  | infinite | `node`, `stale`, `degraded`, `path`, `trusted`, `toolsDeclared`, `toolsInEffect`, `toolsNotInEffect`                                                                                 | One record per mise config file in scope, with the tools it declares and the tools that never took effect.                                                                                                                                                                                                                     |
 | `summary` | infinite | `nodes`, `nodesMeasured`, `nodesUnmeasured`, `nodesDegraded`, `tools`, `notinstalled`, `notactive`, `configsNotInEffect`, `outdated`, `expected`, `sweptAt`                          | Fleet totals for the most recent sweep.                                                                                                                                                                                                                                                                                        |
+
+## Report `@jpisgeek/mise/toolchain`
+
+Fleet view of stored mise records: hosts, a tool-by-host version matrix with
+skew, a drift worklist, configs not in effect and stale rows. Options:
+definition tags mise.report.*.
+
+|                     |                                 |
+| ------------------- | ------------------------------- |
+| Scope               | `model`                         |
+| Labels              | `toolchain`, `drift`, `mise`    |
+| Runs by default     | yes: it runs after every method |
+| JSON schema version | `1`                             |
+
+```sh
+# Runs after every method of the model. Skip it with --skip-report.
+swamp model method run <your-model> discover
+swamp report get @jpisgeek/mise/toolchain --model <your-model> --markdown
+swamp report get @jpisgeek/mise/toolchain --model <your-model> --json
+```
+
+### Report options
+
+Set options as definition tags. A bad value gives a warning in the output and
+the default; it never fails the report.
+
+| tag                       | type                       | default                              | description                                                                                                                                                                                |
+| ------------------------- | -------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mise.report.paths`       | `home` \| `full` \| `omit` | `"home"`                             | Path fields (dir, installPath, file sourcePath, config path): home replaces the account home directory (macOS, Linux, Windows) with ~, full keeps paths as stored, omit sets them to null. |
+| `mise.report.errorDetail` | `hide` \| `show`           | `"hide"`                             | Host error excerpts stored when the model's errorDetail option is on. hide sets them to null.                                                                                              |
+| `mise.report.stale`       | `include` \| `exclude`     | `"include"`                          | Retained rows the last sweep could not refresh. include keeps them, flagged stale; exclude leaves them out of the tables, the matrix and the worklist.                                     |
+| `mise.report.maxRows`     | integer                    | `200`                                | Row cap for each markdown table. The JSON is never truncated.                                                                                                                              |
+| `mise.report.sections`    | string                     | `"hosts,matrix,drift,configs,stale"` | Comma list of markdown sections: hosts, matrix, drift, configs, stale. The JSON always holds every section.                                                                                |
+
+```yaml
+# In the model definition. Tag values are strings.
+tags:
+  mise.report.paths: "home"
+  mise.report.errorDetail: "hide"
+  mise.report.stale: "include"
+  mise.report.maxRows: "200"
+  mise.report.sections: "hosts,matrix,drift,configs,stale"
+```
+
+### Report JSON
+
+The JSON output (`swamp report get ... --json`, field `json`). Fields are not
+removed or retyped within one schema version.
+
+| field                               | type                         | required | default | description                                                                                  |
+| ----------------------------------- | ---------------------------- | -------- | ------- | -------------------------------------------------------------------------------------------- |
+| `schema`                            | `"@jpisgeek/mise/toolchain"` | yes      |         | Report name.                                                                                 |
+| `schemaVersion`                     | `1`                          | yes      |         | Major version of this JSON shape.                                                            |
+| `generatedAt`                       | string                       | yes      |         | When the report ran (ISO 8601 UTC).                                                          |
+| `applicable`                        | boolean                      | yes      |         | false when the report ran on a model that is not @jpisgeek/mise.                             |
+| `source`                            | object                       | yes      |         |                                                                                              |
+| `source.modelType`                  | string                       | yes      |         |                                                                                              |
+| `source.modelName`                  | string\|null                 | yes      |         |                                                                                              |
+| `source.methodName`                 | string\|null                 | yes      |         |                                                                                              |
+| `source.executionStatus`            | string\|null                 | yes      |         |                                                                                              |
+| `options`                           | object                       | yes      |         | Options in effect, after defaults.                                                           |
+| `options.paths`                     | string                       | yes      |         |                                                                                              |
+| `options.errorDetail`               | string                       | yes      |         |                                                                                              |
+| `options.stale`                     | string                       | yes      |         |                                                                                              |
+| `options.maxRows`                   | integer                      | yes      |         |                                                                                              |
+| `options.sections`                  | array of string              | yes      |         |                                                                                              |
+| `warnings`                          | array of string              | yes      |         | Plain-language cautions: unmeasured, degraded or stale data, bad options.                    |
+| `completeness`                      | object                       | yes      |         |                                                                                              |
+| `completeness.hosts`                | integer                      | yes      |         |                                                                                              |
+| `completeness.hostsMeasured`        | integer                      | yes      |         |                                                                                              |
+| `completeness.hostsUnmeasured`      | integer                      | yes      |         |                                                                                              |
+| `completeness.hostsDegraded`        | integer                      | yes      |         |                                                                                              |
+| `completeness.staleRows`            | integer                      | yes      |         |                                                                                              |
+| `completeness.invalidRecords`       | integer                      | yes      |         |                                                                                              |
+| `completeness.complete`             | boolean                      | yes      |         | true when every host answered in full and no row is stale.                                   |
+| `summary`                           | object \| null               | yes      |         | The model's fleet summary record, as stored. null when none is stored.                       |
+| `summary.nodes`                     | integer                      | yes      |         |                                                                                              |
+| `summary.nodesMeasured`             | integer                      | yes      |         |                                                                                              |
+| `summary.nodesUnmeasured`           | integer                      | yes      |         |                                                                                              |
+| `summary.nodesDegraded`             | integer                      | yes      |         |                                                                                              |
+| `summary.tools`                     | integer \| null              | yes      |         |                                                                                              |
+| `summary.notinstalled`              | integer \| null              | yes      |         |                                                                                              |
+| `summary.notactive`                 | integer \| null              | yes      |         |                                                                                              |
+| `summary.configsNotInEffect`        | integer \| null              | yes      |         |                                                                                              |
+| `summary.outdated`                  | integer \| null              | yes      |         |                                                                                              |
+| `summary.expected`                  | integer \| null              | yes      |         |                                                                                              |
+| `summary.sweptAt`                   | string                       | yes      |         |                                                                                              |
+| `summary.record`                    | object                       | yes      |         |                                                                                              |
+| `summary.record.dataName`           | string                       | yes      |         | Stored record name.                                                                          |
+| `summary.record.version`            | integer                      | yes      |         | Stored record version.                                                                       |
+| `summary.record.createdAt`          | string\|null                 | yes      |         | When this record version was written (ISO 8601 UTC).                                         |
+| `newestRecordAt`                    | string\|null                 | yes      |         | Creation time of the newest record read. Later than summary.sweptAt after a single-node run. |
+| `hosts`                             | array of object              | yes      |         |                                                                                              |
+| `hosts[].name`                      | string                       | yes      |         | Host label from the model's nodes list.                                                      |
+| `hosts[].measured`                  | boolean                      | yes      |         | mise answered on this host.                                                                  |
+| `hosts[].degraded`                  | boolean                      | yes      |         | mise answered, but a follow-up subcommand did not. Counts are a floor.                       |
+| `hosts[].failedSubcommands`         | array of string              | yes      |         | Unanswered subcommands: config, outdated, trust, version.                                    |
+| `hosts[].droppedEntries`            | integer \| null              | yes      |         | Entries no parser accepted. null when the host was not measured.                             |
+| `hosts[].failureKind`               | string\|null                 | yes      |         | notfound, failed or unparseable for an unmeasured host; else null.                           |
+| `hosts[].transport`                 | string                       | yes      |         | local or ssh.                                                                                |
+| `hosts[].error`                     | string\|null                 | yes      |         | Closed-set error code.                                                                       |
+| `hosts[].errorDetail`               | string\|null                 | yes      |         | Host error excerpt. null unless the model stored one and errorDetail=show.                   |
+| `hosts[].miseVersion`               | string\|null                 | yes      |         | mise version on the host.                                                                    |
+| `hosts[].dir`                       | string\|null                 | yes      |         | Directory the reading came from, after the paths option.                                     |
+| `hosts[].configCount`               | integer \| null              | yes      |         | Config files in scope. null when not measured.                                               |
+| `hosts[].toolCount`                 | integer \| null              | yes      |         | Tools in effect. null when not measured.                                                     |
+| `hosts[].drift`                     | array of string              | yes      |         | Host-level drift classes.                                                                    |
+| `hosts[].record`                    | object                       | yes      |         |                                                                                              |
+| `hosts[].record.dataName`           | string                       | yes      |         | Stored record name.                                                                          |
+| `hosts[].record.version`            | integer                      | yes      |         | Stored record version.                                                                       |
+| `hosts[].record.createdAt`          | string\|null                 | yes      |         | When this record version was written (ISO 8601 UTC).                                         |
+| `tools`                             | array of object              | yes      |         |                                                                                              |
+| `tools[].node`                      | string                       | yes      |         | Host label.                                                                                  |
+| `tools[].tool`                      | string                       | yes      |         | Tool name, for example node or python.                                                       |
+| `tools[].stale`                     | boolean                      | yes      |         | Retained from an earlier sweep; not a current reading.                                       |
+| `tools[].requestedVersion`          | string\|null                 | yes      |         | Version the config asks for.                                                                 |
+| `tools[].resolvedVersion`           | string\|null                 | yes      |         | Version the host resolved.                                                                   |
+| `tools[].installPath`               | string\|null                 | yes      |         | Install directory, after the paths option.                                                   |
+| `tools[].sourceType`                | string\|null                 | yes      |         | Where the request came from, for example mise.toml.                                          |
+| `tools[].sourcePath`                | string\|null                 | yes      |         | Config file path (after the paths option) or registry source.                                |
+| `tools[].installed`                 | boolean                      | yes      |         |                                                                                              |
+| `tools[].active`                    | boolean                      | yes      |         |                                                                                              |
+| `tools[].outdated`                  | boolean\|null                | yes      |         | null means not measured.                                                                     |
+| `tools[].latestVersion`             | string\|null                 | yes      |         | Latest version the outdated probe found.                                                     |
+| `tools[].drift`                     | array of string              | yes      |         | Drift classes: notinstalled, notactive, notineffect, outdated, expected, unmeasured.         |
+| `tools[].record`                    | object                       | yes      |         |                                                                                              |
+| `tools[].record.dataName`           | string                       | yes      |         | Stored record name.                                                                          |
+| `tools[].record.version`            | integer                      | yes      |         | Stored record version.                                                                       |
+| `tools[].record.createdAt`          | string\|null                 | yes      |         | When this record version was written (ISO 8601 UTC).                                         |
+| `configs`                           | array of object              | yes      |         |                                                                                              |
+| `configs[].node`                    | string                       | yes      |         | Host label.                                                                                  |
+| `configs[].stale`                   | boolean                      | yes      |         | Retained from an earlier sweep; not a current reading.                                       |
+| `configs[].degraded`                | boolean                      | yes      |         | The host answered in part.                                                                   |
+| `configs[].path`                    | string\|null                 | yes      |         | Config file path, after the paths option.                                                    |
+| `configs[].trusted`                 | boolean\|null                | yes      |         | mise trust state. Recorded, never treated as drift.                                          |
+| `configs[].toolsDeclared`           | array of string              | yes      |         |                                                                                              |
+| `configs[].toolsInEffect`           | array of string              | yes      |         |                                                                                              |
+| `configs[].toolsNotInEffect`        | array of string              | yes      |         | Declared tools that never took effect.                                                       |
+| `configs[].record`                  | object                       | yes      |         |                                                                                              |
+| `configs[].record.dataName`         | string                       | yes      |         | Stored record name.                                                                          |
+| `configs[].record.version`          | integer                      | yes      |         | Stored record version.                                                                       |
+| `configs[].record.createdAt`        | string\|null                 | yes      |         | When this record version was written (ISO 8601 UTC).                                         |
+| `matrix`                            | array of object              | yes      |         | One row per tool.                                                                            |
+| `matrix[].tool`                     | string                       | yes      |         |                                                                                              |
+| `matrix[].hosts`                    | array of object              | yes      |         | One cell per host that has the tool.                                                         |
+| `matrix[].hosts[].node`             | string                       | yes      |         |                                                                                              |
+| `matrix[].hosts[].requestedVersion` | string\|null                 | yes      |         |                                                                                              |
+| `matrix[].hosts[].resolvedVersion`  | string\|null                 | yes      |         |                                                                                              |
+| `matrix[].hosts[].installed`        | boolean                      | yes      |         |                                                                                              |
+| `matrix[].hosts[].active`           | boolean                      | yes      |         |                                                                                              |
+| `matrix[].hosts[].outdated`         | boolean\|null                | yes      |         |                                                                                              |
+| `matrix[].hosts[].latestVersion`    | string\|null                 | yes      |         |                                                                                              |
+| `matrix[].hosts[].stale`            | boolean                      | yes      |         |                                                                                              |
+| `matrix[].resolvedVersions`         | array of string              | yes      |         | Distinct resolved versions on fresh rows, sorted.                                            |
+| `matrix[].requestedVersions`        | array of string              | yes      |         | Distinct requested versions on fresh rows, sorted.                                           |
+| `matrix[].latestVersions`           | array of string              | yes      |         |                                                                                              |
+| `matrix[].skew`                     | boolean                      | yes      |         | true when fresh rows resolve to more than one version.                                       |
+| `matrix[].hostsOutdated`            | integer                      | yes      |         |                                                                                              |
+| `matrix[].hostsOutdatedUnknown`     | integer                      | yes      |         | Hosts where the outdated probe did not answer.                                               |
+| `drift`                             | array of object              | yes      |         | Worklist, most severe class first.                                                           |
+| `drift[].node`                      | string                       | yes      |         |                                                                                              |
+| `drift[].tool`                      | string\|null                 | yes      |         | null for a host-level item.                                                                  |
+| `drift[].drift`                     | array of string              | yes      |         |                                                                                              |
+| `drift[].worst`                     | string                       | yes      |         | Most severe class in drift.                                                                  |
+| `drift[].stale`                     | boolean                      | yes      |         |                                                                                              |
+| `drift[].resolvedVersion`           | string\|null                 | yes      |         |                                                                                              |
+| `drift[].latestVersion`             | string\|null                 | yes      |         |                                                                                              |
+| `invalidRecords`                    | array of object              | yes      |         | Records whose content did not parse. Never quoted.                                           |
+| `invalidRecords[].dataName`         | string                       | yes      |         |                                                                                              |
+| `invalidRecords[].version`          | integer                      | yes      |         |                                                                                              |
+| `invalidRecords[].specName`         | string                       | yes      |         |                                                                                              |
 
 ## Example
 

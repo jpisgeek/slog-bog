@@ -1854,7 +1854,9 @@ function currentDir(): string | null {
  */
 export const model = {
   type: "@jpisgeek/mise",
-  version: "2026.10.14.1",
+  version: "2026.12.13.1",
+  /** Model-scope report that runs after each method; skip with --skip-report. */
+  reports: ["@jpisgeek/mise/toolchain"],
   globalArguments: GlobalArgsSchema,
   /**
    * Nothing to transform, and the reasons are worth stating rather than
@@ -1906,6 +1908,14 @@ export const model = {
         "Declare the existing MIT license in the published manifest. " +
         "Retained tool and config rows are marked stale on the next sweep; " +
         "fresh readings clear that marker. No globalArguments migration.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.13.1",
+      description:
+        "Adds the @jpisgeek/mise/toolchain report as a type default. A " +
+        "full sweep no longer prunes report artifacts or other non-resource " +
+        "data of the instance. No globalArguments or stored record change.",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -2352,6 +2362,12 @@ export const model = {
             ctx.modelId,
           )
         ) {
+          // Only this model's resources are inventory. Report artifacts and
+          // anything else of another kind share the instance's data, and a
+          // full sweep must not prune them. A record with no type tag (an
+          // older datastore) is still treated as inventory.
+          const kind = (raw as { tags?: Record<string, unknown> }).tags?.type;
+          if (kind !== undefined && kind !== "resource") continue;
           const rec = StoredRecordSchema.safeParse(raw);
           if (!rec.success) {
             throw new Error(
