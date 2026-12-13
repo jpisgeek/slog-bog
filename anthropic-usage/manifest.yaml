@@ -1,6 +1,7 @@
 manifestVersion: 1
 name: "@jpisgeek/anthropic-usage"
-version: 2026.11.26.1
+version: 2026.12.12.1
+license: MIT
 description: >
   Local Anthropic Platform and Claude Enterprise organization usage and cost
   collection. Product, credential, pagination, coverage, refresh, and
