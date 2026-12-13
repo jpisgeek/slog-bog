@@ -243,3 +243,10 @@ Deno.test("method arguments accept the global arguments swamp passes with them",
   const globals = GlobalArgsSchema.parse({ username: "example-user" });
   assertEquals(model.methods.ranks.arguments.safeParse(globals).success, true);
 });
+
+Deno.test("the last upgrade targets the model version and changes nothing", () => {
+  const last = model.upgrades.at(-1)!;
+  assertEquals(last.toVersion, model.version);
+  const old = { username: "example-user" };
+  assertEquals(last.upgradeAttributes({ ...old }), old);
+});

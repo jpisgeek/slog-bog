@@ -166,3 +166,10 @@ Deno.test("method arguments accept the global arguments swamp passes with them",
     assert(model.methods[name].arguments.safeParse(globals).success, name);
   }
 });
+
+Deno.test("the last upgrade targets the model version and changes nothing", () => {
+  const last = model.upgrades.at(-1)!;
+  assertEquals(last.toVersion, model.version);
+  const old = { hostLabel: "example-host", memoryMinAvailableBytes: 1024 };
+  assertEquals(last.upgradeAttributes({ ...old }), old);
+});

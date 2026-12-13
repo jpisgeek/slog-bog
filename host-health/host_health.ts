@@ -126,6 +126,19 @@ export const model = {
   description:
     "Bounded health observations of the executing host: memory, the repository volume's free space, and expected top-level repository entries. No network probes, file contents or directory scans.",
   globalArguments: GlobalArgsSchema,
+  /**
+   * 2026.12.12.1 changes only the method-argument schemas. Stored global
+   * arguments stay valid, so this upgrade returns them unchanged.
+   */
+  upgrades: [
+    {
+      toVersion: "2026.12.12.1",
+      description: "No-op: method arguments accept global arguments",
+      upgradeAttributes: (
+        old: Record<string, unknown>,
+      ): Record<string, unknown> => old,
+    },
+  ],
   resources: {
     summary: {
       description:
