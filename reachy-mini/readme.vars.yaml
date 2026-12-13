@@ -109,15 +109,19 @@ security: >-
   daemon state and version, `versionDrift` against the tested daemon version
   (1.16.0), whether an update is available and its version, the install
   source type (`pypi`, `git`, `editable` or `unknown`; never a git ref or
-  commit), the number of apps checked and with updates (never their names),
+  commit), the number of apps checked, skipped and with updates (never their
+  names),
   media availability, the motor mode, per-route `ok` or `failed`, and a
   verdict (`ok`, `attention`, `unreachable`) with fixed reason codes
   (`unreachable`, `daemon-not-running`, `version-drift`, `version-unknown`,
-  `update-available`, `update-unknown`, `app-updates`, `media-unavailable`,
+  `update-available`, `update-unknown`, `app-updates`, `apps-skipped`,
+  `media-unavailable`,
   `motors-unknown`, `route-failed`). Only plain release versions (for
   example `1.16.0`, `1.17.0rc1`) are stored; anything else is stored as null
-  and raises `version-unknown` or `update-unknown`, so an incomplete drift
-  check never reads `ok`. A cancelled run writes nothing.
+  and raises `version-unknown` or `update-unknown` (an update answer counts
+  only when both its current and available versions are plain versions), and
+  skipped app checks raise `apps-skipped`, so an incomplete check never reads
+  `ok`. A cancelled run writes nothing.
 
 
   **Look and antennas.** `look` moves the head to one fixed preset over 1 s:

@@ -132,15 +132,15 @@ hours: quietHoursOverride=true and speak:<key>:quiet-hours)
 
 ### Data written
 
-| resource      | lifetime | fields                                                                                                                                                                                                                                      | description                                                                                                                                                      |
-| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`      | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt`                                                   | Allowlisted scalar status fields from one status read                                                                                                            |
-| `health`      | 90d      | `checkedAt`, `verdict`, `reasons`, `daemonState`, `daemonVersion`, `testedDaemonVersion`, `versionDrift`, `updateAvailable`, `availableVersion`, `installSource`, `appsChecked`, `appsWithUpdates`, `mediaAvailable`, `motorMode`, `routes` | Health and update drift: daemon state and version against the tested version, update and app-update availability, media and motor state, with fixed reason codes |
-| `expression`  | 90d      | `expression`, `outcome`, `requestSent`, `sound`, `quietHoursOverride`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `expectedDurationS`, `startedAt`, `finishedAt`                                   | One express attempt: pending, then its outcome. Move name only                                                                                                   |
-| `speech`      | 90d      | `phraseKey`, `engine`, `voice`, `outcome`, `cacheHit`, `requestSent`, `httpStatuses`, `uploadedName`, `deletedOwnedFiles`, `audioSeconds`, `identityPinned`, `quietHoursOverride`, `startedAt`, `finishedAt`                                | One speak attempt: pending, then its outcome. Phrase key only, never text or audio                                                                               |
-| `speakBudget` | infinite | `windowStart`, `count`, `lastStartedAt`                                                                                                                                                                                                     | Durable speak rate limit and hourly budget                                                                                                                       |
-| `soundLedger` | infinite | `salt`, `robotTag`, `entries`, `retired`, `nextSeq`                                                                                                                                                                                         | Sound files this definition uploaded to the pinned robot (salted HMAC robot tag; no hardware_id)                                                                 |
-| `action`      | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                                                           | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop                                            |
+| resource      | lifetime | fields                                                                                                                                                                                                                                                     | description                                                                                                                                                      |
+| ------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`      | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt`                                                                  | Allowlisted scalar status fields from one status read                                                                                                            |
+| `health`      | 90d      | `checkedAt`, `verdict`, `reasons`, `daemonState`, `daemonVersion`, `testedDaemonVersion`, `versionDrift`, `updateAvailable`, `availableVersion`, `installSource`, `appsChecked`, `appsWithUpdates`, `appsSkipped`, `mediaAvailable`, `motorMode`, `routes` | Health and update drift: daemon state and version against the tested version, update and app-update availability, media and motor state, with fixed reason codes |
+| `expression`  | 90d      | `expression`, `outcome`, `requestSent`, `sound`, `quietHoursOverride`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `expectedDurationS`, `startedAt`, `finishedAt`                                                  | One express attempt: pending, then its outcome. Move name only                                                                                                   |
+| `speech`      | 90d      | `phraseKey`, `engine`, `voice`, `outcome`, `cacheHit`, `requestSent`, `httpStatuses`, `uploadedName`, `deletedOwnedFiles`, `audioSeconds`, `identityPinned`, `quietHoursOverride`, `startedAt`, `finishedAt`                                               | One speak attempt: pending, then its outcome. Phrase key only, never text or audio                                                                               |
+| `speakBudget` | infinite | `windowStart`, `count`, `lastStartedAt`                                                                                                                                                                                                                    | Durable speak rate limit and hourly budget                                                                                                                       |
+| `soundLedger` | infinite | `salt`, `robotTag`, `entries`, `retired`, `nextSeq`                                                                                                                                                                                                        | Sound files this definition uploaded to the pinned robot (salted HMAC robot tag; no hardware_id)                                                                 |
+| `action`      | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                                                                          | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop                                            |
 
 ## Example
 
@@ -246,14 +246,16 @@ minutes; `force` is never sent). These two get a 15 s read budget; the others
 keep 5 s. The record holds the daemon state and version, `versionDrift` against
 the tested daemon version (1.16.0), whether an update is available and its
 version, the install source type (`pypi`, `git`, `editable` or `unknown`; never
-a git ref or commit), the number of apps checked and with updates (never their
-names), media availability, the motor mode, per-route `ok` or `failed`, and a
-verdict (`ok`, `attention`, `unreachable`) with fixed reason codes
-(`unreachable`, `daemon-not-running`, `version-drift`, `version-unknown`,
-`update-available`, `update-unknown`, `app-updates`, `media-unavailable`,
-`motors-unknown`, `route-failed`). Only plain release versions (for example
-`1.16.0`, `1.17.0rc1`) are stored; anything else is stored as null and raises
-`version-unknown` or `update-unknown`, so an incomplete drift check never reads
+a git ref or commit), the number of apps checked, skipped and with updates
+(never their names), media availability, the motor mode, per-route `ok` or
+`failed`, and a verdict (`ok`, `attention`, `unreachable`) with fixed reason
+codes (`unreachable`, `daemon-not-running`, `version-drift`, `version-unknown`,
+`update-available`, `update-unknown`, `app-updates`, `apps-skipped`,
+`media-unavailable`, `motors-unknown`, `route-failed`). Only plain release
+versions (for example `1.16.0`, `1.17.0rc1`) are stored; anything else is stored
+as null and raises `version-unknown` or `update-unknown` (an update answer
+counts only when both its current and available versions are plain versions),
+and skipped app checks raise `apps-skipped`, so an incomplete check never reads
 `ok`. A cancelled run writes nothing.
 
 **Look and antennas.** `look` moves the head to one fixed preset over 1 s:

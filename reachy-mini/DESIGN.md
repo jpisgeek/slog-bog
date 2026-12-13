@@ -179,8 +179,9 @@ record with scalar fields and fixed reason codes (`health.ts`).
   stored as null with `update-unknown`. Only plain release versions are stored;
   anything else raises `version-unknown`. An incomplete check is never `ok`.
 - **Apps.** `/api/apps/check-updates` makes the daemon check installed apps
-  against Hugging Face (rate limited); it gives a count only, and app names are
-  not stored. `force` is never sent, so the daemon's 5-minute cache applies.
+  against Hugging Face (rate limited); it gives counts only (checked, skipped,
+  with updates), and app names are not stored. Skipped apps raise
+  `apps-skipped`. `force` is never sent, so the daemon's 5-minute cache applies.
   This read also gets 15 s.
 - **Privacy.** No git ref, commit, app name, robot name or error text is stored.
   The install source is reduced to `pypi`, `git`, `editable` or `unknown`.

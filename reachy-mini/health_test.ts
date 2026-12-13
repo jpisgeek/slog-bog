@@ -235,3 +235,34 @@ Deno.test("health: a slow update check (6 s, past the 5 s default) still counts"
   const { record } = await runHealth({ "/update/available": slow });
   equal([record!.routes.update, record!.updateAvailable], ["ok", false]);
 });
+
+Deno.test("health: skipped app checks and an unknown current version raise attention", async () => {
+  let { record } = await runHealth({
+    "/api/apps/check-updates": {
+      apps_with_updates: [],
+      apps_checked: 0,
+      apps_skipped: 3,
+    },
+  });
+  equal([record!.verdict, record!.reasons, record!.appsSkipped], [
+    "attention",
+    ["apps-skipped"],
+    3,
+  ]);
+  ({ record } = await runHealth({
+    "/update/available": {
+      update: {
+        reachy_mini: {
+          is_available: false,
+          current_version: "unknown",
+          available_version: "1.16.0",
+        },
+      },
+    },
+  }));
+  equal([record!.verdict, record!.updateAvailable, record!.reasons], [
+    "attention",
+    null,
+    ["update-unknown"],
+  ]);
+});

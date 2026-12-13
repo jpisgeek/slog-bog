@@ -52,6 +52,7 @@ export const HealthReplies = {
   apps: z.object({
     apps_with_updates: z.array(z.unknown()).max(1000),
     apps_checked: z.number().int().min(0),
+    apps_skipped: z.number().int().min(0),
   }),
   media: z.object({
     available: z.boolean(),
@@ -68,6 +69,7 @@ export const HealthReason = z.enum([
   "update-available",
   "update-unknown",
   "app-updates",
+  "apps-skipped",
   "media-unavailable",
   "motors-unknown",
   "route-failed",
@@ -77,7 +79,7 @@ export const HealthReason = z.enum([
 export const Health = z.strictObject({
   checkedAt: z.iso.datetime(),
   verdict: z.enum(["ok", "attention", "unreachable"]),
-  reasons: z.array(HealthReason).max(10),
+  reasons: z.array(HealthReason).max(11),
   daemonState: z.string().max(32).nullable(),
   daemonVersion: Version.nullable(),
   testedDaemonVersion: z.literal(TestedDaemonVersion),
@@ -87,6 +89,7 @@ export const Health = z.strictObject({
   installSource: z.enum(["pypi", "git", "editable", "unknown"]).nullable(),
   appsChecked: z.number().int().min(0).nullable(),
   appsWithUpdates: z.number().int().min(0).nullable(),
+  appsSkipped: z.number().int().min(0).nullable(),
   mediaAvailable: z.boolean().nullable(),
   motorMode: z.string().max(32).nullable(),
   routes: z.record(z.string(), z.enum(["ok", "failed"])),
@@ -125,7 +128,11 @@ export function assessHealth(
   const avail = Version.safeParse(u?.available_version);
   // Offline, the daemon answers is_available false with "unknown": that is
   // not a known "no update", so it is stored as null.
-  const updateAvailable = u && avail.success ? u.is_available : null;
+  // The answer counts only when both versions are plain release versions.
+  const current = Version.safeParse(u?.current_version);
+  const updateAvailable = u && avail.success && current.success
+    ? u.is_available
+    : null;
   const src = replies.source?.source;
   const installSource = src === undefined
     ? null
@@ -152,6 +159,8 @@ export function assessHealth(
   if (appsWithUpdates !== null && appsWithUpdates > 0) {
     reasons.add("app-updates");
   }
+  // A skipped app was not checked, so "no app updates" is not known for it.
+  if ((replies.apps?.apps_skipped ?? 0) > 0) reasons.add("apps-skipped");
   if (mediaAvailable === false) reasons.add("media-unavailable");
   if (motorMode === "unknown") reasons.add("motors-unknown");
   if (d && Object.values(routes).includes("failed")) {
@@ -171,6 +180,7 @@ export function assessHealth(
     installSource,
     appsChecked: replies.apps?.apps_checked ?? null,
     appsWithUpdates,
+    appsSkipped: replies.apps?.apps_skipped ?? null,
     mediaAvailable,
     motorMode,
     routes,
