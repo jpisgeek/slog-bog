@@ -19,6 +19,9 @@ example: |
   # swamp model method run robot status
   # Read it back:
   #   data.latest("robot", "status").attributes.daemonState
+  # Health and update drift (read-only; suits a daily schedule):
+  #   swamp model method run robot health
+  #   data.latest("robot", "health").attributes.verdict   # ok | attention | unreachable
   #
   # Writes are off by default. To allow a wake and sleep cycle:
   #   writesEnabled: true
@@ -95,6 +98,23 @@ caveats: >-
   or null only: its contents are not read, not stored and not treated as
   checked. Enum values the daemon adds later are stored as `unknown`.
 security: >-
+  **Health.** `health` is read-only and needs no write settings. It reads six
+  GET routes once: `/api/daemon/status`, `/api/motors/status`,
+  `/update/available`, `/update/install-source`, `/api/apps/check-updates`
+  (the daemon caches this for 5 minutes; `force` is never sent) and
+  `/api/media/status`. `/update/available` makes the robot ask PyPI for the
+  latest `reachy_mini` release. The record holds the daemon state and version,
+  `versionDrift` against the tested daemon version (1.16.0), whether an
+  update is available and its version, the install source type (`pypi`,
+  `git`, `editable` or `unknown`; never a git ref or commit), the number of
+  apps checked and with updates (never their names), media availability, the
+  motor mode, per-route `ok` or `failed`, and a verdict (`ok`, `attention`,
+  `unreachable`) with fixed reason codes (`unreachable`,
+  `daemon-not-running`, `version-drift`, `update-available`, `app-updates`,
+  `media-unavailable`, `motors-unknown`, `route-failed`). A version that is
+  not a plain version string is not stored. A cancelled run writes nothing.
+
+
   **Look and antennas.** `look` moves the head to one fixed preset over 1 s:
   `neutral`, `left` and `right` (yaw 25 degrees), `up` and `down` (pitch 15
   degrees), `tilt_left` and `tilt_right` (roll 15 degrees), with the body yaw
@@ -270,7 +290,8 @@ security: >-
 
   `status` calls only these GET routes: `/api/daemon/status`,
   `/api/daemon/robot-app-lock-status`, `/api/motors/status`,
-  `/api/apps/current-app-status`. The write methods add `GET
+  `/api/apps/current-app-status`. `health` reads the six routes listed
+  above. The write methods add `GET
   /api/move/running` and these POST routes: `/api/move/play/wake_up`,
   `/api/move/play/goto_sleep`,
   `/api/move/play/recorded-move-dataset/<dataset>/<move>`, `/api/move/goto`
@@ -280,7 +301,7 @@ security: >-
   `GET /api/media/sounds`, `POST /api/media/sounds/upload`, `DELETE
   /api/media/sounds/<owned name>` and `POST /api/media/play_sound` (speak
   only). No camera, microphone, volume, Wi-Fi, NFC, Hugging Face auth, app
-  install, update or daemon start/stop route is called.
+  install, update start or daemon start/stop route is called.
 
 
   Written data: `baseUrl`, `reachable`, `daemonState`, `daemonVersion`,

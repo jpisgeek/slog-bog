@@ -34,6 +34,13 @@ import {
   lookGotoBody,
   LookPreset,
 } from "./poses.ts";
+import {
+  assessHealth,
+  Health,
+  HealthReplies,
+  type HealthRouteKey,
+  HealthRoutes,
+} from "./health.ts";
 
 // Status reads and gated writes for a Reachy Mini daemon HTTP API (port 8000).
 // Writes are off by default (see writesEnabled, allowedWrites and approved).
@@ -2033,6 +2040,35 @@ async function speak(
   };
 }
 
+type HealthContext = {
+  globalArgs: z.infer<typeof Config>;
+  signal?: AbortSignal;
+  writeResource(spec: string, instance: string, data: Health): Promise<unknown>;
+};
+
+/** Read-only health and update-drift check: six GETs, one record. */
+async function health(ctx: HealthContext) {
+  const { baseUrl } = ctx.globalArgs;
+  const keys = Object.keys(HealthRoutes) as HealthRouteKey[];
+  const settled = await Promise.allSettled(
+    keys.map((key) => readRoute(baseUrl, HealthRoutes[key], ctx.signal)),
+  );
+  // A cancelled run writes nothing.
+  if (ctx.signal?.aborted) throw new CancelledError();
+  const replies: Parameters<typeof assessHealth>[0] = {};
+  keys.forEach((key, i) => {
+    const result = settled[i];
+    if (result.status !== "fulfilled") return;
+    const parsed = HealthReplies[key].safeParse(result.value.body);
+    // deno-lint-ignore no-explicit-any
+    if (parsed.success) (replies as any)[key] = parsed.data;
+  });
+  const record = assessHealth(replies, new Date());
+  return {
+    dataHandles: [await ctx.writeResource("health", "health", record)],
+  };
+}
+
 type StatusContext = {
   globalArgs: z.infer<typeof Config>;
   signal?: AbortSignal;
@@ -2043,7 +2079,7 @@ type StatusContext = {
 /** Swamp model for a Pollen Robotics / Hugging Face Reachy Mini daemon: status reads, and gated writes that are off by default. */
 export const model = {
   type: "@jpisgeek/reachy-mini",
-  version: "2026.12.12.5",
+  version: "2026.12.12.6",
   upgrades: [
     {
       toVersion: "2026.12.12.2",
@@ -2069,6 +2105,12 @@ export const model = {
         "Add the look and antennas methods (fixed pose presets). No new arguments",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.12.6",
+      description:
+        "Add the read-only health method. No new arguments; allowedWrites may hold up to 128 entries",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   description:
     "Read Reachy Mini status over its local HTTP API, plus gated moves, expressions, head and antenna poses, move stop, motor mode and spoken phrases that are off by default",
@@ -2079,6 +2121,13 @@ export const model = {
       schema: Status,
       lifetime: "30d",
       garbageCollection: 200,
+    },
+    health: {
+      description:
+        "Health and update drift: daemon state and version against the tested version, update and app-update availability, media and motor state, with fixed reason codes",
+      schema: Health,
+      lifetime: "90d",
+      garbageCollection: 500,
     },
     expression: {
       description:
@@ -2116,6 +2165,14 @@ export const model = {
     },
   },
   methods: {
+    health: {
+      kind: "read",
+      description:
+        "Read-only health and update-drift check: GET six fixed routes once (the robot asks PyPI for the latest release) and record scalar fields and reason codes",
+      arguments: StatusArgs,
+      execute: (_args: Record<string, unknown>, ctx: HealthContext) =>
+        health(ctx),
+    },
     status: {
       kind: "read",
       description:

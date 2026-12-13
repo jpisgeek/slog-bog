@@ -10,7 +10,7 @@ named scalar fields. The write methods `move`, `express`, `look`, `antennas`,
 you turn them on: each needs `writesEnabled: true`, the exact entry in
 `allowedWrites`, and `approved=<that entry>` on every run.
 
-**Version** `2026.12.12.5` · **License** MIT · **Source**
+**Version** `2026.12.12.6` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/reachy-mini
 
 ## Install
@@ -39,6 +39,13 @@ swamp extension pull @jpisgeek/reachy-mini
 | `quietHours.timeZone` | string          | yes      |              |                                                                                                                     |
 
 ### Methods
+
+#### `health`
+
+Read-only health and update-drift check: GET six fixed routes once (the robot
+asks PyPI for the latest release) and record scalar fields and reason codes
+
+No arguments.
 
 #### `status`
 
@@ -125,14 +132,15 @@ hours: quietHoursOverride=true and speak:<key>:quiet-hours)
 
 ### Data written
 
-| resource      | lifetime | fields                                                                                                                                                                                                       | description                                                                                                           |
-| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `status`      | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt`                    | Allowlisted scalar status fields from one status read                                                                 |
-| `expression`  | 90d      | `expression`, `outcome`, `requestSent`, `sound`, `quietHoursOverride`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `expectedDurationS`, `startedAt`, `finishedAt`    | One express attempt: pending, then its outcome. Move name only                                                        |
-| `speech`      | 90d      | `phraseKey`, `engine`, `voice`, `outcome`, `cacheHit`, `requestSent`, `httpStatuses`, `uploadedName`, `deletedOwnedFiles`, `audioSeconds`, `identityPinned`, `quietHoursOverride`, `startedAt`, `finishedAt` | One speak attempt: pending, then its outcome. Phrase key only, never text or audio                                    |
-| `speakBudget` | infinite | `windowStart`, `count`, `lastStartedAt`                                                                                                                                                                      | Durable speak rate limit and hourly budget                                                                            |
-| `soundLedger` | infinite | `salt`, `robotTag`, `entries`, `retired`, `nextSeq`                                                                                                                                                          | Sound files this definition uploaded to the pinned robot (salted HMAC robot tag; no hardware_id)                      |
-| `action`      | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                            | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop |
+| resource      | lifetime | fields                                                                                                                                                                                                                                      | description                                                                                                                                                      |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`      | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt`                                                   | Allowlisted scalar status fields from one status read                                                                                                            |
+| `health`      | 90d      | `checkedAt`, `verdict`, `reasons`, `daemonState`, `daemonVersion`, `testedDaemonVersion`, `versionDrift`, `updateAvailable`, `availableVersion`, `installSource`, `appsChecked`, `appsWithUpdates`, `mediaAvailable`, `motorMode`, `routes` | Health and update drift: daemon state and version against the tested version, update and app-update availability, media and motor state, with fixed reason codes |
+| `expression`  | 90d      | `expression`, `outcome`, `requestSent`, `sound`, `quietHoursOverride`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `expectedDurationS`, `startedAt`, `finishedAt`                                   | One express attempt: pending, then its outcome. Move name only                                                                                                   |
+| `speech`      | 90d      | `phraseKey`, `engine`, `voice`, `outcome`, `cacheHit`, `requestSent`, `httpStatuses`, `uploadedName`, `deletedOwnedFiles`, `audioSeconds`, `identityPinned`, `quietHoursOverride`, `startedAt`, `finishedAt`                                | One speak attempt: pending, then its outcome. Phrase key only, never text or audio                                                                               |
+| `speakBudget` | infinite | `windowStart`, `count`, `lastStartedAt`                                                                                                                                                                                                     | Durable speak rate limit and hourly budget                                                                                                                       |
+| `soundLedger` | infinite | `salt`, `robotTag`, `entries`, `retired`, `nextSeq`                                                                                                                                                                                         | Sound files this definition uploaded to the pinned robot (salted HMAC robot tag; no hardware_id)                                                                 |
+| `action`      | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                                                           | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop                                            |
 
 ## Example
 
@@ -146,6 +154,9 @@ globalArguments:
 # swamp model method run robot status
 # Read it back:
 #   data.latest("robot", "status").attributes.daemonState
+# Health and update drift (read-only; suits a daily schedule):
+#   swamp model method run robot health
+#   data.latest("robot", "health").attributes.verdict   # ok | attention | unreachable
 #
 # Writes are off by default. To allow a wake and sleep cycle:
 #   writesEnabled: true
@@ -224,6 +235,21 @@ contents are not read, not stored and not treated as checked. Enum values the
 daemon adds later are stored as `unknown`.
 
 ## Security
+
+**Health.** `health` is read-only and needs no write settings. It reads six GET
+routes once: `/api/daemon/status`, `/api/motors/status`, `/update/available`,
+`/update/install-source`, `/api/apps/check-updates` (the daemon caches this for
+5 minutes; `force` is never sent) and `/api/media/status`. `/update/available`
+makes the robot ask PyPI for the latest `reachy_mini` release. The record holds
+the daemon state and version, `versionDrift` against the tested daemon version
+(1.16.0), whether an update is available and its version, the install source
+type (`pypi`, `git`, `editable` or `unknown`; never a git ref or commit), the
+number of apps checked and with updates (never their names), media availability,
+the motor mode, per-route `ok` or `failed`, and a verdict (`ok`, `attention`,
+`unreachable`) with fixed reason codes (`unreachable`, `daemon-not-running`,
+`version-drift`, `update-available`, `app-updates`, `media-unavailable`,
+`motors-unknown`, `route-failed`). A version that is not a plain version string
+is not stored. A cancelled run writes nothing.
 
 **Look and antennas.** `look` moves the head to one fixed preset over 1 s:
 `neutral`, `left` and `right` (yaw 25 degrees), `up` and `down` (pitch 15
@@ -385,8 +411,9 @@ as its own timeout, and a cancelled `status` run writes nothing.
 
 `status` calls only these GET routes: `/api/daemon/status`,
 `/api/daemon/robot-app-lock-status`, `/api/motors/status`,
-`/api/apps/current-app-status`. The write methods add `GET /api/move/running`
-and these POST routes: `/api/move/play/wake_up`, `/api/move/play/goto_sleep`,
+`/api/apps/current-app-status`. `health` reads the six routes listed above. The
+write methods add `GET /api/move/running` and these POST routes:
+`/api/move/play/wake_up`, `/api/move/play/goto_sleep`,
 `/api/move/play/recorded-move-dataset/<dataset>/<move>`, `/api/move/goto`
 (express, to the move's start pose; look and antennas, to a preset),
 `/api/move/stop` and `/api/motors/set_mode/<mode>`. `speak` and `express` also
@@ -394,7 +421,7 @@ call these media routes: `POST /api/media/wobbling/disable` (both);
 `GET /api/media/status`, `GET /api/media/sounds`,
 `POST /api/media/sounds/upload`, `DELETE /api/media/sounds/<owned name>` and
 `POST /api/media/play_sound` (speak only). No camera, microphone, volume, Wi-Fi,
-NFC, Hugging Face auth, app install, update or daemon start/stop route is
+NFC, Hugging Face auth, app install, update start or daemon start/stop route is
 called.
 
 Written data: `baseUrl`, `reachable`, `daemonState`, `daemonVersion`,

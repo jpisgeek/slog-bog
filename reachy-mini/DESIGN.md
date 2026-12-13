@@ -164,3 +164,21 @@ pending then final record).
   each direction by sight before release.
 - **Residual risk.** `sent` means the daemon accepted the goto; a failure inside
   the daemon is reported only on `/api/move/ws/updates`.
+
+## Health
+
+Built in 2026.12.12.6. `health` is a read-only method for a daily schedule (item
+4 of the 2026-12-13 list). It reads six GET routes once and writes one `health`
+record with scalar fields and fixed reason codes (`health.ts`).
+
+- **Update drift.** `versionDrift` compares the daemon version with the version
+  this extension was tested against (1.16.0). A newer daemon may change routes
+  or reply shapes, so drift means: re-check the extension. `/update/available`
+  reports whether a newer `reachy_mini` release exists (the robot asks PyPI;
+  offline it answers `unknown`, stored as null).
+- **Apps.** `/api/apps/check-updates` gives a count only; app names are not
+  stored. `force` is never sent, so the daemon's 5-minute cache applies.
+- **Privacy.** No git ref, commit, app name, robot name or error text is stored.
+  The install source is reduced to `pypi`, `git`, `editable` or `unknown`.
+- **Not done here.** No update is started, and no volume or media setting is
+  changed. Scheduling belongs to the operator (a Swamp workflow).

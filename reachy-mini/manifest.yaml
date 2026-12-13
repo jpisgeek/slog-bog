@@ -1,9 +1,9 @@
 manifestVersion: 1
 name: "@jpisgeek/reachy-mini"
-version: 2026.12.12.5
+version: 2026.12.12.6
 description: >
-  Read the status of a Reachy Mini robot (Pollen Robotics / Hugging Face)
-  through its daemon's local HTTP API, and drive it through gated write
+  Read the status, health and update drift of a Reachy Mini robot (Pollen
+  Robotics / Hugging Face) through its daemon's local HTTP API, and drive it through gated write
   methods that are off by default: wake up, go to sleep, play an allowlisted
   recorded move, play one of a fixed set of Pollen expressions (after a
   goto to its start pose), move the head or antennas to a fixed pose preset,

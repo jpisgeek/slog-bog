@@ -108,6 +108,7 @@ Deno.test("writes are off by default and every config key defaults safely", () =
   const config = model.globalArguments.parse({ baseUrl: base });
   equal([config.writesEnabled, config.allowedWrites], [false, []]);
   equal(Object.keys(model.methods), [
+    "health",
     "status",
     "move",
     "moveStop",
@@ -1216,6 +1217,7 @@ Deno.test("the 2026.12.12.1 to 2026.12.12.2 upgrade is a no-op and old arguments
     "2026.12.12.3",
     "2026.12.12.4",
     "2026.12.12.5",
+    "2026.12.12.6",
   ]);
   equal(model.upgrades.at(-1)?.toVersion, model.version);
   // A 2026.12.12.1 definition: baseUrl and allowInsecureHttp only.
