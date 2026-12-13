@@ -204,3 +204,12 @@ Deno.test("a goto without a move UUID is recorded as failed", async () => {
   );
   equal(writes.at(-1)!.data.outcome, "failed");
 });
+
+Deno.test("allowedWrites holds a full setup of more than 32 entries, and at most 128", () => {
+  const parse = (n: number) =>
+    model.globalArguments.safeParse({
+      baseUrl: base,
+      allowedWrites: Array.from({ length: n }, (_, i) => `speak:p${i}`),
+    }).success;
+  equal([parse(43), parse(128), parse(129)], [true, true, false]);
+});

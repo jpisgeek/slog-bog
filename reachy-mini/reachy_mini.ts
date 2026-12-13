@@ -143,9 +143,11 @@ const Config = z.strictObject({
     "Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)",
   ),
   writesEnabled: z.boolean().default(false).describe(
-    "Master switch for move, moveStop, setMotorMode and speak. Off by default",
+    "Master switch for move, express, look, antennas, moveStop, setMotorMode and speak. Off by default",
   ),
-  allowedWrites: z.array(WriteKey).max(32).default([]).describe(
+  // 128: a full setup (each phrase and sound move with its quiet-hours entry,
+  // every pose preset) needs more than 32 entries.
+  allowedWrites: z.array(WriteKey).max(128).default([]).describe(
     "Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled",
   ),
   // Identity pin against address drift (not cryptographic proof: the daemon

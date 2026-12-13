@@ -27,7 +27,7 @@ swamp extension pull @jpisgeek/reachy-mini
 | --------------------- | --------------- | -------- | ------------ | ------------------------------------------------------------------------------------------------------------------- |
 | `baseUrl`             | string          | yes      |              | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address                                    |
 | `allowInsecureHttp`   | boolean         | no       | `false`      | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)                                    |
-| `writesEnabled`       | boolean         | no       | `false`      | Master switch for move, moveStop, setMotorMode and speak. Off by default                                            |
+| `writesEnabled`       | boolean         | no       | `false`      | Master switch for move, express, look, antennas, moveStop, setMotorMode and speak. Off by default                   |
 | `allowedWrites`       | array of string | no       | `[]`         | Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled                                            |
 | `expectedHardwareId`  | string          | no       |              | The robot's hardware_id (GET /api/daemon/hardware-id), from a vault expression. Required when writesEnabled is true |
 | `phrases`             | object          | no       | `{}`         | Phrases speak may say: key ([a-z0-9_], up to 32) to text (up to 200 printable characters)                           |
