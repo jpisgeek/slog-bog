@@ -204,6 +204,12 @@ globalArguments:
 
 ## Caveats
 
+**Set `hostLabel` if the machine's hostname should not be stored.** Every record
+carries a `host` value. Without `hostLabel`, that value is the executing
+machine's real hostname (`Deno.hostname()`). The `@jpisgeek/host-health/history`
+report hides the host unless you set the tag `host-health.report.host: show`,
+but the stored records keep it.
+
 The checks observe only the host that runs them. To cover several hosts, run an
 instance on each one, with its own hostLabel. The memory and disk checks need
 Deno's system access, which Swamp grants to models.
