@@ -1174,7 +1174,7 @@ export async function loadRecords(
 export const report = {
   name: REPORT_NAME,
   description:
-    "Fleet view of stored mise records: hosts, a tool-by-host version matrix with skew, a drift worklist, configs not in effect and stale rows. Options: definition tags mise.report.*.",
+    "Fleet view of stored mise records: hosts, a tool-by-host version matrix with skew, a drift worklist, configs not in effect and stale rows. Options: definition tags mise.report.*. Paths are home-masked by default; set mise.report.paths: omit before sharing a report.",
   scope: "model" as const,
   labels: ["toolchain", "drift", "mise"],
   execute: async (

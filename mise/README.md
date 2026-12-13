@@ -68,7 +68,8 @@ the fleet summary from one host's worth of data.
 
 Fleet view of stored mise records: hosts, a tool-by-host version matrix with
 skew, a drift worklist, configs not in effect and stale rows. Options:
-definition tags mise.report.*.
+definition tags mise.report.*. Paths are home-masked by default; set
+mise.report.paths: omit before sharing a report.
 
 |                     |                                 |
 | ------------------- | ------------------------------- |
@@ -268,24 +269,31 @@ globalArguments:
 
 ## Caveats
 
-A host that does not answer is recorded as unmeasured, and its counts stay null
-rather than dropping to zero. This matters more than it sounds: mise is
-routinely missing from a non-login shell's PATH, and a zero tool count from a
-host that never ran mise is indistinguishable from a host that is genuinely
-clean. Set `misePath` when a host records `failureKind: notfound`, which is mise
-missing from the PATH rather than a host missing from the network. A missing
-local SSH executable instead records `failureKind: failed` with
-`error: transport-missing`; repair the local transport, not remote mise. A host
-that exits zero and hands back something other than the JSON that `ls --current`
-promises records `failureKind: unparseable` and stays unmeasured, because that
-is the probe the whole reading rests on. The follow-up subcommands are judged
-the same way but cost less: a wrong shape from `config ls` or `outdated`, a
-banner from `version`, or unreadable text from `trust --show` names that
-subcommand in `failedSubcommands` and leaves the host measured-but-degraded
-rather than unmeasured. An unparseable answer is usually a login shell printing
-a banner over the top of the answer, so the repair belongs on the host. A host
-can also answer in part. When a follow-up subcommand goes quiet, or answers in a
-shape this model cannot read, the record is marked `degraded` and names it in
+**Before you share a toolchain report, set `mise.report.paths: omit`.** The
+`@jpisgeek/mise/toolchain` report runs after every method and stays in your own
+datastore. By default (`home`) it replaces the account home directory with `~`
+but keeps project directory names, install paths and config paths. The `omit`
+tag sets every path field to null, and config record names keep only their
+digest. Skip the report on one run with
+`--skip-report @jpisgeek/mise/toolchain`. A host that does not answer is
+recorded as unmeasured, and its counts stay null rather than dropping to zero.
+This matters more than it sounds: mise is routinely missing from a non-login
+shell's PATH, and a zero tool count from a host that never ran mise is
+indistinguishable from a host that is genuinely clean. Set `misePath` when a
+host records `failureKind: notfound`, which is mise missing from the PATH rather
+than a host missing from the network. A missing local SSH executable instead
+records `failureKind: failed` with `error: transport-missing`; repair the local
+transport, not remote mise. A host that exits zero and hands back something
+other than the JSON that `ls --current` promises records
+`failureKind: unparseable` and stays unmeasured, because that is the probe the
+whole reading rests on. The follow-up subcommands are judged the same way but
+cost less: a wrong shape from `config ls` or `outdated`, a banner from
+`version`, or unreadable text from `trust --show` names that subcommand in
+`failedSubcommands` and leaves the host measured-but-degraded rather than
+unmeasured. An unparseable answer is usually a login shell printing a banner
+over the top of the answer, so the repair belongs on the host. A host can also
+answer in part. When a follow-up subcommand goes quiet, or answers in a shape
+this model cannot read, the record is marked `degraded` and names it in
 `failedSubcommands`, and `nodesDegraded` on the summary counts how many hosts
 that happened to. Answering in a shape this model cannot read counts as going
 quiet: `mise version` that returns a banner instead of a version, and
