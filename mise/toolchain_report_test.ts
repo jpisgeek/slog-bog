@@ -233,13 +233,14 @@ Deno.test("completeness and warnings never present unknowns as clean", () => {
 Deno.test("a clean fleet is complete with no warnings", () => {
   const out = buildToolchain(
     [
-      rec("node", node("alpha")),
+      rec("node", node("alpha", { toolCount: 1, configCount: 0 })),
       rec("tool", tool("alpha", "node", "22.23.2")),
       rec("summary", { ...SUMMARY, nodes: 1, nodesUnmeasured: 0 }),
     ],
     DEFAULTS,
     RUN,
   );
+  assertEquals(out.completeness.missingRows, 0);
   assertEquals(out.completeness.complete, true);
   assertEquals(out.warnings, []);
 });
@@ -578,4 +579,72 @@ Deno.test("host names are escaped in matrix headers; link syntax is inert", () =
   assertStringIncludes(header, "east\\|west");
   assertStringIncludes(md, "\\[x\\](https://example.com)");
   assertEquals(md.includes("[x](https"), false);
+});
+
+Deno.test("rows a host counts but that are not stored make the output incomplete", () => {
+  const out = buildToolchain(
+    [
+      rec("node", node("alpha", { toolCount: 2, configCount: 1 })),
+      rec("tool", tool("alpha", "node", "22.23.2")),
+      rec("summary", { ...SUMMARY, nodes: 1, nodesUnmeasured: 0 }),
+    ],
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(out.completeness.missingRows, 2);
+  assertEquals(out.completeness.complete, false);
+  assert(out.warnings.some((w) => w.includes("not stored as current rows")));
+  const excluded = buildToolchain(
+    [
+      rec("node", node("alpha", { toolCount: 1, configCount: 0 })),
+      rec("tool", tool("alpha", "node", "22.23.2")),
+      rec("tool", tool("alpha", "go", "1.0.0", { stale: true })),
+    ],
+    parseOptions({ "mise.report.stale": "exclude" }).options,
+    RUN,
+  );
+  assertEquals(
+    excluded.completeness.missingRows,
+    0,
+    "counted before filtering",
+  );
+});
+
+Deno.test("superseded rows show as stale in every markdown table", () => {
+  const cfg = (path: string, missing: string[]) => ({
+    node: "alpha",
+    stale: false,
+    degraded: false,
+    path,
+    trusted: true,
+    toolsDeclared: missing,
+    toolsInEffect: [],
+    toolsNotInEffect: missing,
+  });
+  const records = [
+    rec("node", node("alpha"), { sweptAt: "2026-12-13T02:00:00.000Z" }),
+    rec("config", cfg("/srv/a/mise.toml", ["go"]), {
+      sweptAt: "2026-12-13T01:00:00.000Z",
+    }),
+    rec("config", cfg("/srv/b/mise.toml", ["go"]), {
+      sweptAt: "2026-12-13T02:00:00.000Z",
+    }),
+  ];
+  const out = buildToolchain(records, DEFAULTS, RUN);
+  const md = renderToolchain(out);
+  const staleSection = md.slice(md.indexOf("## Stale rows"));
+  assertStringIncludes(staleSection, "/srv/a/mise.toml");
+  assertStringIncludes(staleSection, "superseded");
+  const cfgRow = md.split("\n").find((l) => l.startsWith("| alpha | /srv/a"))!;
+  assert(cfgRow.trimEnd().endsWith("| yes |"), cfgRow);
+  // The current config wins the worklist item, though the old one sorts first.
+  const item = out.drift.find((d) => d.tool === "go")!;
+  assertEquals([item.config, item.stale], ["/srv/b/mise.toml", false]);
+});
+
+Deno.test("Windows paths with forward slashes are masked too", () => {
+  assertEquals(shapePath("C:/Users/demo/project", "home"), "~/project");
+  assertEquals(shapePath("c:/users/demo", "home"), "~");
+  assertEquals(shapePath("C:/Users/demo/project", "omit"), null);
+  assertEquals(shapePath("D:/srv/x", "home"), "D:/srv/x");
 });

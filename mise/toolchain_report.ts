@@ -275,6 +275,9 @@ export const OutputSchema = z.object({
     hostsDegraded: z.number().int(),
     staleRows: z.number().int().describe("Stale or superseded rows."),
     invalidRecords: z.number().int(),
+    missingRows: z.number().int().describe(
+      "Tool and config rows a fully measured host counts (toolCount, configCount) but that are not stored as current rows.",
+    ),
     recordsStored: z.number().int().describe(
       "Inventory records stored for the instance.",
     ),
@@ -282,7 +285,7 @@ export const OutputSchema = z.object({
       "true when more records are stored than the report reads (MAX_RECORDS).",
     ),
     complete: z.boolean().describe(
-      "true when every host answered in full, no row is stale or superseded, nothing is invalid and nothing was left unread.",
+      "true when every host answered in full, no row is stale, superseded or missing, nothing is invalid and nothing was left unread.",
     ),
   }),
   summary: Summary.nullable().describe(
@@ -396,12 +399,12 @@ const HOME_PATTERNS: RegExp[] = [
   /^\/home\/[^/]+(?=\/|$)/,
   /^\/var\/home\/[^/]+(?=\/|$)/,
   /^\/root(?=\/|$)/,
-  /^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/,
+  /^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/i,
 ];
 
 /** True for a local file path; false for a URL or a registry name. */
 function isFilePath(p: string): boolean {
-  return p.startsWith("/") || p.startsWith("~") || /^[A-Za-z]:\\/.test(p);
+  return p.startsWith("/") || p.startsWith("~") || /^[A-Za-z]:[\\/]/.test(p);
 }
 
 /** Apply the `paths` option to one path value. */
@@ -533,6 +536,7 @@ export function buildToolchain(
       hostsDegraded: 0,
       staleRows: 0,
       invalidRecords: 0,
+      missingRows: 0,
       recordsStored: run.recordsStored ?? records.length,
       truncated: (run.recordsStored ?? records.length) > records.length,
       complete: false,
@@ -560,6 +564,12 @@ export function buildToolchain(
 
   const keepStale = options.stale === "include";
   let staleRows = 0;
+  // Fresh rows per host, counted before the stale option filters anything,
+  // to compare with the counts on each host's node record.
+  const freshTools = new Map<string, number>();
+  const freshConfigs = new Map<string, number>();
+  const bump = (m: Map<string, number>, k: string) =>
+    m.set(k, (m.get(k) ?? 0) + 1);
   // A host's latest sweep, from its node record's sweptAt tag. A tool or
   // config row tagged with an older sweep was not rewritten when the host was
   // last swept (a targeted run deletes nothing), so it is not current.
@@ -621,6 +631,7 @@ export function buildToolchain(
       const t = p.data;
       const superseded = supersededRow(r, t.node, t.stale);
       if (t.stale || superseded) staleRows++;
+      else bump(freshTools, t.node);
       if ((t.stale || superseded) && !keepStale) continue;
       out.tools.push({
         node: t.node,
@@ -648,6 +659,7 @@ export function buildToolchain(
       const c = p.data;
       const superseded = supersededRow(r, c.node, c.stale);
       if (c.stale || superseded) staleRows++;
+      else bump(freshConfigs, c.node);
       if ((c.stale || superseded) && !keepStale) continue;
       out.configs.push({
         node: c.node,
@@ -737,7 +749,11 @@ export function buildToolchain(
   }
   // Config drift: a declared tool that never took effect has no tool row,
   // so it is listed from the config record, once per host and tool.
-  for (const cf of out.configs) {
+  // Current configs first, so a historical path never hides a current one.
+  const byCurrency = [...out.configs].sort((a, b) =>
+    Number(a.stale || a.superseded) - Number(b.stale || b.superseded)
+  );
+  for (const cf of byCurrency) {
     for (const tool of cf.toolsNotInEffect) {
       const dup = out.drift.some((d) =>
         d.node === cf.node && d.tool === tool && d.drift.includes("notineffect")
@@ -767,9 +783,15 @@ export function buildToolchain(
   c.hostsDegraded = out.hosts.filter((h) => h.measured && h.degraded).length;
   c.staleRows = staleRows;
   c.invalidRecords = out.invalidRecords.length;
+  c.missingRows = out.hosts.filter((h) => h.measured && !h.degraded).reduce(
+    (sum, h) =>
+      sum + Math.max(0, (h.toolCount ?? 0) - (freshTools.get(h.name) ?? 0)) +
+      Math.max(0, (h.configCount ?? 0) - (freshConfigs.get(h.name) ?? 0)),
+    0,
+  );
   c.complete = c.hosts > 0 && c.hostsUnmeasured === 0 &&
     c.hostsDegraded === 0 && staleRows === 0 && c.invalidRecords === 0 &&
-    !c.truncated;
+    c.missingRows === 0 && !c.truncated;
 
   if (c.hosts === 0) {
     out.warnings.push("No host records are stored. Run discover first.");
@@ -792,6 +814,11 @@ export function buildToolchain(
   if (staleRows) {
     out.warnings.push(
       `${staleRows} row(s) are stale or superseded: historical values, not current readings.`,
+    );
+  }
+  if (c.missingRows) {
+    out.warnings.push(
+      `${c.missingRows} tool or config row(s) that host records count are not stored as current rows.`,
     );
   }
   if (c.truncated) {
@@ -964,7 +991,7 @@ export function renderToolchain(out: Output): string {
         yesNo(cf.trusted),
         cf.toolsDeclared,
         cf.toolsNotInEffect,
-        yesNo(cf.stale),
+        yesNo(cf.stale || cf.superseded),
       ]),
       max,
     ));
@@ -972,20 +999,22 @@ export function renderToolchain(out: Output): string {
   if (s.has("stale")) {
     parts.push(`## Stale rows\n`);
     const stale = [
-      ...out.tools.filter((t) => t.stale).map((t) => [
+      ...out.tools.filter((t) => t.stale || t.superseded).map((t) => [
         "tool",
         t.node,
         t.tool,
+        t.stale ? "stale" : "superseded",
         t.record.createdAt,
       ]),
-      ...out.configs.filter((cf) => cf.stale).map((cf) => [
+      ...out.configs.filter((cf) => cf.stale || cf.superseded).map((cf) => [
         "config",
         cf.node,
         cf.path,
+        cf.stale ? "stale" : "superseded",
         cf.record.createdAt,
       ]),
     ];
-    parts.push(table(["kind", "host", "item", "recorded"], stale, max));
+    parts.push(table(["kind", "host", "item", "why", "recorded"], stale, max));
   }
   return parts.join("\n");
 }
