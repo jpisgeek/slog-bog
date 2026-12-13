@@ -121,26 +121,43 @@ const CheckResult = z.object({
   ),
   samples: z.number().int(),
   missingVersions: z.number().int().describe(
-    "Versions in the window that are gone (lifetime or garbage collection).",
+    "Versions in the window that returned no content (lifetime or garbage collection).",
+  ),
+  readErrors: z.number().int().describe(
+    "Versions in the window whose read failed with an error.",
+  ),
+  latestVersion: z.number().int().nullable().describe(
+    "The latest stored version of the record; null when unknown.",
+  ),
+  currentIsLatest: z.boolean().describe(
+    "false when the latest stored version could not be read or did not parse, so current is an older sample.",
   ),
   span: z.object({
     from: z.string().nullable(),
     to: z.string().nullable(),
     seconds: z.number().nullable(),
-  }).describe("checkedAt of the oldest and newest sample."),
-  current: Sample.nullable().describe("The latest sample."),
+  }).describe("Earliest and latest checkedAt in the series."),
+  current: Sample.nullable().describe(
+    "The sample with the highest version read.",
+  ),
   healthyCount: z.number().int(),
   unhealthyCount: z.number().int(),
   healthyShare: z.number().nullable().describe(
     "healthyCount / samples, 0 to 1; null with no samples.",
   ),
-  lastHealthyAt: z.string().nullable(),
-  lastUnhealthyAt: z.string().nullable(),
+  lastHealthyAt: z.string().nullable().describe(
+    "checkedAt of the highest-version healthy sample.",
+  ),
+  lastUnhealthyAt: z.string().nullable().describe(
+    "checkedAt of the highest-version unhealthy sample.",
+  ),
   trends: z.array(FactTrend).describe("One entry per numeric fact."),
   projection: Projection.nullable().describe(
     "memory and disk only; null with fewer than 3 samples or a span under MIN_SPAN_SECONDS.",
   ),
-  series: z.array(Sample).describe("Every sample read, oldest first."),
+  series: z.array(Sample).describe(
+    "Every sample read, in write order (version ascending).",
+  ),
 });
 
 /** The JSON output, schema version 1. */
@@ -174,7 +191,7 @@ export const OutputSchema = z.object({
   ),
   warnings: z.array(z.string()),
   healthy: z.boolean().nullable().describe(
-    "true when every recorded check is healthy now; null when none is recorded.",
+    "true when every recorded check is healthy in its latest version; false when one is not; null when none is recorded or a latest version could not be read.",
   ),
   hosts: z.array(z.string()).describe(
     "Distinct recorded hosts; empty unless host=show. More than one means the label changed.",
@@ -198,6 +215,16 @@ export interface StoredVersion {
   createdAt: string | null;
   /** Parsed JSON content, or undefined when it did not parse. */
   content: unknown;
+}
+
+/** What the loader found for one check. */
+export interface ReadInfo {
+  /** The latest stored version of the check record. */
+  latestVersion: number;
+  /** Versions in the window that returned no content (gone). */
+  missing: number;
+  /** Versions in the window whose read failed with an error. */
+  readErrors: number;
 }
 
 /** Facts about the run that triggered the report. */
@@ -381,7 +408,7 @@ function projectionOf(
     }
   }
   const bytesPerDay = k * DAY;
-  const [lastX, lastY] = pts[pts.length - 1];
+  const [lastX, lastY] = pts.reduce((a, b) => (b[0] >= a[0] ? b : a));
   let at: string | null = null, days: number | null = null;
   if (k < 0) {
     const t = lastX + (threshold - lastY) / k;
@@ -410,7 +437,7 @@ export function buildHistory(
   run: RunFacts,
   globalArgs: unknown,
   warnings: string[] = [],
-  missing: Partial<Record<string, number>> = {},
+  reads: Partial<Record<string, ReadInfo>> = {},
 ): Output {
   const parsedArgs = GlobalArgsSchema.safeParse(globalArgs ?? {});
   const thresholds = parsedArgs.success
@@ -475,12 +502,19 @@ export function buildHistory(
         availableFraction: fractionOf(p.data.facts),
       });
     }
-    series.sort((a, b) =>
-      ms(a.checkedAt) - ms(b.checkedAt) || a.version - b.version
-    );
+    // Write order (version) decides first, latest and current; a host clock
+    // that stepped back cannot make an older version look current.
+    series.sort((a, b) => a.version - b.version);
     const first = series[0], last = series[series.length - 1];
-    const spanMs = first && last
-      ? ms(last.checkedAt) - ms(first.checkedAt)
+    const times = series.map((x) => ms(x.checkedAt));
+    const spanMs = series.length
+      ? Math.max(...times) - Math.min(...times)
+      : null;
+    const fromAt = series.length
+      ? new Date(Math.min(...times)).toISOString()
+      : null;
+    const toAt = series.length
+      ? new Date(Math.max(...times)).toISOString()
       : null;
     const healthy = series.filter((s) => s.healthy);
     const unhealthy = series.filter((s) => !s.healthy);
@@ -488,10 +522,15 @@ export function buildHistory(
       check,
       recorded: series.length > 0,
       samples: series.length,
-      missingVersions: missing[check] ?? 0,
+      missingVersions: reads[check]?.missing ?? 0,
+      readErrors: reads[check]?.readErrors ?? 0,
+      latestVersion: reads[check]?.latestVersion ?? null,
+      currentIsLatest: reads[check] === undefined
+        ? series.length > 0
+        : last?.version === reads[check]!.latestVersion,
       span: {
-        from: first?.checkedAt ?? null,
-        to: last?.checkedAt ?? null,
+        from: fromAt,
+        to: toAt,
         seconds: spanMs === null ? null : spanMs / 1000,
       },
       current: last ?? null,
@@ -506,17 +545,35 @@ export function buildHistory(
     });
   }
   out.hosts = [...hosts].sort();
-  const recorded = out.checks.filter((c) => c.recorded);
-  out.healthy = recorded.length
-    ? recorded.every((c) => c.current!.healthy)
+  // A check is known when its latest stored version was read. An older
+  // sample never stands in for "now".
+  const stored = out.checks.filter((c) => c.recorded || c.latestVersion);
+  const known = stored.filter((c) => c.currentIsLatest);
+  out.healthy = known.some((c) => !c.current!.healthy)
+    ? false
+    : stored.length && known.length === stored.length
+    ? true
     : null;
   for (const c of out.checks) {
-    if (!c.recorded) {
+    if (!c.recorded && !c.latestVersion) {
       out.warnings.push(
         `No ${c.check} record is stored. Run the ${c.check} method to record one.`,
       );
+    } else if (!c.recorded) {
+      out.warnings.push(
+        `A ${c.check} record is stored, but no version in the window could be read.`,
+      );
+    } else if (!c.currentIsLatest) {
+      out.warnings.push(
+        `The latest ${c.check} version could not be read; current shows an older sample and health now is unknown.`,
+      );
     } else if (!c.current!.healthy) {
       out.warnings.push(`${c.check} is unhealthy now.`);
+    }
+    if (c.readErrors) {
+      out.warnings.push(
+        `${c.readErrors} ${c.check} version(s) failed to read.`,
+      );
     }
     if (c.projection?.daysToThreshold !== null && c.projection !== null) {
       if (c.projection.daysToThreshold! < 7) {
@@ -547,7 +604,9 @@ export function humanBytes(n: number): string {
     v /= 1024;
     i++;
   }
-  return `${n < 0 ? "−" : ""}${i === 0 ? v : v.toFixed(2)} ${units[i]}`;
+  return `${n < 0 ? "−" : ""}${i === 0 ? Math.round(v) : v.toFixed(2)} ${
+    units[i]
+  }`;
 }
 
 /** Seconds as d h m for people. */
@@ -670,7 +729,8 @@ export function renderHistory(out: Output): string {
             c.check,
             humanBytes(p.thresholdBytes),
             `${humanBytes(p.bytesPerDay)}/day`,
-            p.reachesThresholdAt ?? "not falling",
+            p.reachesThresholdAt ??
+              (p.bytesPerDay < 0 ? "beyond the date range" : "not falling"),
             p.daysToThreshold === null ? null : p.daysToThreshold.toFixed(1),
           ];
         }),
@@ -752,13 +812,13 @@ export interface HistoryContext {
 export async function loadVersions(
   ctx: HistoryContext,
   window: number,
-): Promise<{ versions: StoredVersion[]; missing: Record<string, number> }> {
+): Promise<{ versions: StoredVersion[]; reads: Record<string, ReadInfo> }> {
   const all = await ctx.dataRepository.findAllForModel(
     ctx.modelType,
     ctx.modelId,
   );
   const versions: StoredVersion[] = [];
-  const missing: Record<string, number> = {};
+  const reads: Record<string, ReadInfo> = {};
   const decoder = new TextDecoder();
   for (const check of CHECKS) {
     const head = all.find((d) =>
@@ -768,7 +828,12 @@ export async function loadVersions(
     if (!head || !Number.isSafeInteger(head.version) || head.version < 1) {
       continue;
     }
-    missing[check] = 0;
+    const info: ReadInfo = {
+      latestVersion: head.version,
+      missing: 0,
+      readErrors: 0,
+    };
+    reads[check] = info;
     for (
       let v = head.version;
       v >= Math.max(1, head.version - window + 1);
@@ -784,10 +849,12 @@ export async function loadVersions(
           v,
         );
       } catch {
-        bytes = null;
+        ctx.signal?.throwIfAborted();
+        info.readErrors++;
+        continue;
       }
       if (!bytes) {
-        missing[check]++;
+        info.missing++;
         continue;
       }
       let content: unknown = undefined;
@@ -808,7 +875,7 @@ export async function loadVersions(
       versions.push({ check, version: v, createdAt, content });
     }
   }
-  return { versions, missing };
+  return { versions, reads };
 }
 
 /** The `@jpisgeek/host-health/history` report. */
@@ -823,9 +890,9 @@ export const report = {
   ): Promise<{ markdown: string; json: Output }> => {
     const { options, warnings } = parseOptions(ctx.definition?.tags);
     const modelType = String(ctx.modelType);
-    const { versions, missing } = modelType === "@jpisgeek/host-health"
+    const { versions, reads } = modelType === "@jpisgeek/host-health"
       ? await loadVersions(ctx, options.window)
-      : { versions: [], missing: {} };
+      : { versions: [], reads: {} };
     const json = buildHistory(
       versions,
       options,
@@ -838,7 +905,7 @@ export const report = {
       },
       ctx.globalArgs,
       warnings,
-      missing,
+      reads,
     );
     return { markdown: renderHistory(json), json };
   },

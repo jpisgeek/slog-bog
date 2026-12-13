@@ -168,7 +168,7 @@ Deno.test("unhealthy now, unrecorded checks and missing versions are warnings, n
     RUN,
     {},
     [],
-    { workspace: 3 },
+    { workspace: { latestVersion: 1, missing: 3, readErrors: 0 } },
   );
   assertEquals(out.healthy, false);
   assertEquals(out.checks[0].recorded, false);
@@ -359,7 +359,18 @@ Deno.test("execute reads up to window versions per check, newest first", async (
   assertEquals(d.series.map((s) => s.version), [3, 4, 5]);
   assert(d.series[0].createdAt);
   const m = result.json.checks.find((c) => c.check === "memory")!;
-  assertEquals([m.samples, m.missingVersions], [1, 1]);
+  assertEquals(
+    [m.samples, m.missingVersions, m.readErrors, m.latestVersion],
+    [1, 0, 1, 2],
+  );
+  assertEquals(m.currentIsLatest, false, "memory@2 failed to read");
+  assertEquals(result.json.healthy, null, "health now is unknown");
+  assert(
+    result.json.warnings.some((w) =>
+      w.includes("latest memory version could not be read")
+    ),
+  );
+  assertEquals(d.currentIsLatest, true);
   assertEquals(result.json.checks[2].recorded, false);
   assertStringIncludes(result.markdown, "# Host health history");
 });
@@ -454,4 +465,72 @@ Deno.test("records are held to the model schema; metadata times must be ISO", ()
   assertEquals(out.checks[1].series.at(-1)!.createdAt, null);
   assertEquals(out.checks[1].samples, 6);
   OutputSchema.parse(out);
+});
+
+Deno.test("an unreadable latest version never reports an older sample as now", () => {
+  const reads = { disk: { latestVersion: 6, missing: 0, readErrors: 1 } };
+  const out = buildHistory(FALLING, DEFAULTS, RUN, {}, [], reads);
+  const d = out.checks[1];
+  assertEquals([d.currentIsLatest, d.current!.version], [false, 5]);
+  assertEquals(out.healthy, null);
+  assertStringIncludes(renderHistory(out), "Healthy now: unknown");
+  // A known unhealthy check still makes the whole host unhealthy.
+  const mixed = buildHistory(
+    [...FALLING, workspace(1, 1)],
+    DEFAULTS,
+    RUN,
+    {},
+    [],
+    {
+      ...reads,
+      workspace: { latestVersion: 1, missing: 0, readErrors: 0 },
+    },
+  );
+  assertEquals(mixed.healthy, false);
+  // Stored but nothing readable is not "no record".
+  const none = buildHistory([], DEFAULTS, RUN, {}, [], reads);
+  assertEquals(none.checks[1].recorded, false);
+  assert(none.warnings.some((w) => w.includes("no version in the window")));
+  assertEquals(none.healthy, null);
+  OutputSchema.parse(none);
+});
+
+Deno.test("a falling slope past the date range is not called 'not falling'", () => {
+  const slow = [0, 1, 2].map((d) => ({
+    check: "disk",
+    version: d + 1,
+    createdAt: null,
+    content: {
+      checkedAt: new Date(T0 + d * 86_400_000).toISOString(),
+      host: "example-host",
+      check: "disk",
+      healthy: true,
+      facts: { totalBytes: 2048 * GiB, availableBytes: 1024 * GiB - d * 4096 },
+    },
+  }));
+  const md = renderHistory(buildHistory(slow, DEFAULTS, RUN, {}));
+  assertStringIncludes(md, "beyond the date range");
+  assert(!md.includes("not falling"));
+  const rising = [1, 2, 3].map((i) => disk(i, 40 + i));
+  assertStringIncludes(
+    renderHistory(buildHistory(rising, DEFAULTS, RUN, {})),
+    "not falling",
+  );
+});
+
+Deno.test("write order decides current, even when the host clock stepped back", () => {
+  const skewed = [disk(1, 50), disk(2, 49), {
+    ...disk(3, 5, false),
+    content: {
+      ...(disk(3, 5, false).content as Record<string, unknown>),
+      checkedAt: new Date(T0).toISOString(), // clock stepped back
+    },
+  }];
+  const d = buildHistory(skewed, DEFAULTS, RUN, {}).checks[1];
+  assertEquals(d.current!.version, 3);
+  assertEquals(d.current!.healthy, false);
+  assertEquals(d.span.from, new Date(T0).toISOString());
+  assertEquals(d.span.to, new Date(T0 + 2 * HOUR).toISOString());
+  assert(d.span.seconds! >= 0);
+  assertEquals(humanBytes(-23.4567), "−23 B");
 });
