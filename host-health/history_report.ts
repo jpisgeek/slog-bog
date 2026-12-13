@@ -505,7 +505,7 @@ export function buildHistory(
     // Write order (version) decides first, latest and current; a host clock
     // that stepped back cannot make an older version look current.
     series.sort((a, b) => a.version - b.version);
-    const first = series[0], last = series[series.length - 1];
+    const last = series[series.length - 1];
     const times = series.map((x) => ms(x.checkedAt));
     const spanMs = series.length
       ? Math.max(...times) - Math.min(...times)
