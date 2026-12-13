@@ -1,4 +1,4 @@
-import { z } from "npm:zod@4.6.7";
+import { z } from "npm:zod@4";
 
 // Read-only status for a Reachy Mini daemon HTTP API (port 8000).
 // The method sends GET requests to a fixed route list only. No route comes
@@ -30,7 +30,31 @@ export const BaseUrl = z.url({ protocol: /^https?$/ }).max(256).refine(
   },
   "Expected http(s)://host[:port] with no path, credentials, query or fragment",
 );
-const Config = z.strictObject({ baseUrl: BaseUrl });
+
+/** True for a loopback host name or address. */
+export function isLoopback(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "localhost" || host === "::1" ||
+    /^127(\.\d{1,3}){3}$/.test(host);
+}
+
+const Config = z.strictObject({
+  baseUrl: BaseUrl.describe(
+    "Daemon address: http(s)://host[:port], for example http://192.0.2.10:8000",
+  ),
+  // The daemon serves plain HTTP only. Plain HTTP to a host that is not
+  // loopback is refused unless the definition opts in here.
+  allowInsecureHttp: z.boolean().default(false).describe(
+    "Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)",
+  ),
+}).refine(
+  ({ baseUrl, allowInsecureHttp }) => {
+    const url = new URL(baseUrl);
+    return url.protocol === "https:" || allowInsecureHttp ||
+      isLoopback(url.hostname);
+  },
+  "Plain http:// to a host that is not loopback needs allowInsecureHttp: true",
+);
 
 // Swamp passes the definition's global arguments to the method arguments check
 // too, so this method takes no arguments of its own and must not reject
@@ -63,10 +87,38 @@ const AppState = z.enum([
 ]);
 const Version = z.string().regex(/^[0-9A-Za-z.+-]{1,32}$/);
 const AppName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/);
+const Text = z.string().max(MaxBytes);
 
+// Route reply shapes. Each names the fields this model reads, with their types;
+// other fields are allowed because the daemon adds fields between releases. A
+// reply that does not match its shape is a failed route ("malformed"), not a
+// successful read. Enum values the daemon adds later still match (they are
+// strings) and are stored as "unknown".
+const Replies = {
+  daemon: z.object({
+    state: z.string().max(64),
+    version: Text.nullable().optional(),
+    error: Text.nullable().optional(),
+  }),
+  appLock: z.object({ state: z.string().max(64) }),
+  motors: z.object({ mode: z.string().max(64) }),
+  // The daemon answers JSON null when no app runs.
+  app: z.union([
+    z.null(),
+    z.object({
+      state: z.string().max(64),
+      info: z.object({ name: Text }),
+      error: Text.nullable().optional(),
+    }),
+  ]),
+} as const;
+type Replies = { [K in RouteKey]: z.infer<(typeof Replies)[K]> };
+
+const Problem = z.enum(["none", "http", "network", "timeout", "malformed"]);
 const RouteResult = z.strictObject({
   ok: z.boolean(),
   httpStatus: z.number().int().min(100).max(599).nullable(),
+  problem: Problem,
 });
 
 /** The stored observation. Every field is a named scalar. */
@@ -101,12 +153,6 @@ function pick<T extends z.ZodType>(
   return result.success ? result.data : null;
 }
 
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
 function enumOr<T extends string>(
   schema: z.ZodType<T>,
   value: unknown,
@@ -116,28 +162,55 @@ function enumOr<T extends string>(
 }
 
 class RouteError extends Error {
-  constructor(readonly httpStatus: number | null) {
+  constructor(
+    readonly httpStatus: number | null,
+    readonly problem: z.infer<typeof Problem>,
+  ) {
     super("Reachy Mini route unavailable");
   }
 }
 
-/** GET one fixed route. Rejects redirects, non-JSON and bodies over MaxBytes. */
+/** Thrown when the caller cancels the run. Never stored as a route failure. */
+export class CancelledError extends Error {
+  constructor() {
+    super("Reachy Mini status cancelled");
+  }
+}
+
+/**
+ * GET one fixed route. Rejects redirects, non-JSON and bodies over MaxBytes.
+ * `signal` is the caller's cancellation signal; it is combined with the
+ * per-request timeout.
+ */
 export async function readRoute(
   baseUrl: string,
   path: string,
+  signal?: AbortSignal,
 ): Promise<{ httpStatus: number; body: unknown }> {
-  const response = await fetch(new URL(path, baseUrl), {
-    method: "GET",
-    headers: { accept: "application/json" },
-    credentials: "omit",
-    redirect: "error",
-    signal: AbortSignal.timeout(TimeoutMs),
-  });
+  const timeout = AbortSignal.timeout(TimeoutMs);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let response: Response;
+  try {
+    response = await fetch(new URL(path, baseUrl), {
+      method: "GET",
+      headers: { accept: "application/json" },
+      credentials: "omit",
+      redirect: "error",
+      signal: combined,
+    });
+  } catch {
+    if (signal?.aborted) throw new CancelledError();
+    throw new RouteError(null, timeout.aborted ? "timeout" : "network");
+  }
   const mediaType = response.headers.get("content-type")?.split(";")[0]
     .trim().toLowerCase();
-  if (!response.ok || !response.body || mediaType !== "application/json") {
+  if (!response.ok) {
     await response.body?.cancel();
-    throw new RouteError(response.status);
+    throw new RouteError(response.status, "http");
+  }
+  if (!response.body || mediaType !== "application/json") {
+    await response.body?.cancel();
+    throw new RouteError(response.status, "malformed");
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -148,10 +221,17 @@ export async function readRoute(
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MaxBytes) throw new RouteError(response.status);
+      if (size > MaxBytes) throw new RouteError(response.status, "malformed");
       body += decoder.decode(value, { stream: true });
     }
     body += decoder.decode();
+  } catch (error) {
+    if (signal?.aborted) throw new CancelledError();
+    if (error instanceof RouteError) throw error;
+    throw new RouteError(
+      response.status,
+      timeout.aborted ? "timeout" : "malformed",
+    );
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
@@ -159,37 +239,46 @@ export async function readRoute(
   try {
     return { httpStatus: response.status, body: JSON.parse(body) };
   } catch {
-    throw new RouteError(response.status);
+    throw new RouteError(response.status, "malformed");
   }
 }
 
-type Outcome = { ok: true; httpStatus: number; body: unknown } | {
-  ok: false;
-  httpStatus: number | null;
-};
+/** The result of one route: a validated reply, or why there is none. */
+export type Outcome<K extends RouteKey = RouteKey> =
+  | { ok: true; httpStatus: number; body: Replies[K] }
+  | {
+    ok: false;
+    httpStatus: number | null;
+    problem: Exclude<z.infer<typeof Problem>, "none">;
+  };
+type Outcomes = { [K in RouteKey]: Outcome<K> };
 
-/** Project the four route bodies onto the stored field allowlist. */
+/** Validate one route reply against its shape. A mismatch is "malformed". */
+export function validate<K extends RouteKey>(
+  key: K,
+  httpStatus: number,
+  body: unknown,
+): Outcome<K> {
+  const parsed = Replies[key].safeParse(body);
+  return parsed.success
+    ? { ok: true, httpStatus, body: parsed.data as Replies[K] }
+    : { ok: false, httpStatus, problem: "malformed" };
+}
+
+/** Project the four validated route replies onto the stored field allowlist. */
 export function project(
   baseUrl: string,
-  outcomes: Record<RouteKey, Outcome>,
+  outcomes: Outcomes,
   observedAt: string,
 ): Status {
-  const body = (key: RouteKey) => {
-    const outcome = outcomes[key];
-    return outcome.ok ? outcome.body : undefined;
-  };
-  const daemonOk = outcomes.daemon.ok;
-  const daemon = asObject(body("daemon"));
-  const lock = asObject(body("appLock"));
-  const motors = asObject(body("motors"));
-  // A null app status means no app runs. A non-object is unknown.
-  const appOk = outcomes.app.ok;
-  const appBody = body("app");
-  const app = asObject(appBody);
-  const appKnown = appOk && (appBody === null || app !== null);
+  const daemon = outcomes.daemon.ok ? outcomes.daemon.body : null;
+  const lock = outcomes.appLock.ok ? outcomes.appLock.body : null;
+  const motors = outcomes.motors.ok ? outcomes.motors.body : null;
+  const appKnown = outcomes.app.ok;
+  const app = outcomes.app.ok ? outcomes.app.body : null;
   const appState = app ? enumOr(AppState, app.state, "unknown") : null;
   // An app runs while it is starting, running or stopping. "done" and
-  // "error" are terminal. No app (null body) is false. Unknown is null.
+  // "error" are terminal. No app (null reply) is false. Unknown is null.
   const appRunning = !appKnown || appState === "unknown"
     ? null
     : appState !== null &&
@@ -200,6 +289,7 @@ export function project(
       return [key, {
         ok: outcome.ok,
         httpStatus: outcome.httpStatus,
+        problem: outcome.ok ? "none" : outcome.problem,
       }];
     }),
   ) as Status["routes"];
@@ -211,13 +301,13 @@ export function project(
       ? enumOr(DaemonState, daemon.state, "unknown")
       : "unknown",
     daemonVersion: pick(Version, daemon?.version),
-    daemonErrorPresent: daemonOk && daemon
+    daemonErrorPresent: daemon
       ? daemon.error !== null && daemon.error !== undefined
       : null,
     motorMode: motors ? enumOr(MotorMode, motors.mode, "unknown") : "unknown",
     appLockState: lock ? enumOr(LockState, lock.state, "unknown") : "unknown",
     appRunning,
-    appName: pick(AppName, asObject(app?.info)?.name),
+    appName: pick(AppName, app?.info.name),
     appState,
     appErrorPresent: appKnown
       ? app !== null && app.error !== null && app.error !== undefined
@@ -229,6 +319,7 @@ export function project(
 
 type StatusContext = {
   globalArgs: z.infer<typeof Config>;
+  signal?: AbortSignal;
   logger: { warning(message: string, properties: { route: string }): void };
   writeResource(spec: string, instance: string, data: Status): Promise<unknown>;
 };
@@ -261,30 +352,45 @@ export const model = {
         const { baseUrl } = ctx.globalArgs;
         const keys = Object.keys(StatusRoutes) as RouteKey[];
         const settled = await Promise.allSettled(
-          keys.map((key) => readRoute(baseUrl, StatusRoutes[key])),
+          keys.map((key) => readRoute(baseUrl, StatusRoutes[key], ctx.signal)),
         );
+        // A cancelled run stops here: it is not a route failure and writes nothing.
+        if (
+          ctx.signal?.aborted ||
+          settled.some((r) =>
+            r.status === "rejected" && r.reason instanceof CancelledError
+          )
+        ) {
+          throw new CancelledError();
+        }
         const outcomes = Object.fromEntries(keys.map((key, index) => {
           const result = settled[index];
-          if (result.status === "fulfilled") {
-            return [key, { ok: true, ...result.value }];
+          const outcome: Outcome = result.status === "fulfilled"
+            ? validate(key, result.value.httpStatus, result.value.body)
+            : result.reason instanceof RouteError
+            ? {
+              ok: false,
+              httpStatus: result.reason.httpStatus,
+              problem: result.reason.problem === "none"
+                ? "network"
+                : result.reason.problem,
+            }
+            : { ok: false, httpStatus: null, problem: "network" };
+          if (!outcome.ok) {
+            ctx.logger.warning("Reachy Mini status route failed: {route}", {
+              route: StatusRoutes[key],
+            });
           }
-          ctx.logger.warning("Reachy Mini status route failed: {route}", {
-            route: StatusRoutes[key],
-          });
-          const httpStatus = result.reason instanceof RouteError
-            ? result.reason.httpStatus
-            : null;
-          return [key, { ok: false, httpStatus }];
-        })) as Record<RouteKey, Outcome>;
+          return [key, outcome];
+        })) as Outcomes;
         if (!keys.some((key) => outcomes[key].ok)) {
           // Name only the HTTP status codes. A 400 often means the daemon's
           // trusted-host list rejects the host name in baseUrl.
           const codes = [
             ...new Set(
-              keys.map((key) => {
-                const outcome = outcomes[key];
-                return outcome.ok ? null : outcome.httpStatus;
-              }).filter((code) => code !== null),
+              keys.map((key) => outcomes[key].httpStatus).filter((code) =>
+                code !== null
+              ),
             ),
           ].sort();
           throw new Error(

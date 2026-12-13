@@ -1,7 +1,15 @@
 // Offline contract tests for the Reachy Mini read-only status model.
 // Run: deno test --allow-read reachy-mini/
 import { deepStrictEqual as equal, rejects } from "node:assert/strict";
-import { MaxBytes, model, project, StatusRoutes } from "./reachy_mini.ts";
+import {
+  CancelledError,
+  MaxBytes,
+  model,
+  type Outcome,
+  project,
+  StatusRoutes,
+  validate,
+} from "./reachy_mini.ts";
 
 const base = "http://192.0.2.10:8000/";
 const fixtureDir = new URL("./fixtures/", import.meta.url);
@@ -20,11 +28,15 @@ const recorded = {
 const { execute } = model.methods.status;
 type Context = Parameters<typeof execute>[1];
 
-function mockContext() {
+function mockContext(signal?: AbortSignal) {
   const writes: Parameters<Context["writeResource"]>[] = [];
   const warnings: string[] = [];
   const ctx: Context = {
-    globalArgs: model.globalArguments.parse({ baseUrl: base }),
+    globalArgs: model.globalArguments.parse({
+      baseUrl: base,
+      allowInsecureHttp: true,
+    }),
+    signal,
     logger: { warning: (_message, { route }) => warnings.push(route) },
     writeResource: (...args) => {
       writes.push(args);
@@ -71,10 +83,10 @@ const expectedIdle = {
   appState: null,
   appErrorPresent: false,
   routes: {
-    daemon: { ok: true, httpStatus: 200 },
-    appLock: { ok: true, httpStatus: 200 },
-    motors: { ok: true, httpStatus: 200 },
-    app: { ok: true, httpStatus: 200 },
+    daemon: { ok: true, httpStatus: 200, problem: "none" },
+    appLock: { ok: true, httpStatus: 200, problem: "none" },
+    motors: { ok: true, httpStatus: 200, problem: "none" },
+    app: { ok: true, httpStatus: 200, problem: "none" },
   },
 };
 
@@ -192,17 +204,16 @@ Deno.test("error text is reduced to a flag", async () => {
 });
 
 Deno.test("unknown enum values and unsafe strings become unknown or null", () => {
-  const ok = (body: unknown) => ({ ok: true as const, httpStatus: 200, body });
   const data = project(base, {
-    daemon: ok({
+    daemon: validate("daemon", 200, {
       state: "exploded",
       version: "1.0; rm -rf /",
       robot_name: "<script>",
       backend_status: "x",
     }),
-    appLock: ok({ state: "new_state" }),
-    motors: ok({ mode: 7 }),
-    app: ok({ info: { name: "a\u0000b" }, state: "weird" }),
+    appLock: validate("appLock", 200, { state: "new_state" }),
+    motors: validate("motors", 200, { mode: "new_mode" }),
+    app: validate("app", 200, { info: { name: "a\u0000b" }, state: "weird" }),
   }, "2026-12-12T00:00:00.000Z");
   equal(
     [
@@ -228,7 +239,7 @@ Deno.test("a failed route is recorded as unknown with its HTTP status; others st
   );
   const data = writes[0][2];
   equal(data.motorMode, "unknown");
-  equal(data.routes.motors, { ok: false, httpStatus: 503 });
+  equal(data.routes.motors, { ok: false, httpStatus: 503, problem: "http" });
   equal(data.reachable, true);
   equal(warnings, ["/api/motors/status"]);
 });
@@ -246,6 +257,7 @@ Deno.test("app route failure leaves app fields null, not 'no app'", async () => 
   equal([data.appRunning, data.appErrorPresent, data.routes.app], [null, null, {
     ok: false,
     httpStatus: null,
+    problem: "network",
   }]);
 });
 
@@ -297,7 +309,8 @@ Deno.test("redirects, non-JSON, and oversized bodies are route failures", async 
 
 Deno.test("baseUrl accepts host and port only", () => {
   const ok = (v: string) =>
-    model.globalArguments.safeParse({ baseUrl: v }).success;
+    model.globalArguments.safeParse({ baseUrl: v, allowInsecureHttp: true })
+      .success;
   equal(ok("http://robot.example.com:8000"), true);
   equal(ok("https://robot.example.com/"), true);
   for (
@@ -311,7 +324,11 @@ Deno.test("baseUrl accepts host and port only", () => {
     ]
   ) equal(ok(bad), false, bad);
   equal(
-    model.globalArguments.safeParse({ baseUrl: base, extra: 1 }).success,
+    model.globalArguments.safeParse({
+      baseUrl: base,
+      allowInsecureHttp: true,
+      extra: 1,
+    }).success,
     false,
   );
 });
@@ -356,13 +373,12 @@ Deno.test("every status route is a parameterless GET in the recorded daemon 1.16
 });
 
 Deno.test("appRunning follows the app state: terminal states are not running", () => {
-  const ok = (body: unknown) => ({ ok: true as const, httpStatus: 200, body });
-  const run = (state: unknown) =>
+  const run = (state: string) =>
     project(base, {
-      daemon: ok({}),
-      appLock: ok({}),
-      motors: ok({}),
-      app: ok({ info: { name: "x" }, state }),
+      daemon: validate("daemon", 200, { state: "running" }),
+      appLock: validate("appLock", 200, { state: "free" }),
+      motors: validate("motors", 200, { mode: "enabled" }),
+      app: validate("app", 200, { info: { name: "x" }, state }),
     }, "2026-12-12T00:00:00.000Z").appRunning;
   equal(
     ["starting", "running", "stopping", "done", "error", "weird"].map(run),
@@ -390,4 +406,85 @@ Deno.test("the body cap rejects valid JSON over MaxBytes and accepts it at MaxBy
   const at = mockContext();
   await withFetch(respond(MaxBytes), () => execute({}, at.ctx));
   equal(at.writes[0][2].motorMode, "disabled");
+});
+
+Deno.test("plain http needs allowInsecureHttp unless the host is loopback", () => {
+  const ok = (baseUrl: string, allowInsecureHttp?: boolean) =>
+    model.globalArguments.safeParse({ baseUrl, allowInsecureHttp }).success;
+  equal(ok("http://192.0.2.10:8000"), false);
+  equal(ok("http://192.0.2.10:8000", false), false);
+  equal(ok("http://192.0.2.10:8000", true), true);
+  equal(ok("https://robot.example.com"), true);
+  for (const host of ["localhost", "127.0.0.1", "[::1]"]) {
+    equal(ok(`http://${host}:8000`), true, host);
+  }
+  equal(
+    model.globalArguments.parse({ baseUrl: "https://robot.example.com" })
+      .allowInsecureHttp,
+    false,
+  );
+});
+
+Deno.test("a 200 reply that does not match its shape is malformed, not a successful read", async () => {
+  const { ctx, writes } = mockContext();
+  await withFetch(
+    fromRecorded({
+      "/api/daemon/status": {},
+      "/api/motors/status": { mode: 7 },
+      "/api/apps/current-app-status": { state: "running" },
+    }),
+    () => execute({}, ctx),
+  );
+  const data = writes[0][2];
+  equal(data.routes.daemon, {
+    ok: false,
+    httpStatus: 200,
+    problem: "malformed",
+  });
+  equal(data.routes.motors, {
+    ok: false,
+    httpStatus: 200,
+    problem: "malformed",
+  });
+  equal(data.routes.app, { ok: false, httpStatus: 200, problem: "malformed" });
+  equal(data.routes.appLock, { ok: true, httpStatus: 200, problem: "none" });
+  equal(
+    [
+      data.daemonState,
+      data.daemonErrorPresent,
+      data.motorMode,
+      data.appRunning,
+    ],
+    ["unknown", null, "unknown", null],
+  );
+  const all: Outcome = validate("daemon", 200, []);
+  equal(all, { ok: false, httpStatus: 200, problem: "malformed" });
+});
+
+Deno.test("all routes malformed throws and writes nothing", async () => {
+  const { ctx, writes } = mockContext();
+  await rejects(
+    withFetch(
+      () => Response.json({ unexpected: true }),
+      () => execute({}, ctx),
+    ),
+    /All Reachy Mini status routes failed \(HTTP 200\)/,
+  );
+  equal(writes, []);
+});
+
+Deno.test("caller cancellation is passed to fetch and reported as cancellation", async () => {
+  const controller = new AbortController();
+  const { ctx, writes } = mockContext(controller.signal);
+  let seen: AbortSignal | undefined;
+  await rejects(
+    withFetch((_url, init) => {
+      seen = init?.signal ?? undefined;
+      controller.abort();
+      return Promise.reject(new DOMException("aborted", "AbortError"));
+    }, () => execute({}, ctx)),
+    (error: Error) => error instanceof CancelledError,
+  );
+  equal(seen?.aborted, true);
+  equal(writes, []);
 });

@@ -20,9 +20,10 @@ swamp extension pull @jpisgeek/reachy-mini
 
 ### Arguments
 
-| argument  | type   | required | default | description |
-| --------- | ------ | -------- | ------- | ----------- |
-| `baseUrl` | string | yes      |         |             |
+| argument            | type    | required | default | description                                                                      |
+| ------------------- | ------- | -------- | ------- | -------------------------------------------------------------------------------- |
+| `baseUrl`           | string  | yes      |         | Daemon address: http(s)://host[:port], for example http://192.0.2.10:8000        |
+| `allowInsecureHttp` | boolean | no       | `false` | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only) |
 
 ### Methods
 
@@ -42,9 +43,11 @@ No arguments.
 
 ```yaml
 # swamp model create @jpisgeek/reachy-mini robot \
-#   --global-arg baseUrl=http://192.0.2.10:8000 --json
+#   --global-arg baseUrl=http://192.0.2.10:8000 \
+#   --global-arg allowInsecureHttp=true --json
 globalArguments:
   baseUrl: http://192.0.2.10:8000 # the robot's address and daemon port
+  allowInsecureHttp: true # the daemon serves plain HTTP only
 # swamp model method run robot status
 # Read it back:
 #   data.latest("robot", "status").attributes.daemonState
@@ -59,22 +62,34 @@ the method fails, writes nothing, and its error names only the HTTP status
 codes, for example `(HTTP 400)`.
 
 A route that fails while others succeed is recorded per route (`ok`,
-`httpStatus`), and its fields become `unknown` or `null` rather than a guess.
-`appRunning` is true while an app is starting, running or stopping, false for
-`done`, `error` or no app, and null when the app route failed or returned an
-unknown state. A `free` app lock means no managed app holds the robot; it does
-not prove the robot is idle, because direct SDK clients do not take the lock.
+`httpStatus`, `problem`: `http`, `network`, `timeout` or `malformed`), and its
+fields become `unknown` or `null` rather than a guess. A 200 reply that does not
+have the fields and types this model reads counts as `malformed`, not as a
+successful read. A cancelled run writes nothing. `appRunning` is true while an
+app is starting, running or stopping, false for `done`, `error` or no app, and
+null when the app route failed or returned an unknown state. A `free` app lock
+means no managed app holds the robot; it does not prove the robot is idle,
+because direct SDK clients do not take the lock.
 
 Tested against daemon 1.16.0, whose OpenAPI is pinned in the tests. Enum values
 the daemon adds later are stored as `unknown`.
 
 ## Security
 
+**Plain HTTP is an explicit opt-in.** The Reachy Mini daemon serves plain HTTP
+only and has no authentication. A plain `http://` `baseUrl` to a host that is
+not loopback is refused unless the definition sets `allowInsecureHttp: true`
+(default `false`). With it set, anyone on that network can read or alter the
+status replies in transit; no credentials are sent, so none can leak. Set it
+only for a network you control. `https://` (for example through a TLS proxy you
+run) needs no opt-in.
+
 The daemon API has no authentication, so this model sends no credentials:
 requests omit them, reject redirects, time out after 5 seconds, accept only
 `application/json`, and stop reading at 64 KiB. `baseUrl` must be
 `http(s)://host[:port]` with no path, user info, query or fragment. The route
-list is fixed in code; no argument selects a route.
+list is fixed in code; no argument selects a route. Each request honours the
+run's cancellation signal as well as its own timeout.
 
 Only these GET routes are called: `/api/daemon/status`,
 `/api/daemon/robot-app-lock-status`, `/api/motors/status`,
@@ -90,6 +105,12 @@ error text are dropped before anything is stored; errors become a boolean flag.
 Response bodies are never logged. Strings that are stored (version, app name)
 are checked against a narrow character pattern and stored as null when they do
 not match.
+
+**Stored values can identify your network or you.** `baseUrl` holds the robot's
+address (often a private IP address and port), and `appName` holds the name of
+the app the robot runs, which can name a private project or a person. Status
+records are kept for 30 days (up to 200 versions). Review them before you share
+or publish exported Swamp data.
 
 See [SECURITY.md](https://github.com/jpisgeek/slog-bog/blob/main/SECURITY.md)
 for the release gates every version passes before it reaches the registry.
