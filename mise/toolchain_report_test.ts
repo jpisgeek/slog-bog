@@ -805,3 +805,52 @@ Deno.test("ERROR_CODES matches the codes mise.ts can write", async () => {
   }
   assertEquals([...ERROR_CODES].sort(), [...codes].sort());
 });
+
+Deno.test("records missing a field or carrying extra ones are invalid, never defaulted", () => {
+  const partial = { ...node("alpha") } as Record<string, unknown>;
+  delete partial.degraded;
+  const out = buildToolchain(
+    [
+      rec("node", partial),
+      rec("node", { ...node("beta"), injected: "x" }),
+      rec("tool", { ...tool("alpha", "node", "22.0.0"), drift: ["bogus"] }),
+    ],
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(out.hosts, []);
+  assertEquals(out.tools, []);
+  assertEquals(out.invalidRecords.length, 3);
+});
+
+Deno.test("credential-shaped or control-character values make a record invalid and unquoted", () => {
+  const out = buildToolchain(
+    [
+      rec("node", node("alpha")),
+      rec(
+        "tool",
+        tool("alpha", "node", "22.0.0", {
+          sourcePath: "https://reader:fixture-password@example.com/x",
+        }),
+      ),
+      rec("tool", tool("alpha", "evil\u001b[31m", "1.0.0")),
+    ],
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(out.tools, []);
+  assertEquals(out.invalidRecords.length, 2);
+  const text = JSON.stringify(out) + renderToolchain(out);
+  assert(!text.includes("fixture-password"));
+  assert(!text.includes("\u001b"));
+});
+
+Deno.test("record times that are not ISO 8601 become null", () => {
+  const out = buildToolchain(
+    [{ ...rec("node", node("alpha")), createdAt: "yesterday" }],
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(out.hosts[0].record.createdAt, null);
+  assertEquals(out.newestRecordAt, null);
+});

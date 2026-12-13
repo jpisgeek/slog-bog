@@ -28,6 +28,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { safeRemoteString } from "./mise.ts";
 
 /** Registered report name. */
 export const REPORT_NAME = "@jpisgeek/mise/toolchain";
@@ -502,51 +503,79 @@ const FAILURE_KINDS = new Set(["notfound", "failed", "unparseable"]);
 const SUBCOMMANDS = new Set(["config", "outdated", "trust", "version"]);
 const TRANSPORTS = new Set(["local", "ssh"]);
 
-const NodeIn = z.looseObject({
+// Input schemas are strict copies of the model's own resource schemas. A
+// stored record that does not match, or that is missing a field, is invalid:
+// no field is filled with a default that could read as healthy. The one
+// default is the model's own: a row without a stale marker is stale.
+const DriftIn = z.enum(DRIFT_ORDER);
+
+const NodeIn = z.strictObject({
   name: z.string(),
   measured: z.boolean(),
   degraded: z.boolean(),
-  failedSubcommands: z.array(z.string()).default([]),
-  droppedEntries: z.number().int().nullable().default(null),
-  failureKind: z.string().nullable().default(null),
+  failedSubcommands: z.array(z.string()),
+  droppedEntries: z.number().int().nullable(),
+  failureKind: z.string().nullable(),
   transport: z.string(),
-  error: z.string().nullable().default(null),
-  errorDetail: z.string().nullable().default(null),
-  miseVersion: z.string().nullable().default(null),
-  dir: z.string().nullable().default(null),
-  configCount: z.number().int().nullable().default(null),
-  toolCount: z.number().int().nullable().default(null),
-  drift: z.array(z.string()).default([]),
+  error: z.string().nullable(),
+  errorDetail: z.string().nullable(),
+  miseVersion: z.string().nullable(),
+  dir: z.string().nullable(),
+  configCount: z.number().int().nullable(),
+  toolCount: z.number().int().nullable(),
+  drift: z.array(DriftIn),
 });
 
-const ToolIn = z.looseObject({
+const ToolIn = z.strictObject({
   node: z.string(),
   stale: z.boolean().default(true),
   tool: z.string(),
-  requestedVersion: z.string().nullable().default(null),
-  resolvedVersion: z.string().nullable().default(null),
-  installPath: z.string().nullable().default(null),
-  sourceType: z.string().nullable().default(null),
-  sourcePath: z.string().nullable().default(null),
+  requestedVersion: z.string().nullable(),
+  resolvedVersion: z.string().nullable(),
+  installPath: z.string().nullable(),
+  sourceType: z.string().nullable(),
+  sourcePath: z.string().nullable(),
   installed: z.boolean(),
   active: z.boolean(),
-  outdated: z.boolean().nullable().default(null),
-  latestVersion: z.string().nullable().default(null),
-  drift: z.array(z.string()).default([]),
+  outdated: z.boolean().nullable(),
+  latestVersion: z.string().nullable(),
+  drift: z.array(DriftIn),
 });
 
-const ConfigIn = z.looseObject({
+const ConfigIn = z.strictObject({
   node: z.string(),
   stale: z.boolean().default(true),
-  degraded: z.boolean().default(false),
+  degraded: z.boolean(),
   path: z.string(),
-  trusted: z.boolean().nullable().default(null),
-  toolsDeclared: z.array(z.string()).default([]),
-  toolsInEffect: z.array(z.string()).default([]),
-  toolsNotInEffect: z.array(z.string()).default([]),
+  trusted: z.boolean().nullable(),
+  toolsDeclared: z.array(z.string()),
+  toolsInEffect: z.array(z.string()),
+  toolsNotInEffect: z.array(z.string()),
 });
 
-const SummaryIn = Summary.omit({ record: true });
+/** Control, format, surrogate and line/paragraph separator characters. */
+const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
+
+/**
+ * Screen every string in stored content the way the model screens what it
+ * writes: no control characters, and nothing credential-shaped (the model's
+ * own safeRemoteString). A record with any value that fails is invalid and
+ * is never quoted.
+ */
+export function screened(content: unknown): boolean {
+  if (typeof content === "string") {
+    return !UNSAFE_TEXT.test(content) && safeRemoteString(content) !== null;
+  }
+  if (Array.isArray(content)) return content.every(screened);
+  if (content && typeof content === "object") {
+    return Object.entries(content).every(([k, v]) =>
+      screened(k) && screened(v)
+    );
+  }
+  return true;
+}
+
+const SummaryIn = Summary.omit({ record: true }).strict();
 
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -620,6 +649,20 @@ export function buildToolchain(
     );
   }
 
+  // Screen before anything reads a record: an unscreened record is invalid
+  // and only its (shortened) name is reported.
+  const usable: StoredRecord[] = [];
+  for (const r of records) {
+    if (screened(r.content) && screened(r.dataName)) usable.push(r);
+    else {
+      out.invalidRecords.push({
+        dataName: shapeName(r.dataName, r.specName, options.paths, false),
+        version: r.version,
+        specName: safe(r.specName),
+      });
+    }
+  }
+
   const keepStale = options.stale === "include";
   let staleRows = 0;
   // Fresh rows per host, counted before the stale option filters anything,
@@ -633,7 +676,7 @@ export function buildToolchain(
   // last swept (a targeted run deletes nothing), so it is not current.
   const hostSwept = new Map<string, string>();
   const hostNames = new Set<string>();
-  for (const r of records) {
+  for (const r of usable) {
     if (r.specName !== "node") continue;
     const p = NodeIn.safeParse(r.content);
     if (!p.success) continue;
@@ -651,15 +694,20 @@ export function buildToolchain(
     const host = hostSwept.get(node), row = r.tags?.sweptAt;
     return !stale && host !== undefined && row !== undefined && row !== host;
   };
-  for (const r of records) {
+  for (const r of usable) {
+    // Record times come from datastore metadata; only ISO 8601 passes.
+    const createdAt = typeof r.createdAt === "string" &&
+        z.iso.datetime().safeParse(r.createdAt).success
+      ? r.createdAt
+      : null;
     const record = {
       dataName: shapeName(r.dataName, r.specName, options.paths, true),
       version: r.version,
-      createdAt: r.createdAt,
+      createdAt,
     };
     if (
-      r.createdAt && (!out.newestRecordAt || r.createdAt > out.newestRecordAt)
-    ) out.newestRecordAt = r.createdAt;
+      createdAt && (!out.newestRecordAt || createdAt > out.newestRecordAt)
+    ) out.newestRecordAt = createdAt;
     const invalid = () =>
       out.invalidRecords.push({
         dataName: shapeName(r.dataName, r.specName, options.paths, false),
