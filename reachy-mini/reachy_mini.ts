@@ -116,8 +116,10 @@ const Config = z.strictObject({
   // Identity pin against address drift (not cryptographic proof: the daemon
   // has no authentication and can be spoofed on the LAN). Required when
   // writes are enabled; status works without it.
-  expectedHardwareId: HardwareId.optional().describe(
-    "The robot's hardware_id (GET /api/daemon/hardware-id). Required when writesEnabled is true",
+  // Sensitive: Swamp refuses a literal value and masks it in output, so it
+  // comes from a vault expression.
+  expectedHardwareId: HardwareId.meta({ sensitive: true }).optional().describe(
+    "The robot's hardware_id (GET /api/daemon/hardware-id), from a vault expression. Required when writesEnabled is true",
   ),
 }).refine(
   ({ writesEnabled, expectedHardwareId }) =>

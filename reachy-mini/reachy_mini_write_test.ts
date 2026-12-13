@@ -1,6 +1,7 @@
 // Offline contract tests for the gated write methods.
 // Run: deno test --allow-read reachy-mini/
 import { deepStrictEqual as equal, rejects } from "node:assert/strict";
+import { z } from "npm:zod@4";
 import {
   checkGate,
   GateError,
@@ -1217,4 +1218,12 @@ Deno.test("the 2026.12.12.1 to 2026.12.12.2 upgrade is a no-op and old arguments
   equal(upgraded, old);
   const parsed = model.globalArguments.parse(upgraded);
   equal([parsed.writesEnabled, parsed.allowedWrites], [false, []]);
+});
+
+Deno.test("expectedHardwareId is marked sensitive", () => {
+  const schema = z.toJSONSchema(model.globalArguments, { io: "input" }) as {
+    properties: Record<string, Record<string, unknown>>;
+  };
+  equal(schema.properties.expectedHardwareId.sensitive, true);
+  equal(schema.properties.baseUrl.sensitive, undefined);
 });

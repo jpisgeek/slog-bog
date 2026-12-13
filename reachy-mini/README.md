@@ -23,13 +23,13 @@ swamp extension pull @jpisgeek/reachy-mini
 
 ### Arguments
 
-| argument             | type            | required | default | description                                                                                |
-| -------------------- | --------------- | -------- | ------- | ------------------------------------------------------------------------------------------ |
-| `baseUrl`            | string          | yes      |         | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address           |
-| `allowInsecureHttp`  | boolean         | no       | `false` | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)           |
-| `writesEnabled`      | boolean         | no       | `false` | Master switch for move, moveStop and setMotorMode. Off by default                          |
-| `allowedWrites`      | array of string | no       | `[]`    | Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled                   |
-| `expectedHardwareId` | string          | no       |         | The robot's hardware_id (GET /api/daemon/hardware-id). Required when writesEnabled is true |
+| argument             | type            | required | default | description                                                                                                         |
+| -------------------- | --------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------- |
+| `baseUrl`            | string          | yes      |         | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address                                    |
+| `allowInsecureHttp`  | boolean         | no       | `false` | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)                                    |
+| `writesEnabled`      | boolean         | no       | `false` | Master switch for move, moveStop and setMotorMode. Off by default                                                   |
+| `allowedWrites`      | array of string | no       | `[]`    | Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled                                            |
+| `expectedHardwareId` | string          | no       |         | The robot's hardware_id (GET /api/daemon/hardware-id), from a vault expression. Required when writesEnabled is true |
 
 ### Methods
 
@@ -92,11 +92,12 @@ globalArguments:
 #
 # Writes are off by default. To allow a wake and sleep cycle:
 #   writesEnabled: true
-#   expectedHardwareId: <your robot's hardware_id>   # required with writes
+#   # required with writes; sensitive, so it must come from a vault:
+#   expectedHardwareId: ${{ vault.get('myvault', 'Reachy Mini/hardware_id') }}
 #   allowedWrites: [setMotorMode:enabled, move:wake_up, move:goto_sleep,
 #                   setMotorMode:disabled, moveStop]
 # Read the hardware_id once from the robot (it stays the same across
-# reboots and OS reinstalls):
+# reboots and OS reinstalls) and store it in that vault:
 #   curl http://<robot-ip>:8000/api/daemon/hardware-id
 # Each run passes the same entry as its approval. Watch the robot.
 # 1. Motors first (a move is refused while the motors are off):
@@ -246,8 +247,10 @@ allowlist, so do not use personal or private names. Status records are kept for
 them before you share or publish exported Swamp data.
 
 **Identity pin.** With `writesEnabled: true`, `expectedHardwareId` is required.
-Every write method (`move`, `moveStop`, `setMotorMode`, the off switch included)
-first reads `/api/daemon/status` and refuses unless the reply is a daemon status
+It is a sensitive argument: Swamp refuses a literal value, so set it with a
+vault expression (`${{ vault.get(...) }}`), and output shows it as `***`. Every
+write method (`move`, `moveStop`, `setMotorMode`, the off switch included) first
+reads `/api/daemon/status` and refuses unless the reply is a daemon status
 (`type: daemon_status`) whose `hardware_id` equals `expectedHardwareId`. A
 missing `hardware_id` refuses too. This pins writes to one robot if its address
 moves to another device; it is not cryptographic proof, because the daemon has

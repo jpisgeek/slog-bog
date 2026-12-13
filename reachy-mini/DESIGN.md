@@ -50,11 +50,11 @@ trade-offs below are accepted.
    request is sent, cancellation does not abandon it; it finishes within its
    5-second timeout.
 4. **Address plus hardware_id pin, no cryptographic identity** (operator
-   decision, 2026-12-13 UTC). Writes need `expectedHardwareId`; every write
-   checks that the daemon status is `type: daemon_status` with that
-   `hardware_id`. It guards against address drift, not against a spoofing device
-   on the LAN. Records keep only `identityPinned: true`; nothing derived from
-   the value is stored.
+   decision, 2026-12-13 UTC). Writes need `expectedHardwareId` (a sensitive,
+   vault-sourced argument); every write checks that the daemon status is
+   `type: daemon_status` with that `hardware_id`. It guards against address
+   drift, not against a spoofing device on the LAN. Records keep only
+   `identityPinned: true`; nothing derived from the value is stored.
 
 ## Write methods
 

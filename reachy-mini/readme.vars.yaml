@@ -21,11 +21,12 @@ example: |
   #
   # Writes are off by default. To allow a wake and sleep cycle:
   #   writesEnabled: true
-  #   expectedHardwareId: <your robot's hardware_id>   # required with writes
+  #   # required with writes; sensitive, so it must come from a vault:
+  #   expectedHardwareId: ${{ vault.get('myvault', 'Reachy Mini/hardware_id') }}
   #   allowedWrites: [setMotorMode:enabled, move:wake_up, move:goto_sleep,
   #                   setMotorMode:disabled, moveStop]
   # Read the hardware_id once from the robot (it stays the same across
-  # reboots and OS reinstalls):
+  # reboots and OS reinstalls) and store it in that vault:
   #   curl http://<robot-ip>:8000/api/daemon/hardware-id
   # Each run passes the same entry as its approval. Watch the robot.
   # 1. Motors first (a move is refused while the motors are off):
@@ -186,7 +187,9 @@ security: >-
 
 
   **Identity pin.** With `writesEnabled: true`, `expectedHardwareId` is
-  required. Every write method (`move`, `moveStop`, `setMotorMode`, the off
+  required. It is a sensitive argument: Swamp refuses a literal value, so set
+  it with a vault expression (`${{ vault.get(...) }}`), and output shows it as
+  `***`. Every write method (`move`, `moveStop`, `setMotorMode`, the off
   switch included) first reads `/api/daemon/status` and refuses unless the
   reply is a daemon status (`type: daemon_status`) whose `hardware_id`
   equals `expectedHardwareId`. A missing `hardware_id` refuses too. This
