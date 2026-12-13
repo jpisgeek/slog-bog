@@ -217,7 +217,7 @@ export function createSystemStatsModel(
 ) {
   return {
     type: "@jpisgeek/fleet-status-monitoring/system",
-    version: "2026.11.09.1",
+    version: "2026.12.12.1",
     description:
       "Observe and normalize bounded system statistics through native OS APIs and versioned official SSH evidence; no subprocesses",
     globalArguments: Globals,
@@ -240,7 +240,7 @@ export function createSystemStatsModel(
       probe: {
         description:
           "Observe the serve host through native read-only OS APIs; startup data disk only",
-        arguments: z.strictObject({}),
+        arguments: z.object({}),
         execute: async (_args: unknown, ctx: Context) => {
           ctx.logger.info(
             "Starting native fleet probe for {behavior}",
@@ -282,7 +282,7 @@ export function createSystemStatsModel(
       collect: {
         description:
           "Collect local counters and normalize only results from the current fleet scan",
-        arguments: z.strictObject({}),
+        arguments: z.object({}),
         execute: async (_args: unknown, ctx: Context) => {
           const globals = Globals.parse(ctx.globalArgs);
           ctx.logger.info(
@@ -376,7 +376,7 @@ export function createSystemStatsModel(
 export const model = {
   ...createSystemStatsModel(),
   type: "@jpisgeek/fleet-status-monitoring/system",
-  version: "2026.11.09.1",
+  version: "2026.12.12.1",
 };
 
 /** Optional fixed remote probe source; not executed by this behavior. */

@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@jpisgeek/fleet-status-monitoring"
-version: 2026.11.09.1
+version: 2026.12.12.1
 description: >
   Fleet Status Monitoring: normalize versioned system probes, distinguish fresh
   health from access and coverage gaps, and render a filterable report with an

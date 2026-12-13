@@ -247,6 +247,26 @@ Deno.test("strict policy and global arguments reject misspelled keys", () => {
     }).success,
   );
 });
+Deno.test("method arguments accept the global arguments swamp passes with them", () => {
+  // swamp validates method arguments together with the definition's global
+  // arguments, so a strict empty schema rejects every run.
+  const reportGlobals = {
+    sourceBehavior: "fleet-counters",
+    policy: {},
+    view: {},
+    coverageNotes: [],
+  };
+  const collectorGlobals = {
+    cycleBehavior: "fleet-health",
+    targets: [],
+  };
+  check(model.methods.begin.arguments.safeParse(reportGlobals).success);
+  check(model.methods.render.arguments.safeParse(reportGlobals).success);
+  check(collector.methods.probe.arguments.safeParse(collectorGlobals).success);
+  check(
+    collector.methods.collect.arguments.safeParse(collectorGlobals).success,
+  );
+});
 Deno.test("the explicit report projection removes sourceHost only and preserves version and enums", () => {
   const t = fixture(),
     source = { ...t.observations.systems[0], sourceHost: "example-host" };

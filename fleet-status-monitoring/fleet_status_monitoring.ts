@@ -191,7 +191,7 @@ export function summarize(
 export function createFleetModel(renderer: typeof renderFleet = renderFleet) {
   return {
     type: "@jpisgeek/fleet-status-monitoring",
-    version: "2026.11.09.1",
+    version: "2026.12.12.1",
     description:
       "Fleet health policy, OS coverage and a readable versioned HTML dashboard snapshot",
     globalArguments: Globals,
@@ -223,7 +223,7 @@ export function createFleetModel(renderer: typeof renderFleet = renderFleet) {
     methods: {
       begin: {
         description: "Start a new scan identity before transport collection",
-        arguments: z.strictObject({}),
+        arguments: z.object({}),
         execute: async (_a: unknown, ctx: Context) => {
           ctx.logger.info(
             "Starting fleet scan for {behavior}",
@@ -243,7 +243,7 @@ export function createFleetModel(renderer: typeof renderFleet = renderFleet) {
       render: {
         description:
           "Assess current scan evidence and render a human-readable fleet snapshot",
-        arguments: z.strictObject({}),
+        arguments: z.object({}),
         execute: async (_a: unknown, ctx: Context) => {
           const globals = Globals.parse(ctx.globalArgs);
           ctx.logger.info(
@@ -315,7 +315,7 @@ export function createFleetModel(renderer: typeof renderFleet = renderFleet) {
 export const model = {
   ...createFleetModel(),
   type: "@jpisgeek/fleet-status-monitoring",
-  version: "2026.11.09.1",
+  version: "2026.12.12.1",
 };
 
 /** Existing-host integration; neither export starts a server. */
