@@ -10,7 +10,7 @@ drive the robot, and they are off until you turn them on: each needs
 `writesEnabled: true`, the exact entry in `allowedWrites`, and
 `approved=<that entry>` on every run.
 
-**Version** `2026.12.12.2` · **License** MIT · **Source**
+**Version** `2026.12.12.3` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/reachy-mini
 
 ## Install
@@ -23,13 +23,20 @@ swamp extension pull @jpisgeek/reachy-mini
 
 ### Arguments
 
-| argument             | type            | required | default | description                                                                                                         |
-| -------------------- | --------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------- |
-| `baseUrl`            | string          | yes      |         | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address                                    |
-| `allowInsecureHttp`  | boolean         | no       | `false` | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)                                    |
-| `writesEnabled`      | boolean         | no       | `false` | Master switch for move, moveStop and setMotorMode. Off by default                                                   |
-| `allowedWrites`      | array of string | no       | `[]`    | Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled                                            |
-| `expectedHardwareId` | string          | no       |         | The robot's hardware_id (GET /api/daemon/hardware-id), from a vault expression. Required when writesEnabled is true |
+| argument              | type            | required | default        | description                                                                                                         |
+| --------------------- | --------------- | -------- | -------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `baseUrl`             | string          | yes      |                | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address                                    |
+| `allowInsecureHttp`   | boolean         | no       | `false`        | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)                                    |
+| `writesEnabled`       | boolean         | no       | `false`        | Master switch for move, moveStop and setMotorMode. Off by default                                                   |
+| `allowedWrites`       | array of string | no       | `[]`           | Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled                                            |
+| `expectedHardwareId`  | string          | no       |                | The robot's hardware_id (GET /api/daemon/hardware-id), from a vault expression. Required when writesEnabled is true |
+| `phrases`             | object          | no       | `{}`           | Phrases speak may say: key ([a-z0-9_], up to 32) to text (up to 200 printable characters)                           |
+| `speechVoices`        | array of string | no       | `["Samantha"]` | Allowed macOS voices for speak                                                                                      |
+| `speechVoice`         | string          | no       | `"Samantha"`   | The macOS voice speak uses; must be in speechVoices and installed                                                   |
+| `quietHours`          | object          | no       |                | Quiet hours for speak, e.g. { start: 22:00, end: 08:00, timeZone: America/New_York }                                |
+| `quietHours.start`    | string          | yes      |                |                                                                                                                     |
+| `quietHours.end`      | string          | yes      |                |                                                                                                                     |
+| `quietHours.timeZone` | string          | yes      |                |                                                                                                                     |
 
 ### Methods
 
@@ -70,12 +77,27 @@ allowedWrites and approved=setMotorMode:<mode>
 | `mode`     | `enabled` \| `disabled` \| `gravity_compensation` | yes      |         |             |
 | `approved` | string                                            | yes      |         |             |
 
+#### `speak`
+
+Gated: say one phrase from the definition's phrases with macOS say. Needs
+writesEnabled, speak:<key> in allowedWrites and approved=speak:<key> (in quiet
+hours: quietHoursOverride=true and speak:<key>:quiet-hours)
+
+| argument             | type    | required | default | description |
+| -------------------- | ------- | -------- | ------- | ----------- |
+| `phrase`             | string  | yes      |         |             |
+| `approved`           | string  | yes      |         |             |
+| `quietHoursOverride` | boolean | no       | `false` |             |
+
 ### Data written
 
-| resource | lifetime | fields                                                                                                                                                                                    | description                                                                                                           |
-| -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `status` | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt` | Allowlisted scalar status fields from one status read                                                                 |
-| `action` | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`         | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop |
+| resource      | lifetime | fields                                                                                                                                                                                                       | description                                                                                                           |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `status`      | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt`                    | Allowlisted scalar status fields from one status read                                                                 |
+| `speech`      | 90d      | `phraseKey`, `engine`, `voice`, `outcome`, `cacheHit`, `requestSent`, `httpStatuses`, `uploadedName`, `deletedOwnedFiles`, `audioSeconds`, `identityPinned`, `quietHoursOverride`, `startedAt`, `finishedAt` | One speak attempt: pending, then its outcome. Phrase key only, never text or audio                                    |
+| `speakBudget` | infinite | `windowStart`, `count`, `lastStartedAt`                                                                                                                                                                      | Durable speak rate limit and hourly budget                                                                            |
+| `soundLedger` | infinite | `salt`, `robotTag`, `entries`                                                                                                                                                                                | Sound files this definition uploaded to the pinned robot (salted HMAC robot tag; no hardware_id)                      |
+| `action`      | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                            | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop |
 
 ## Example
 
@@ -115,6 +137,16 @@ globalArguments:
 #   swamp model method run robot setMotorMode --input mode=disabled \
 #     --input approved=setMotorMode:disabled
 #   swamp model method run robot status
+#
+# Speak (macOS host): fixed phrases only, one approval per phrase.
+#   phrases:
+#     backup_done: Backup finished.
+#   speechVoices: [Samantha]
+#   speechVoice: Samantha
+#   quietHours: { start: "22:00", end: "08:00", timeZone: America/New_York }
+#   allowedWrites: [..., speak:backup_done]
+#   swamp model method run robot speak --input phrase=backup_done \
+#     --input approved=speak:backup_done
 ```
 
 ## Caveats
@@ -147,6 +179,36 @@ contents are not read, not stored and not treated as checked. Enum values the
 daemon adds later are stored as `unknown`.
 
 ## Security
+
+**Speak.** `speak` says one phrase from the definition's `phrases` map (keys
+`[a-z0-9_]` up to 32 characters; texts up to 200 printable characters). There is
+no free text. It needs `speak:<key>` in `allowedWrites` and
+`approved=speak:<key>`, plus the identity pin. Inside `quietHours` it also needs
+`quietHoursOverride=true`, the entry `speak:<key>:quiet-hours` and that
+approval. It runs at most once per 15 s and 30 times per hour; that budget is
+stored before anything is uploaded and fails closed. It refuses unless the
+daemon is running and its media is available. Synthesis uses macOS
+`/usr/bin/say` on the Swamp host (macOS only): the text goes through a 0600 file
+in a private temp folder, never through process arguments, with an empty
+environment and a 10 s timeout. The voice must be in `speechVoices` and
+installed (`say` silently falls back to its default voice for unknown names, so
+the model checks). The WAV is checked before upload (PCM 16-bit, 16-48 kHz, at
+most 30 s and 2 MiB, not silent); the daemon itself does not enforce a size
+limit. It is uploaded under a generated name (`swamp-<16 hex>.wav` or
+`swamp-<16 hex>-<8 hex>.wav`) and played by that name; no daemon path is ever
+sent. Before playing, `speak` always disables the daemon's audio-driven head
+wobble, so speech never moves the head (with motors enabled this can let small
+speech offsets settle). A ledger in Swamp data records which files this
+definition uploaded to the pinned robot, bound by a salted HMAC of the
+hardware_id (never the value); cached phrases play without a new upload, at most
+20 owned files are kept, and files the ledger does not own are never replaced or
+deleted. Speak records hold the phrase key, voice, outcome (`played`,
+`synthesis-failed`, `upload-failed`, `uploaded-not-played`, `play-failed`,
+`wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`), HTTP
+codes and duration, never the text or audio; nothing is replayed automatically.
+`played` means the daemon accepted the sound, not that it was heard. A device on
+the robot's network could replace an owned file before it plays; this sits
+inside the accepted address-plus-pin trust boundary.
 
 **Writes are gated and off by default.** `move`, `moveStop` and `setMotorMode`
 refuse to send anything unless `writesEnabled` is true, the exact write is

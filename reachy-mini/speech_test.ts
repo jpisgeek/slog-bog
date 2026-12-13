@@ -1,0 +1,637 @@
+// Offline tests for the speak method and its helpers.
+// Run: deno test --allow-read --allow-write reachy-mini/
+import { deepStrictEqual as equal, rejects, throws } from "node:assert/strict";
+import {
+  GateError,
+  model,
+  speakDeps,
+  speakKey,
+  WriteKey,
+} from "./reachy_mini.ts";
+import {
+  checkWav,
+  inQuietHours,
+  nextBudget,
+  robotTag,
+  sha256Hex,
+  SpeakLimits,
+  speechDeps,
+  SpeechLimits,
+  voiceListed,
+} from "./speech.ts";
+
+const base = "http://127.0.0.1:8000/";
+const hardwareId = "SYNTHETIC-HWID-0000";
+const daemon = JSON.parse(
+  await Deno.readTextFile(
+    new URL("./fixtures/daemon-status.json", import.meta.url),
+  ),
+);
+const TEXT = "Backup finished.";
+const listing =
+  "Samantha            en_US    # Hello! My name is Samantha.\nDaniel              en_GB    # Hello! My name is Daniel.\n";
+
+/** A 16-bit mono PCM WAV with a sine tone (or silence). */
+function wav(seconds = 1, rate = 22050, amplitude = 8000): Uint8Array {
+  const frames = Math.round(seconds * rate);
+  const buf = new ArrayBuffer(44 + frames * 2);
+  const v = new DataView(buf);
+  const w = (o: number, s: string) =>
+    [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF");
+  v.setUint32(4, 36 + frames * 2, true);
+  w(8, "WAVE");
+  w(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  w(36, "data");
+  v.setUint32(40, frames * 2, true);
+  for (let i = 0; i < frames; i++) {
+    v.setInt16(44 + i * 2, Math.round(amplitude * Math.sin(i / 10)), true);
+  }
+  return new Uint8Array(buf);
+}
+
+type Call = { method: string; path: string; body?: string; fileName?: string };
+
+/** Fake say: records calls, writes the given WAV, checks the text file. */
+function fakeSay(audio: Uint8Array = wav()) {
+  const calls: { voice: string; text: string; mode: number }[] = [];
+  speechDeps.os = () => "darwin";
+  speechDeps.listVoices = () => Promise.resolve(listing);
+  speechDeps.runSay = async (voice, textPath, outPath) => {
+    const info = await Deno.stat(textPath);
+    calls.push({
+      voice,
+      text: await Deno.readTextFile(textPath),
+      mode: (info.mode ?? 0) & 0o777,
+    });
+    await Deno.writeFile(outPath, audio);
+  };
+  return calls;
+}
+
+function context(
+  config: Record<string, unknown> = {},
+  stored: Record<string, Record<string, unknown>> = {},
+) {
+  const writes: {
+    spec: string;
+    name: string;
+    data: Record<string, unknown>;
+  }[] = [];
+  const store: Record<string, Record<string, unknown>> = { ...stored };
+  let failLedgerWrites = false;
+  const ctx = {
+    globalArgs: model.globalArguments.parse({
+      baseUrl: base,
+      writesEnabled: true,
+      expectedHardwareId: hardwareId,
+      allowedWrites: ["speak:backup_done", "speak:backup_done:quiet-hours"],
+      phrases: { backup_done: TEXT },
+      ...config,
+    }),
+    logger: { warning: () => {} },
+    writeResource: (spec: string, name: string, data: unknown) => {
+      if (spec === "soundLedger" && failLedgerWrites) {
+        return Promise.reject(new Error("store full"));
+      }
+      writes.push({ spec, name, data: data as Record<string, unknown> });
+      store[name] = data as Record<string, unknown>;
+      return Promise.resolve(name);
+    },
+    readResource: (name: string) => Promise.resolve(store[name] ?? null),
+  };
+  return {
+    ctx,
+    writes,
+    store,
+    failLedger: () => (failLedgerWrites = true),
+  };
+}
+
+type Reply = Response | ((call: Call) => Response | Promise<Response>);
+
+async function withDaemon<T>(
+  replies: Record<string, Reply>,
+  run: () => Promise<T>,
+) {
+  const original = globalThis.fetch;
+  const calls: Call[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const call: Call = {
+      method: init?.method ?? "GET",
+      path: url.pathname,
+      body: typeof init?.body === "string" ? init.body : undefined,
+    };
+    if (init?.body instanceof FormData) {
+      const file = init.body.get("file");
+      call.fileName = file instanceof File ? file.name : undefined;
+    }
+    calls.push(call);
+    const all: Record<string, Reply> = {
+      "GET /api/daemon/status": Response.json(daemon),
+      "GET /api/media/status": Response.json({
+        available: true,
+        released: false,
+        no_media: false,
+      }),
+      "GET /api/media/sounds": Response.json({ files: [] }),
+      "POST /api/media/sounds/upload": Response.json({ status: "ok" }),
+      "POST /api/media/wobbling/disable": Response.json({ status: "ok" }),
+      "POST /api/media/play_sound": Response.json({ status: "ok" }),
+      ...replies,
+    };
+    const key = `${call.method} ${call.path}`;
+    const found = all[key] ??
+      (call.method === "DELETE" ? Response.json({ status: "ok" }) : undefined);
+    if (found === undefined) return new Response("not found", { status: 404 });
+    const r = typeof found === "function" ? await found(call) : found.clone();
+    return r;
+  };
+  try {
+    return { result: await run(), calls };
+  } catch (error) {
+    throw Object.assign(error as Error, { calls });
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+const speak = (ctx: unknown, args: Record<string, unknown>) =>
+  model.methods.speak.execute(
+    model.methods.speak.arguments.parse(args),
+    ctx as Parameters<typeof model.methods.speak.execute>[1],
+  );
+const approve = { phrase: "backup_done", approved: "speak:backup_done" };
+const writesOf = (calls: Call[]) => calls.filter((c) => c.method !== "GET");
+
+Deno.test("checkWav accepts PCM speech and refuses silence, wrong formats and limits", () => {
+  equal(checkWav(wav()).sampleRate, 22050);
+  throws(() => checkWav(wav(1, 22050, 0)), /silent/);
+  throws(() => checkWav(wav(31)), /too long/);
+  throws(() => checkWav(wav(1, 8000)), /sample rate/);
+  throws(() => checkWav(new TextEncoder().encode("FORM....AIFF")), /not a WAV/);
+  throws(
+    () => checkWav(new Uint8Array(SpeechLimits.maxBytes + 1)),
+    /too large/,
+  );
+});
+
+Deno.test("quiet hours: across midnight, in the given time zone, start == end is off", () => {
+  const q = { start: "22:00", end: "08:00", timeZone: "America/New_York" };
+  // 2026-12-13 03:30 UTC = 22:30 New York (EST).
+  equal(inQuietHours(q, new Date("2026-12-13T03:30:00Z")), true);
+  // 13:00 UTC = 08:00 New York: end is exclusive.
+  equal(inQuietHours(q, new Date("2026-12-13T13:00:00Z")), false);
+  equal(inQuietHours(q, new Date("2026-12-13T17:00:00Z")), false);
+  equal(
+    inQuietHours({ ...q, end: "22:00" }, new Date("2026-12-13T03:30:00Z")),
+    false,
+  );
+  equal(inQuietHours(undefined, new Date()), false);
+  equal(
+    model.globalArguments.safeParse({
+      baseUrl: base,
+      quietHours: { ...q, timeZone: "Mars/Olympus" },
+    }).success,
+    false,
+  );
+});
+
+Deno.test("voiceListed matches an exact installed name only", () => {
+  equal(voiceListed(listing, "Samantha"), true);
+  equal(voiceListed(listing, "Sam"), false);
+  equal(voiceListed(listing, "Nonexistent"), false);
+});
+
+Deno.test("phrases, voices and speak keys are validated", () => {
+  const parse = (extra: Record<string, unknown>) =>
+    model.globalArguments.safeParse({ baseUrl: base, ...extra }).success;
+  equal(parse({ phrases: { backup_done: TEXT } }), true);
+  for (const key of ["Backup", "backup-done", "a:b", "", "x".repeat(33)]) {
+    equal(parse({ phrases: { [key]: TEXT } }), false, key);
+  }
+  for (
+    const text of ["", "x".repeat(201), "line\nbreak", "bidi‮", "zero​width"]
+  ) {
+    equal(parse({ phrases: { k: text } }), false, JSON.stringify(text));
+  }
+  equal(parse({ speechVoice: "Daniel" }), false);
+  equal(parse({ speechVoices: ["Daniel"], speechVoice: "Daniel" }), true);
+  equal(WriteKey.safeParse("speak:backup_done").success, true);
+  equal(WriteKey.safeParse("speak:backup_done:quiet-hours").success, true);
+  equal(WriteKey.safeParse("speak:Backup").success, false);
+  equal(speakKey("x", true), "speak:x:quiet-hours");
+});
+
+Deno.test("speak refuses before any write: gate, phrase, quiet hours, approval", async () => {
+  fakeSay();
+  const night = new Date("2026-12-13T03:30:00Z");
+  const day = new Date("2026-12-13T17:00:00Z");
+  const quietHours = {
+    start: "22:00",
+    end: "08:00",
+    timeZone: "America/New_York",
+  };
+  const cases: [Record<string, unknown>, Record<string, unknown>, Date][] = [
+    [{ writesEnabled: false }, approve, day],
+    [{}, { phrase: "unknown", approved: "speak:unknown" }, day],
+    [{}, { ...approve, approved: "speak:other" }, day],
+    [{ quietHours }, approve, night],
+    [{ quietHours }, { ...approve, quietHoursOverride: true }, night],
+    [{ quietHours }, { ...approve, quietHoursOverride: true }, day],
+    [{ allowedWrites: ["speak:backup_done"], quietHours }, {
+      phrase: "backup_done",
+      approved: "speak:backup_done:quiet-hours",
+      quietHoursOverride: true,
+    }, night],
+  ];
+  for (const [config, args, when] of cases) {
+    speakDeps.now = () => when;
+    const { ctx, writes } = context(config);
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon({}, () => speak(ctx, args)).catch((e) => {
+        calls = (e as { calls?: Call[] }).calls ?? [];
+        throw e;
+      }),
+      (error: Error) =>
+        error instanceof GateError || /writesEnabled/.test(String(error)),
+      JSON.stringify(args),
+    );
+    equal([writesOf(calls), writes], [[], []], JSON.stringify(args));
+  }
+});
+
+Deno.test("speak in quiet hours works with the override and its own approval", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T03:30:00Z");
+  const { ctx, writes } = context({
+    quietHours: { start: "22:00", end: "08:00", timeZone: "America/New_York" },
+  });
+  await withDaemon({}, () =>
+    speak(ctx, {
+      phrase: "backup_done",
+      approved: "speak:backup_done:quiet-hours",
+      quietHoursOverride: true,
+    }));
+  const last = writes.filter((w) => w.spec === "speech").at(-1)?.data;
+  equal([last?.outcome, last?.quietHoursOverride], ["played", true]);
+});
+
+Deno.test("speak, cache miss: budget then pending, private text file, upload our name, wobble off, play, no text stored", async () => {
+  const sayCalls = fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const { ctx, writes, store } = context();
+  const { calls } = await withDaemon({}, () => speak(ctx, approve));
+  equal(sayCalls.length, 1);
+  equal([sayCalls[0].voice, sayCalls[0].text, sayCalls[0].mode], [
+    "Samantha",
+    TEXT,
+    0o600,
+  ]);
+  const sequence = writesOf(calls).map((c) => `${c.method} ${c.path}`);
+  equal(sequence, [
+    "POST /api/media/sounds/upload",
+    "POST /api/media/wobbling/disable",
+    "POST /api/media/play_sound",
+  ]);
+  const upload = writesOf(calls)[0];
+  const play = writesOf(calls)[2];
+  equal(/^swamp-[0-9a-f]{16}\.wav$/.test(upload.fileName ?? ""), true);
+  equal(JSON.parse(play.body ?? "{}"), { file: upload.fileName });
+  // Budget and pending record come before any robot write.
+  equal(writes.slice(0, 2).map((w) => [w.spec, w.data.outcome ?? "budget"]), [
+    ["speakBudget", "budget"],
+    ["speech", "pending"],
+  ]);
+  const last = writes.filter((w) => w.spec === "speech").at(-1)!.data;
+  equal([last.outcome, last.cacheHit, last.requestSent, last.uploadedName], [
+    "played",
+    false,
+    true,
+    upload.fileName,
+  ]);
+  for (const w of writes) {
+    equal(JSON.stringify(w.data).includes(TEXT), false, w.spec);
+    equal(JSON.stringify(w.data).includes(hardwareId), false, w.spec);
+  }
+  const ledger = store["sound-ledger"] as {
+    robotTag: string;
+    salt: string;
+    entries: { name: string }[];
+  };
+  equal(ledger.entries.map((e) => e.name), [upload.fileName]);
+  equal(ledger.robotTag, await robotTag(ledger.salt, hardwareId));
+});
+
+Deno.test("speak, cache hit: no synthesis, no upload; the ledger and the daemon list must both have it", async () => {
+  const sayCalls = fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const first = context();
+  const { calls: firstCalls } = await withDaemon(
+    {},
+    () => speak(first.ctx, approve),
+  );
+  const name = writesOf(firstCalls)[0].fileName!;
+  speakDeps.now = () => new Date("2026-12-13T17:01:00Z");
+  const second = context({}, first.store);
+  const { calls } = await withDaemon({
+    "GET /api/media/sounds": Response.json({ files: [name] }),
+  }, () => speak(second.ctx, approve));
+  equal(sayCalls.length, 1);
+  equal(writesOf(calls).map((c) => c.path), [
+    "/api/media/wobbling/disable",
+    "/api/media/play_sound",
+  ]);
+  equal(
+    second.writes.filter((w) => w.spec === "speech").at(-1)?.data.cacheHit,
+    true,
+  );
+});
+
+Deno.test("a ledger entry the daemon no longer lists is removed durably and re-uploaded under a fresh name", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const first = context();
+  const { calls: c1 } = await withDaemon({}, () => speak(first.ctx, approve));
+  const oldName = writesOf(c1)[0].fileName!;
+  speakDeps.now = () => new Date("2026-12-13T17:01:00Z");
+  const second = context({}, first.store);
+  const { calls } = await withDaemon({}, () => speak(second.ctx, approve));
+  const newName = writesOf(calls)[0].fileName!;
+  equal(newName === oldName, false);
+  equal(/^swamp-[0-9a-f]{16}-[0-9a-f]{8}\.wav$/.test(newName), true);
+  // The removal ledger write comes before the upload's ledger write.
+  const ledgers = second.writes.filter((w) => w.spec === "soundLedger")
+    .map((w) => (w.data.entries as { name: string }[]).map((e) => e.name));
+  equal(ledgers[0], []);
+  equal(ledgers.at(-1), [newName]);
+});
+
+Deno.test("an unowned listed name is never replaced: a fresh name is used", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const probe = context();
+  const { calls: c1 } = await withDaemon({}, () => speak(probe.ctx, approve));
+  const contentName = writesOf(c1)[0].fileName!;
+  const { ctx } = context();
+  const { calls } = await withDaemon({
+    "GET /api/media/sounds": Response.json({ files: [contentName] }),
+  }, () => speak(ctx, approve));
+  const used = writesOf(calls)[0].fileName!;
+  equal(used === contentName, false);
+  equal(/^swamp-[0-9a-f]{16}-[0-9a-f]{8}\.wav$/.test(used), true);
+  equal(calls.some((c) => c.method === "DELETE"), false);
+});
+
+Deno.test("a different robot (tag mismatch) resets the ledger and deletes nothing", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const salt = "00".repeat(16);
+  const stale = {
+    salt,
+    robotTag: await robotTag(salt, "OTHER-ROBOT-9999"),
+    entries: await Promise.all(Array.from({ length: 25 }, async (_, i) => ({
+      name: `swamp-${(i + 1).toString(16).padStart(16, "0")}.wav`,
+      phraseKey: "backup_done",
+      cacheKey: await sha256Hex(`x${i}`),
+      wavSha256: await sha256Hex(`y${i}`),
+      uploadedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+    }))),
+  };
+  const { ctx, store } = context({}, { "sound-ledger": stale });
+  const { calls } = await withDaemon({}, () => speak(ctx, approve));
+  equal(calls.some((c) => c.method === "DELETE"), false);
+  equal((store["sound-ledger"] as { entries: unknown[] }).entries.length, 1);
+});
+
+Deno.test("cleanup deletes only the oldest ledger-owned files beyond the limit", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const salt = "11".repeat(16);
+  const entries = await Promise.all(
+    Array.from({ length: SpeakLimits.maxOwnedFiles }, async (_, i) => ({
+      name: `swamp-${(i + 1).toString(16).padStart(16, "0")}.wav`,
+      phraseKey: "other",
+      cacheKey: await sha256Hex(`x${i}`),
+      wavSha256: await sha256Hex(`y${i}`),
+      uploadedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+    })),
+  );
+  const ledger = { salt, robotTag: await robotTag(salt, hardwareId), entries };
+  const { ctx, store } = context({}, { "sound-ledger": ledger });
+  const { calls } = await withDaemon({
+    "GET /api/media/sounds": Response.json({
+      files: [...entries.map((e) => e.name), "someone-else.wav"],
+    }),
+  }, () => speak(ctx, approve));
+  const deletes = calls.filter((c) => c.method === "DELETE").map((c) => c.path);
+  equal(deletes, [`/api/media/sounds/${entries[0].name}`]);
+  equal(
+    (store["sound-ledger"] as { entries: unknown[] }).entries.length,
+    SpeakLimits.maxOwnedFiles,
+  );
+});
+
+Deno.test("failures record the right outcome and never replay", async () => {
+  const day = new Date("2026-12-13T17:00:00Z");
+  const run = async (
+    replies: Record<string, Reply>,
+    setup: (c: ReturnType<typeof context>) => void = () => {},
+    audio?: Uint8Array,
+  ) => {
+    fakeSay(audio);
+    speakDeps.now = () => day;
+    const c = context();
+    setup(c);
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon(replies, () => speak(c.ctx, approve)).catch((e) => {
+        calls = (e as { calls?: Call[] }).calls ?? [];
+        throw e;
+      }),
+    );
+    const last = c.writes.filter((w) => w.spec === "speech").at(-1)?.data;
+    return { last, calls, c };
+  };
+  const neverAnswers = () => Promise.reject(new TypeError("connection reset"));
+  let r = await run({}, () => {}, wav(1, 22050, 0));
+  equal([r.last?.outcome, r.last?.requestSent], ["synthesis-failed", false]);
+  equal(writesOf(r.calls), []);
+  r = await run({}, () => {
+    speechDeps.listVoices = () => Promise.resolve("Daniel en_GB # hi\n");
+  });
+  equal(r.last?.outcome, "synthesis-failed");
+  r = await run({
+    "POST /api/media/sounds/upload": new Response("x", { status: 500 }),
+  });
+  equal([r.last?.outcome, r.last?.requestSent, r.last?.httpStatuses], [
+    "upload-failed",
+    true,
+    [500],
+  ]);
+  r = await run({
+    "POST /api/media/sounds/upload": neverAnswers as unknown as Reply,
+  });
+  equal([r.last?.outcome, r.last?.requestSent], ["uncertain", null]);
+  r = await run({}, (c) => c.failLedger());
+  equal(r.last?.outcome, "ledger-write-failed");
+  equal(writesOf(r.calls).map((c) => c.path), ["/api/media/sounds/upload"]);
+  r = await run({
+    "POST /api/media/wobbling/disable": new Response("x", { status: 503 }),
+  });
+  equal(r.last?.outcome, "wobble-disable-failed");
+  equal(r.calls.some((c) => c.path === "/api/media/play_sound"), false);
+  r = await run({
+    "POST /api/media/play_sound": new Response("x", { status: 500 }),
+  });
+  equal(r.last?.outcome, "uploaded-not-played");
+  r = await run({
+    "POST /api/media/play_sound": neverAnswers as unknown as Reply,
+  });
+  equal([r.last?.outcome, r.last?.requestSent], ["uncertain", null]);
+  // Every failure kept its budget charge.
+  equal(r.c.writes[0].spec, "speakBudget");
+});
+
+Deno.test("a cached play answered 404 is play-failed and drops the entry durably", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const first = context();
+  const { calls: c1 } = await withDaemon({}, () => speak(first.ctx, approve));
+  const name = writesOf(c1)[0].fileName!;
+  speakDeps.now = () => new Date("2026-12-13T17:01:00Z");
+  const second = context({}, first.store);
+  await rejects(withDaemon({
+    "GET /api/media/sounds": Response.json({ files: [name] }),
+    "POST /api/media/play_sound": new Response("gone", { status: 404 }),
+  }, () => speak(second.ctx, approve)));
+  equal(
+    second.writes.filter((w) => w.spec === "speech").at(-1)?.data.outcome,
+    "play-failed",
+  );
+  equal(
+    (second.store["sound-ledger"] as { entries: unknown[] }).entries.length,
+    0,
+  );
+});
+
+Deno.test("rate limit, hourly budget and media state are checked before any write", async () => {
+  fakeSay();
+  const now = new Date("2026-12-13T17:00:00Z");
+  speakDeps.now = () => now;
+  const refuse = (m: string): never => {
+    throw new GateError(m);
+  };
+  throws(
+    () =>
+      nextBudget(
+        {
+          windowStart: now.toISOString(),
+          count: 1,
+          lastStartedAt: new Date(now.getTime() - 5000).toISOString(),
+        },
+        now,
+        refuse,
+      ),
+    /Too soon/,
+  );
+  throws(
+    () =>
+      nextBudget(
+        {
+          windowStart: new Date(now.getTime() - 60_000).toISOString(),
+          count: 30,
+          lastStartedAt: new Date(now.getTime() - 20_000).toISOString(),
+        },
+        now,
+        refuse,
+      ),
+    /Hourly/,
+  );
+  throws(() => nextBudget({ count: "x" }, now, refuse), /invalid/);
+  equal(
+    nextBudget(
+      {
+        windowStart: new Date(now.getTime() - 3_700_000).toISOString(),
+        count: 30,
+        lastStartedAt: new Date(now.getTime() - 20_000).toISOString(),
+      },
+      now,
+      refuse,
+    ).count,
+    1,
+  );
+  for (
+    const media of [
+      { available: false, released: false, no_media: false },
+      { available: true, released: true, no_media: false },
+      { available: true, released: false, no_media: true },
+    ]
+  ) {
+    const { ctx, writes } = context();
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon(
+        { "GET /api/media/status": Response.json(media) },
+        () => speak(ctx, approve),
+      )
+        .catch((e) => {
+          calls = (e as { calls?: Call[] }).calls ?? [];
+          throw e;
+        }),
+      (error: Error) => error instanceof GateError,
+    );
+    equal([writesOf(calls), writes], [[], []]);
+  }
+});
+
+Deno.test("only owned generated names are ever sent to play_sound or DELETE", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const { ctx } = context();
+  const { calls } = await withDaemon({}, () => speak(ctx, approve));
+  for (const c of calls) {
+    if (c.path === "/api/media/play_sound") {
+      equal(
+        /^swamp-[0-9a-f]{16}(-[0-9a-f]{8})?\.wav$/.test(
+          JSON.parse(c.body!).file,
+        ),
+        true,
+      );
+    }
+    if (c.method === "DELETE") {
+      equal(
+        /\/api\/media\/sounds\/swamp-[0-9a-f]{16}(-[0-9a-f]{8})?\.wav$/.test(
+          c.path,
+        ),
+        true,
+      );
+    }
+  }
+});
+
+Deno.test("in quiet hours the override is required even with the quiet-hours approval", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T03:30:00Z");
+  const { ctx, writes } = context({
+    quietHours: { start: "22:00", end: "08:00", timeZone: "America/New_York" },
+  });
+  await rejects(
+    withDaemon({}, () =>
+      speak(ctx, {
+        phrase: "backup_done",
+        approved: "speak:backup_done:quiet-hours",
+      })),
+    /Quiet hours/,
+  );
+  equal(writes, []);
+});

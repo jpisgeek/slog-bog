@@ -1,4 +1,24 @@
 import { z } from "npm:zod@4";
+import {
+  checkWav,
+  inQuietHours,
+  type Ledger,
+  Ledger as LedgerSchema,
+  nextBudget,
+  OwnedName,
+  PhraseKey,
+  Phrases,
+  QuietHours,
+  randomHex,
+  robotTag,
+  sha256Hex,
+  SpeakBudget,
+  SpeakLimits,
+  speechDeps,
+  synthesizeSay,
+  voiceListed,
+  VoiceName,
+} from "./speech.ts";
 
 // Status reads and gated writes for a Reachy Mini daemon HTTP API (port 8000).
 // Writes are off by default (see writesEnabled, allowedWrites and approved).
@@ -95,7 +115,7 @@ const MotorModeValue = z.enum(["enabled", "disabled", "gravity_compensation"]);
  * `moveStop`, or `setMotorMode:<mode>`.
  */
 export const WriteKey = z.string().regex(
-  /^(move:(wake_up|goto_sleep|recorded:[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})|moveStop|setMotorMode:(enabled|disabled|gravity_compensation))$/,
+  /^(move:(wake_up|goto_sleep|recorded:[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})|moveStop|setMotorMode:(enabled|disabled|gravity_compensation)|speak:[a-z0-9_]{1,32}(:quiet-hours)?)$/,
 );
 
 const Config = z.strictObject({
@@ -121,7 +141,25 @@ const Config = z.strictObject({
   expectedHardwareId: HardwareId.meta({ sensitive: true }).optional().describe(
     "The robot's hardware_id (GET /api/daemon/hardware-id), from a vault expression. Required when writesEnabled is true",
   ),
+  // Speech (speak method). Fixed phrases only; the voice must be allowlisted
+  // because macOS say silently falls back to its default for unknown names.
+  phrases: Phrases.default({}).describe(
+    "Phrases speak may say: key ([a-z0-9_], up to 32) to text (up to 200 printable characters)",
+  ),
+  speechVoices: z.array(VoiceName).min(1).max(16).default(["Samantha"])
+    .describe(
+      "Allowed macOS voices for speak",
+    ),
+  speechVoice: VoiceName.default("Samantha").describe(
+    "The macOS voice speak uses; must be in speechVoices and installed",
+  ),
+  quietHours: QuietHours.optional().describe(
+    "Quiet hours for speak, e.g. { start: 22:00, end: 08:00, timeZone: America/New_York }",
+  ),
 }).refine(
+  ({ speechVoice, speechVoices }) => speechVoices.includes(speechVoice),
+  "speechVoice must be one of speechVoices",
+).refine(
   ({ writesEnabled, expectedHardwareId }) =>
     !writesEnabled || expectedHardwareId !== undefined,
   "writesEnabled: true needs expectedHardwareId (the robot's hardware_id)",
@@ -598,7 +636,7 @@ const DaemonIdentity = z.object({
  */
 async function readDaemon(
   ctx: WriteContext,
-): Promise<{ state: z.infer<typeof DaemonState> }> {
+): Promise<{ state: z.infer<typeof DaemonState>; hardwareId: string }> {
   const expected = ctx.globalArgs.expectedHardwareId;
   if (expected === undefined) {
     throw new GateError(
@@ -624,7 +662,12 @@ async function readDaemon(
         : "Device identity check failed: the robot reports no hardware_id",
     );
   }
-  return { state: enumOr(DaemonState, outcome.body.state, "unknown") };
+  // hardwareId is returned for in-memory use only (the speech ledger tag); it
+  // is never stored or logged.
+  return {
+    state: enumOr(DaemonState, outcome.body.state, "unknown"),
+    hardwareId: actual,
+  };
 }
 
 /** Read the motor mode for a precondition. Unreadable or malformed refuses. */
@@ -982,6 +1025,495 @@ export function moveTarget(args: z.infer<typeof MoveArgs>): {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Speak (fixed phrases, macOS say). Design: speech-packet.md revision 5.
+
+/** The media routes speak calls. */
+export const MediaRoutes = Object.freeze(
+  {
+    status: "/api/media/status",
+    sounds: "/api/media/sounds",
+    upload: "/api/media/sounds/upload",
+    play: "/api/media/play_sound",
+    wobbleOff: "/api/media/wobbling/disable",
+  } as const,
+);
+
+const MediaStatus = z.object({
+  available: z.boolean(),
+  released: z.boolean(),
+  no_media: z.boolean(),
+});
+const SoundList = z.object({ files: z.array(z.string().max(256)).max(1024) });
+
+/**
+ * Send one write request (POST with JSON or multipart, or DELETE). No
+ * redirects, no credentials, 5 s timeout, bounded reply. Like postRoute, the
+ * caller's signal is not passed once the request is sent.
+ */
+export async function writeRequest(
+  baseUrl: string,
+  method: "POST" | "DELETE",
+  path: string,
+  payload: { json?: unknown; form?: FormData } = {},
+): Promise<{ httpStatus: number }> {
+  const timeout = AbortSignal.timeout(TimeoutMs);
+  const headers: Record<string, string> = { accept: "application/json" };
+  let body: BodyInit | undefined;
+  if (payload.form) body = payload.form;
+  else if (payload.json !== undefined) {
+    headers["content-type"] = "application/json";
+    body = JSON.stringify(payload.json);
+  }
+  let response: Response;
+  try {
+    response = await fetch(new URL(path, baseUrl), {
+      method,
+      headers,
+      body,
+      credentials: "omit",
+      redirect: "error",
+      signal: timeout,
+    });
+  } catch {
+    throw new RouteError(null, timeout.aborted ? "timeout" : "network");
+  }
+  await response.body?.cancel().catch(() => {});
+  if (!response.ok) throw new RouteError(response.status, "http");
+  return { httpStatus: response.status };
+}
+
+const SpeakOutcome = z.enum([
+  "pending",
+  "played",
+  "synthesis-failed",
+  "upload-failed",
+  "uploaded-not-played",
+  "play-failed",
+  "wobble-disable-failed",
+  "uncertain",
+  "cancelled",
+  "ledger-write-failed",
+]);
+
+/** One speak attempt. Holds the phrase key, never the text or audio. */
+export const SpeakAction = z.strictObject({
+  phraseKey: PhraseKey,
+  engine: z.literal("say"),
+  voice: VoiceName,
+  outcome: SpeakOutcome,
+  cacheHit: z.boolean().nullable(),
+  // false: proven not sent; true: the daemon answered; null: unknown.
+  requestSent: z.boolean().nullable(),
+  httpStatuses: z.array(z.number().int().min(100).max(599)).max(64),
+  uploadedName: OwnedName.nullable(),
+  deletedOwnedFiles: z.number().int().min(0),
+  audioSeconds: z.number().min(0).max(60).nullable(),
+  identityPinned: z.literal(true),
+  quietHoursOverride: z.boolean(),
+  startedAt: z.iso.datetime(),
+  finishedAt: z.iso.datetime().nullable(),
+});
+export type SpeakAction = z.infer<typeof SpeakAction>;
+
+type SpeakContext = {
+  globalArgs: z.infer<typeof Config>;
+  signal?: AbortSignal;
+  logger: {
+    warning(message: string, properties: Record<string, string>): void;
+  };
+  writeResource(
+    spec: string,
+    instance: string,
+    data: unknown,
+  ): Promise<unknown>;
+  readResource(instance: string): Promise<Record<string, unknown> | null>;
+};
+
+const SpeakArgs = z.object({
+  phrase: PhraseKey,
+  approved: Approval,
+  quietHoursOverride: z.boolean().default(false),
+});
+
+/** The allowlist key and approval a speak call needs. */
+export function speakKey(phrase: string, quietOverride: boolean): string {
+  return quietOverride ? `speak:${phrase}:quiet-hours` : `speak:${phrase}`;
+}
+
+/** Side effects for speak that tests replace (time, randomness). */
+export const speakDeps = {
+  now: () => new Date(),
+  randomHex,
+};
+
+async function readStored(ctx: SpeakContext, instance: string) {
+  try {
+    return await ctx.readResource(instance);
+  } catch {
+    throw new GateError(`Cannot read ${instance}`);
+  }
+}
+
+/** Speak one phrase. Every step after the gate is recorded. */
+async function speak(
+  args: z.infer<typeof SpeakArgs>,
+  ctx: SpeakContext,
+) {
+  const config = ctx.globalArgs;
+  const { baseUrl } = config;
+  const now = speakDeps.now();
+  const text = config.phrases[args.phrase];
+  if (text === undefined) {
+    throw new GateError(`Unknown phrase: ${args.phrase}`);
+  }
+  const quiet = inQuietHours(config.quietHours, now);
+  if (quiet && !args.quietHoursOverride) {
+    throw new GateError(
+      "Quiet hours: pass quietHoursOverride=true with its own allowlist entry and approval",
+    );
+  }
+  // Outside quiet hours an override is not needed and is refused, so the
+  // stronger approval is never spent by accident.
+  if (!quiet && args.quietHoursOverride) {
+    throw new GateError("Not in quiet hours: do not pass quietHoursOverride");
+  }
+  checkGate(config, speakKey(args.phrase, quiet), args.approved);
+
+  // Read-only preconditions.
+  const { state, hardwareId } = await readDaemon(
+    ctx as unknown as WriteContext,
+  );
+  if (state !== "running") {
+    throw new GateError(`Daemon is not running (state ${state})`);
+  }
+  const media = await readRoute(baseUrl, MediaRoutes.status, ctx.signal);
+  const mediaState = MediaStatus.safeParse(media.body);
+  if (
+    !mediaState.success || !mediaState.data.available ||
+    mediaState.data.released || mediaState.data.no_media
+  ) {
+    throw new GateError("Robot media is not available for playback");
+  }
+  const budget = nextBudget(
+    await readStored(ctx, "speak-budget"),
+    now,
+    (message) => {
+      throw new GateError(message);
+    },
+  );
+  if (ctx.signal?.aborted) throw new CancelledError();
+
+  // From here on every step is recorded.
+  const base: SpeakAction = {
+    phraseKey: args.phrase,
+    engine: "say",
+    voice: config.speechVoice,
+    outcome: "pending",
+    cacheHit: null,
+    requestSent: null,
+    httpStatuses: [],
+    uploadedName: null,
+    deletedOwnedFiles: 0,
+    audioSeconds: null,
+    identityPinned: true,
+    quietHoursOverride: quiet,
+    startedAt: now.toISOString(),
+    finishedAt: null,
+  };
+  await ctx.writeResource("speakBudget", "speak-budget", budget);
+  await ctx.writeResource("speech", "action-speak", SpeakAction.parse(base));
+  const record = { ...base };
+  const finish = async (
+    outcome: z.infer<typeof SpeakOutcome>,
+    extra: Partial<SpeakAction> = {},
+  ) => {
+    Object.assign(record, extra, {
+      outcome,
+      finishedAt: speakDeps.now().toISOString(),
+    });
+    return await ctx.writeResource(
+      "speech",
+      "action-speak",
+      SpeakAction.parse(record),
+    );
+  };
+  const fail = async (
+    outcome: z.infer<typeof SpeakOutcome>,
+    message: string,
+    extra: Partial<SpeakAction> = {},
+  ): Promise<never> => {
+    await finish(outcome, extra);
+    throw new Error(message);
+  };
+
+  // Ledger, bound to this robot.
+  const storedLedger = await readStored(ctx, "sound-ledger").catch(() => null);
+  const parsedLedger = LedgerSchema.safeParse(storedLedger);
+  let ledger: Ledger;
+  if (parsedLedger.success) {
+    const tag = await robotTag(parsedLedger.data.salt, hardwareId);
+    ledger = tag === parsedLedger.data.robotTag
+      ? parsedLedger.data
+      : { salt: parsedLedger.data.salt, robotTag: tag, entries: [] };
+  } else {
+    const salt = speakDeps.randomHex(16);
+    ledger = { salt, robotTag: await robotTag(salt, hardwareId), entries: [] };
+  }
+  const saveLedger = async (next: Ledger) => {
+    await ctx.writeResource(
+      "soundLedger",
+      "sound-ledger",
+      LedgerSchema.parse(next),
+    );
+    ledger = next;
+  };
+
+  const listing = await readRoute(baseUrl, MediaRoutes.sounds, ctx.signal)
+    .catch(() => null);
+  const files = listing ? SoundList.safeParse(listing.body) : null;
+  if (!files?.success) {
+    return await fail("play-failed", "Cannot read the robot's sound list", {
+      requestSent: false,
+    });
+  }
+  const listed = new Set(files.data.files);
+  const cacheKey = await sha256Hex(
+    `say\n${config.speechVoice}\nLEI16@22050\n${text}`,
+  );
+  let entry = ledger.entries.find((e) => e.cacheKey === cacheKey);
+  // Names dropped from the ledger in this run; they are never reused.
+  const dropped = new Set<string>();
+  if (entry && !listed.has(entry.name)) {
+    // Durable removal first; the name is never reused.
+    const droppedName = entry.name;
+    dropped.add(droppedName);
+    try {
+      await saveLedger({
+        ...ledger,
+        entries: ledger.entries.filter((e) => e.name !== droppedName),
+      });
+    } catch {
+      return await fail(
+        "ledger-write-failed",
+        "Cannot update the sound ledger",
+        {
+          requestSent: false,
+        },
+      );
+    }
+    entry = undefined;
+  }
+  const httpStatuses: number[] = [];
+  let name: string;
+  let cacheHit: boolean;
+  if (entry) {
+    name = entry.name;
+    cacheHit = true;
+  } else {
+    cacheHit = false;
+    // Synthesize (checked voice; text through a private file).
+    let wav: Uint8Array;
+    try {
+      const voices = await speechDeps.listVoices();
+      if (!voiceListed(voices, config.speechVoice)) {
+        throw new Error("voice not installed");
+      }
+      wav = await synthesizeSay(config.speechVoice, text);
+    } catch {
+      return await fail("synthesis-failed", "Speech synthesis failed", {
+        cacheHit,
+        requestSent: false,
+      });
+    }
+    let seconds: number;
+    try {
+      seconds = checkWav(wav).seconds;
+    } catch (error) {
+      return await fail("synthesis-failed", (error as Error).message, {
+        cacheHit,
+        requestSent: false,
+      });
+    }
+    const wavSha256 = await sha256Hex(wav);
+    name = `swamp-${wavSha256.slice(0, 16)}.wav`;
+    // Never replace a name we do not own, and never reuse a dropped name.
+    if (
+      listed.has(name) || dropped.has(name) ||
+      !OwnedName.safeParse(name).success
+    ) {
+      name = `swamp-${wavSha256.slice(0, 16)}-${speakDeps.randomHex(4)}.wav`;
+    }
+    if (ctx.signal?.aborted) {
+      return await fail("cancelled", "Speak cancelled", {
+        cacheHit,
+        requestSent: false,
+      });
+    }
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([wav as BlobPart], { type: "audio/wav" }),
+      name,
+    );
+    try {
+      const up = await writeRequest(baseUrl, "POST", MediaRoutes.upload, {
+        form,
+      });
+      httpStatuses.push(up.httpStatus);
+    } catch (error) {
+      const code = httpStatusOf(error);
+      if (code === null) {
+        return await fail(
+          "uncertain",
+          "Upload: no answer; the file may be stored",
+          {
+            cacheHit,
+            requestSent: null,
+            audioSeconds: seconds,
+          },
+        );
+      }
+      return await fail("upload-failed", `Upload failed (HTTP ${code})`, {
+        cacheHit,
+        requestSent: true,
+        httpStatuses: [code],
+        audioSeconds: seconds,
+      });
+    }
+    try {
+      await saveLedger({
+        ...ledger,
+        entries: [...ledger.entries, {
+          name,
+          phraseKey: args.phrase,
+          cacheKey,
+          wavSha256,
+          uploadedAt: speakDeps.now().toISOString(),
+        }],
+      });
+    } catch {
+      return await fail(
+        "ledger-write-failed",
+        "Uploaded, but the sound ledger could not be written; the file is unowned",
+        { cacheHit, requestSent: true, httpStatuses, audioSeconds: seconds },
+      );
+    }
+    record.audioSeconds = seconds;
+    record.uploadedName = OwnedName.parse(name);
+  }
+
+  // No motion from speech: always disable audio-driven head wobble first.
+  if (ctx.signal?.aborted) {
+    return await fail("cancelled", "Speak cancelled", {
+      cacheHit,
+      requestSent: cacheHit ? false : true,
+      httpStatuses,
+    });
+  }
+  try {
+    httpStatuses.push(
+      (await writeRequest(baseUrl, "POST", MediaRoutes.wobbleOff)).httpStatus,
+    );
+  } catch (error) {
+    const code = httpStatusOf(error);
+    return await fail(
+      "wobble-disable-failed",
+      `Could not disable head wobble (${
+        describeFailure(
+          error instanceof RouteError ? error.problem : "network",
+          code,
+        )
+      }); not playing`,
+      {
+        cacheHit,
+        requestSent: code === null ? null : true,
+        httpStatuses: code === null ? httpStatuses : [...httpStatuses, code],
+      },
+    );
+  }
+
+  // Play by our own owned name only.
+  if (ctx.signal?.aborted) {
+    return await fail("cancelled", "Speak cancelled", {
+      cacheHit,
+      requestSent: true,
+      httpStatuses,
+    });
+  }
+  OwnedName.parse(name);
+  try {
+    httpStatuses.push(
+      (await writeRequest(baseUrl, "POST", MediaRoutes.play, {
+        json: { file: name },
+      })).httpStatus,
+    );
+  } catch (error) {
+    const code = httpStatusOf(error);
+    if (code === null) {
+      return await fail(
+        "uncertain",
+        "Play: no answer; the sound may be playing",
+        {
+          cacheHit,
+          requestSent: null,
+          httpStatuses,
+        },
+      );
+    }
+    if (cacheHit && code === 404) {
+      // The file is gone: drop the entry durably (the name is never reused).
+      await saveLedger({
+        ...ledger,
+        entries: ledger.entries.filter((e) => e.name !== name),
+      }).catch(() => {});
+    }
+    return await fail(
+      cacheHit ? "play-failed" : "uploaded-not-played",
+      `Play failed (HTTP ${code})`,
+      { cacheHit, requestSent: true, httpStatuses: [...httpStatuses, code] },
+    );
+  }
+
+  // Keep at most maxOwnedFiles owned files; delete the oldest owned ones only.
+  let deleted = 0;
+  const owned = [...ledger.entries].sort((a, b) =>
+    a.uploadedAt.localeCompare(b.uploadedAt)
+  );
+  const surplus = owned.slice(
+    0,
+    Math.max(0, owned.length - SpeakLimits.maxOwnedFiles),
+  ).filter((e) => e.name !== name);
+  for (const old of surplus) {
+    try {
+      await writeRequest(
+        baseUrl,
+        "DELETE",
+        `${MediaRoutes.sounds}/${
+          encodeURIComponent(OwnedName.parse(old.name))
+        }`,
+      );
+      deleted++;
+      await saveLedger({
+        ...ledger,
+        entries: ledger.entries.filter((e) => e.name !== old.name),
+      });
+    } catch {
+      break;
+    }
+  }
+  return {
+    dataHandles: [
+      await finish("played", {
+        cacheHit,
+        requestSent: true,
+        httpStatuses,
+        deletedOwnedFiles: deleted,
+      }),
+    ],
+  };
+}
+
 type StatusContext = {
   globalArgs: z.infer<typeof Config>;
   signal?: AbortSignal;
@@ -992,7 +1524,7 @@ type StatusContext = {
 /** Swamp model for a Pollen Robotics / Hugging Face Reachy Mini daemon: status reads, and gated writes that are off by default. */
 export const model = {
   type: "@jpisgeek/reachy-mini",
-  version: "2026.12.12.2",
+  version: "2026.12.12.3",
   upgrades: [
     {
       toVersion: "2026.12.12.2",
@@ -1000,9 +1532,15 @@ export const model = {
         "Add the gated write methods. No change to existing arguments: the new writesEnabled defaults to false, allowedWrites to [], and expectedHardwareId is only required when writes are enabled",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.12.3",
+      description:
+        "Add the speak method. No change to existing arguments: phrases defaults to {}, speechVoices to [Samantha], speechVoice to Samantha, quietHours is optional",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   description:
-    "Read Reachy Mini status over its local HTTP API, plus gated moves, move stop and motor mode that are off by default",
+    "Read Reachy Mini status over its local HTTP API, plus gated moves, move stop, motor mode and spoken phrases that are off by default",
   globalArguments: Config,
   resources: {
     status: {
@@ -1010,6 +1548,26 @@ export const model = {
       schema: Status,
       lifetime: "30d",
       garbageCollection: 200,
+    },
+    speech: {
+      description:
+        "One speak attempt: pending, then its outcome. Phrase key only, never text or audio",
+      schema: SpeakAction,
+      lifetime: "90d",
+      garbageCollection: 500,
+    },
+    speakBudget: {
+      description: "Durable speak rate limit and hourly budget",
+      schema: SpeakBudget,
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
+    soundLedger: {
+      description:
+        "Sound files this definition uploaded to the pinned robot (salted HMAC robot tag; no hardware_id)",
+      schema: LedgerSchema,
+      lifetime: "infinite",
+      garbageCollection: 20,
     },
     action: {
       description:
@@ -1128,6 +1686,13 @@ export const model = {
           offSwitch: args.mode === "disabled",
         });
       },
+    },
+    speak: {
+      description:
+        "Gated: say one phrase from the definition's phrases with macOS say. Needs writesEnabled, speak:<key> in allowedWrites and approved=speak:<key> (in quiet hours: quietHoursOverride=true and speak:<key>:quiet-hours)",
+      arguments: SpeakArgs,
+      execute: (args: z.infer<typeof SpeakArgs>, ctx: SpeakContext) =>
+        speak(args, ctx),
     },
   },
 };

@@ -1,11 +1,12 @@
 manifestVersion: 1
 name: "@jpisgeek/reachy-mini"
-version: 2026.12.12.2
+version: 2026.12.12.3
 description: >
   Read the status of a Reachy Mini robot (Pollen Robotics / Hugging Face)
   through its daemon's local HTTP API, and drive it through gated write
   methods that are off by default: wake up, go to sleep, play an allowlisted
-  recorded move, stop running moves, and set the motor mode. Each write needs
+  recorded move, stop running moves, set the motor mode, and speak a fixed
+  phrase (macOS say on the Swamp host, uploaded and played on the robot). Each write needs
   writesEnabled, an exact allowedWrites entry and a matching per-run approval,
   checks live preconditions first, and is pinned to the robot's hardware_id
   (expectedHardwareId); a move also needs the motors enabled.

@@ -91,3 +91,16 @@ reply body) or a failed connection. A reply without the expected shape is a
 failed write. The set_mode and stop replies share one shape (an object of
 strings), so their check cannot tell those two routes apart; a move UUID is read
 only from a move reply.
+
+## Speak
+
+Built in 2026.12.12.3, from the speech design (revision 5). Fixed phrases only
+(no free text, no head wobble); macOS `say` engine on the Swamp host; WAV
+checked before upload; upload under a generated name and play by name; wobble
+disabled before every playback; ownership ledger bound to the robot by a salted
+HMAC; durable 15 s rate limit and 30-per-hour budget written before any upload;
+quiet hours with a separate override approval. The robot-side ledger is the
+cache; there is no Studio-side audio cache in this version (a cache miss costs
+one synthesis, about 0.5 s). Planned: an `http` engine for a loopback
+OpenAI-compatible TTS service (Kokoro via mlx-audio); head wobble and free text,
+each with its own design.

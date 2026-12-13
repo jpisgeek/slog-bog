@@ -44,6 +44,16 @@ example: |
   #   swamp model method run robot setMotorMode --input mode=disabled \
   #     --input approved=setMotorMode:disabled
   #   swamp model method run robot status
+  #
+  # Speak (macOS host): fixed phrases only, one approval per phrase.
+  #   phrases:
+  #     backup_done: Backup finished.
+  #   speechVoices: [Samantha]
+  #   speechVoice: Samantha
+  #   quietHours: { start: "22:00", end: "08:00", timeZone: America/New_York }
+  #   allowedWrites: [..., speak:backup_done]
+  #   swamp model method run robot speak --input phrase=backup_done \
+  #     --input approved=speak:backup_done
 caveats: >-
   `baseUrl` must name the robot by numeric IP address: a loopback, private
   (RFC 1918), CGNAT (shared address space) or IPv6 unique-local address.
@@ -74,6 +84,39 @@ caveats: >-
   or null only: its contents are not read, not stored and not treated as
   checked. Enum values the daemon adds later are stored as `unknown`.
 security: >-
+  **Speak.** `speak` says one phrase from the definition's `phrases` map
+  (keys `[a-z0-9_]` up to 32 characters; texts up to 200 printable
+  characters). There is no free text. It needs `speak:<key>` in
+  `allowedWrites` and `approved=speak:<key>`, plus the identity pin. Inside
+  `quietHours` it also needs `quietHoursOverride=true`, the entry
+  `speak:<key>:quiet-hours` and that approval. It runs at most once per 15 s
+  and 30 times per hour; that budget is stored before anything is uploaded
+  and fails closed. It refuses unless the daemon is running and its media is
+  available. Synthesis uses macOS `/usr/bin/say` on the Swamp host (macOS
+  only): the text goes through a 0600 file in a private temp folder, never
+  through process arguments, with an empty environment and a 10 s timeout.
+  The voice must be in `speechVoices` and installed (`say` silently falls back
+  to its default voice for unknown names, so the model checks). The WAV is
+  checked before upload (PCM 16-bit, 16-48 kHz, at most 30 s and 2 MiB, not
+  silent); the daemon itself does not enforce a size limit. It is uploaded
+  under a generated name (`swamp-<16 hex>.wav` or `swamp-<16 hex>-<8 hex>.wav`)
+  and played by that name; no daemon path is ever sent. Before playing,
+  `speak` always disables the daemon's audio-driven head wobble, so speech
+  never moves the head (with motors enabled this can let small speech offsets
+  settle). A ledger in Swamp data records which files this definition
+  uploaded to the pinned robot, bound by a salted HMAC of the hardware_id
+  (never the value); cached phrases play without a new upload, at most 20
+  owned files are kept, and files the ledger does not own are never replaced
+  or deleted. Speak records hold the phrase key, voice, outcome (`played`,
+  `synthesis-failed`, `upload-failed`, `uploaded-not-played`, `play-failed`,
+  `wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`),
+  HTTP codes and duration, never the text or audio; nothing is replayed
+  automatically. `played` means the daemon accepted the sound, not that it
+  was heard. A device on the robot's network could replace an owned file
+  before it plays; this sits inside the accepted address-plus-pin trust
+  boundary.
+
+
   **Writes are gated and off by default.** `move`, `moveStop` and
   `setMotorMode` refuse to send anything unless `writesEnabled` is true, the
   exact write is listed in `allowedWrites` (for example `move:wake_up`,
