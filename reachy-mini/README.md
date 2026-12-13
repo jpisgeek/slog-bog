@@ -147,13 +147,15 @@ against a narrow pattern and must match an allowlist entry. Every write stores
 an `action` record (`pending` before the request, then `sent`, `failed` or
 `cancelled`) with HTTP status codes only, never response bodies. A reply that
 does not have the expected shape (a move UUID, or an object of strings) makes
-the write `failed`, not `sent`. `requestSent` is `false` when no request was
-sent, `true` when the daemon answered (so it got the request), and `null` when
-it is unknown (the connection failed or timed out after the request may have
-left). A `failed` record with `requestSent` `true` or `null` means the robot may
-have acted, so read `status`. The set_mode and stop replies share one shape, so
-their reply check cannot tell those two routes apart; a move UUID is read only
-from a move reply. A run cancelled before its request is sent sends nothing (its
+the write `failed`, not `sent`. `requestSent` is `false` only when it is proven
+that no request was sent (cancelled before the POST, or nothing to stop), `true`
+when the daemon answered (so it got the request), and `null` when it is unknown:
+a pending record is `null`, and so is a write whose connection failed or timed
+out. If a run dies after its request, the stored record still says unknown. A
+`failed` record with `requestSent` `true` or `null` means the robot may have
+acted, so read `status`. The set_mode and stop replies share one shape, so their
+reply check cannot tell those two routes apart; a move UUID is read only from a
+move reply. A run cancelled before its request is sent sends nothing (its
 pending record becomes `cancelled`). A request already sent is not abandoned; it
 finishes within its 5-second timeout. A `free` app lock or an idle daemon does
 not prove it is safe to move the robot: keep people and objects clear, as you

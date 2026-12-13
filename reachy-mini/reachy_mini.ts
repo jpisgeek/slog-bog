@@ -445,10 +445,12 @@ export const Action = z.strictObject({
     "cancelled",
     "nothing-to-stop",
   ]),
-  // false: no request was sent (proven, before the POST). true: the daemon
-  // answered, so it received the request. null: unknown (the connection
-  // failed or timed out; the request may have reached the robot). A failed
-  // record with requestSent true or null means the robot may have acted.
+  // false: proven that no request was sent (cancelled before the POST, or
+  // nothing to stop). true: the daemon answered, so it received the request.
+  // null: unknown. A pending record is null: if the run dies after the POST,
+  // or the final record cannot be stored, the latest record must not say
+  // "not sent". A record with requestSent true or null may mean the robot
+  // acted.
   requestSent: z.boolean().nullable(),
   daemonState: DaemonState.nullable(),
   runningMovesBefore: z.number().int().min(0).nullable(),
@@ -625,6 +627,7 @@ async function cancelPending(
     Action.parse({
       ...base,
       outcome: "cancelled",
+      requestSent: false,
       finishedAt: new Date().toISOString(),
     }),
   );
@@ -661,7 +664,7 @@ async function gatedWrite(
     method: opts.method,
     target: opts.target,
     outcome: "pending",
-    requestSent: false,
+    requestSent: null,
     daemonState,
     runningMovesBefore: running.length,
     httpStatuses: [],
@@ -760,7 +763,7 @@ async function stopAll(ctx: WriteContext) {
     method: "moveStop",
     target: "all",
     outcome: running.length ? "pending" : "nothing-to-stop",
-    requestSent: false,
+    requestSent: running.length ? null : false,
     daemonState: null,
     runningMovesBefore: running.length,
     httpStatuses: [],

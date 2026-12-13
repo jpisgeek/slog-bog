@@ -379,7 +379,9 @@ Deno.test("moveStop with nothing running sends no POST", async () => {
     () => model.methods.moveStop.execute({ approved: "moveStop" }, ctx),
   );
   equal(onlyGets(calls), true);
-  equal(writes.map((w) => w.data.outcome), ["nothing-to-stop"]);
+  equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+    ["nothing-to-stop", false],
+  ]);
 });
 
 Deno.test("setMotorMode posts the enum mode and records the confirmed mode", async () => {
@@ -540,7 +542,7 @@ Deno.test("a cancellation while the pending record is written sends no POST", as
     );
     equal(onlyGets(calls), true, allowed);
     equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
-      ["pending", false],
+      ["pending", null],
       ["cancelled", false],
     ]);
   }
@@ -577,7 +579,7 @@ Deno.test("a malformed POST reply is a failed write that may have acted", async 
       /may have acted/,
     );
     equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
-      ["pending", false],
+      ["pending", null],
       ["failed", true],
     ]);
     equal(writes[1].data.httpStatuses, [200]);
@@ -612,7 +614,7 @@ Deno.test("a refused connection is a failed write with requestSent unknown", asy
     globalThis.fetch = original;
   }
   equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
-    ["pending", false],
+    ["pending", null],
     ["failed", null],
   ]);
 });
@@ -666,7 +668,7 @@ Deno.test("requestSent is unknown when a POST connection fails or times out", as
     globalThis.fetch = original;
   }
   equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
-    ["pending", false],
+    ["pending", null],
     ["failed", null],
   ]);
 });
@@ -690,7 +692,7 @@ Deno.test("moveStop: requestSent is unknown when every stop connection fails", a
     globalThis.fetch = original;
   }
   equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
-    ["pending", false],
+    ["pending", null],
     ["failed", null],
   ]);
 });
@@ -743,4 +745,52 @@ Deno.test("setMotorMode never records a move UUID, even from a UUID-shaped reply
       ok.ctx,
     ));
   equal(ok.writes.at(-1)?.data.moveUuids, []);
+});
+
+Deno.test("if the final record cannot be stored, the latest record says unknown, not 'not sent'", async () => {
+  for (
+    const [allowed, run, replies] of [
+      [
+        "move:wake_up",
+        (ctx: Ctx) =>
+          model.methods.move.execute(
+            { action: "wake_up", approved: "move:wake_up" },
+            ctx,
+          ),
+        { ...idle, "POST /api/move/play/wake_up": { uuid: uuidA } },
+      ],
+      [
+        "moveStop",
+        (ctx: Ctx) =>
+          model.methods.moveStop.execute({ approved: "moveStop" }, ctx),
+        {
+          "GET /api/move/running": [{ uuid: uuidA }],
+          "POST /api/move/stop": { status: "stopped" },
+        },
+      ],
+    ] as const
+  ) {
+    const { ctx, writes } = context({
+      writesEnabled: true,
+      allowedWrites: [allowed],
+    });
+    const write = ctx.writeResource;
+    ctx.writeResource = (spec, name, data) =>
+      (data as { outcome: string }).outcome === "pending"
+        ? write(spec, name, data)
+        : Promise.reject(new Error("store full"));
+    const { calls } = await withDaemon(replies, () =>
+      run(ctx).then(
+        () => {
+          throw new Error("expected the final write to fail");
+        },
+        (error) => error,
+      ));
+    // The request went out, the final record failed, so the stored latest
+    // record is the pending one: requestSent must be unknown (null).
+    equal(calls.some((c) => c.method === "POST"), true, allowed);
+    equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+      ["pending", null],
+    ]);
+  }
 });
