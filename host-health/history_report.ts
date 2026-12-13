@@ -116,8 +116,11 @@ const Projection = z.object({
 
 const CheckResult = z.object({
   check: z.enum(CHECKS),
+  stored: z.boolean().describe(
+    "true when a record of this check is stored, readable or not.",
+  ),
   recorded: z.boolean().describe(
-    "false when no record of this check is stored.",
+    "true when at least one version of the record was read.",
   ),
   samples: z.number().int(),
   missingVersions: z.number().int().describe(
@@ -390,7 +393,8 @@ function projectionOf(
       : [];
   });
   if (pts.length < 3) return null;
-  if (pts[pts.length - 1][0] - pts[0][0] < MIN_SPAN_SECONDS * 1000) {
+  const xs = pts.map((p) => p[0]);
+  if (Math.max(...xs) - Math.min(...xs) < MIN_SPAN_SECONDS * 1000) {
     return null;
   }
   const k = slope(pts);
@@ -408,7 +412,9 @@ function projectionOf(
     }
   }
   const bytesPerDay = k * DAY;
-  const [lastX, lastY] = pts.reduce((a, b) => (b[0] >= a[0] ? b : a));
+  // Anchor on the current sample (highest version), not the latest clock
+  // time: after a clock step back, an older write can carry a later time.
+  const [lastX, lastY] = pts[pts.length - 1];
   let at: string | null = null, days: number | null = null;
   if (k < 0) {
     const t = lastX + (threshold - lastY) / k;
@@ -520,6 +526,7 @@ export function buildHistory(
     const unhealthy = series.filter((s) => !s.healthy);
     out.checks.push({
       check,
+      stored: series.length > 0 || reads[check] !== undefined,
       recorded: series.length > 0,
       samples: series.length,
       missingVersions: reads[check]?.missing ?? 0,
@@ -547,7 +554,7 @@ export function buildHistory(
   out.hosts = [...hosts].sort();
   // A check is known when its latest stored version was read. An older
   // sample never stands in for "now".
-  const stored = out.checks.filter((c) => c.recorded || c.latestVersion);
+  const stored = out.checks.filter((c) => c.stored);
   const known = stored.filter((c) => c.currentIsLatest);
   out.healthy = known.some((c) => !c.current!.healthy)
     ? false
@@ -555,7 +562,7 @@ export function buildHistory(
     ? true
     : null;
   for (const c of out.checks) {
-    if (!c.recorded && !c.latestVersion) {
+    if (!c.stored) {
       out.warnings.push(
         `No ${c.check} record is stored. Run the ${c.check} method to record one.`,
       );
@@ -685,7 +692,12 @@ export function renderHistory(out: Output): string {
       ],
       out.checks.map((c) => [
         c.check,
-        c.current ? yesNo(c.current.healthy) : "not recorded",
+        c.current
+          ? yesNo(c.current.healthy) +
+            (c.currentIsLatest ? "" : " (older sample)")
+          : c.stored
+          ? "stored, unreadable"
+          : "not recorded",
         c.current?.checkedAt ?? null,
         c.current
           ? Object.entries(c.current.facts).map(([k, v]) =>

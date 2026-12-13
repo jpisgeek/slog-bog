@@ -490,6 +490,9 @@ Deno.test("an unreadable latest version never reports an older sample as now", (
   // Stored but nothing readable is not "no record".
   const none = buildHistory([], DEFAULTS, RUN, {}, [], reads);
   assertEquals(none.checks[1].recorded, false);
+  assertEquals(none.checks[1].stored, true);
+  assertEquals(none.checks[0].stored, false);
+  assertStringIncludes(renderHistory(none), "stored, unreadable");
   assert(none.warnings.some((w) => w.includes("no version in the window")));
   assertEquals(none.healthy, null);
   OutputSchema.parse(none);
@@ -533,4 +536,39 @@ Deno.test("write order decides current, even when the host clock stepped back", 
   assertEquals(d.span.to, new Date(T0 + 2 * HOUR).toISOString());
   assert(d.span.seconds! >= 0);
   assertEquals(humanBytes(-23.4567), "−23 B");
+});
+
+Deno.test("after a clock step back the projection anchors on the current version", () => {
+  const at = (v: number, hour: number, gib: number) => ({
+    ...disk(v, gib),
+    content: {
+      ...(disk(v, gib).content as Record<string, unknown>),
+      checkedAt: new Date(T0 + hour * HOUR).toISOString(),
+    },
+  });
+  // Writes at 00:00, 04:00 and 02:00 (clock stepped back), 50, 9, 30 GiB.
+  const d = buildHistory(
+    [at(1, 0, 50), at(2, 4, 9), at(3, 2, 30)],
+    DEFAULTS,
+    RUN,
+    {},
+  ).checks[1];
+  assertEquals(d.current!.version, 3);
+  const p = d.projection!;
+  assert(p.daysToThreshold! > 0, "30 GiB now is above the 10 GiB threshold");
+  // Anchor (02:00, 30 GiB), slope from all three points.
+  const k = slope([[0, 50 * GiB], [4 * HOUR, 9 * GiB], [2 * HOUR, 30 * GiB]])!;
+  assertAlmostEquals(
+    p.daysToThreshold!,
+    (10 * GiB - 30 * GiB) / k / 86_400_000,
+    1e-9,
+  );
+  // The span guard uses the full time range, not first and last writes.
+  const short = buildHistory(
+    [at(1, 0, 50), at(2, 2, 40), at(3, 0.01, 45)],
+    DEFAULTS,
+    RUN,
+    {},
+  ).checks[1];
+  assert(short.projection !== null, "2 hours of range is enough");
 });
