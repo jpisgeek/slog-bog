@@ -34,8 +34,7 @@ caveats: >-
   your own datastore. By default (`home`) it replaces the account home
   directory with `~` but keeps project directory names, install paths and
   config paths. The `omit` tag sets every path field to null, relative
-  paths included; only a `sourcePath` that is a registry source or URL stays.
-  Config record names keep only their digest. Skip the report on one run with
+  paths included. Config record names keep only their digest. Skip the report on one run with
   `--skip-report @jpisgeek/mise/toolchain`.
 
   A host that does not answer is recorded as unmeasured, and its counts stay

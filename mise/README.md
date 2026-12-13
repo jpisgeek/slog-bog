@@ -90,13 +90,13 @@ swamp report get @jpisgeek/mise/toolchain --model <your-model> --json
 Set options as definition tags. A bad value gives a warning in the output and
 the default; it never fails the report.
 
-| tag                       | type                       | default                              | description                                                                                                                                                                                                                                                                                                         |
-| ------------------------- | -------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mise.report.paths`       | `home` \| `full` \| `omit` | `"home"`                             | Path fields (dir, installPath, sourcePath, config path): home normalizes an absolute path and replaces the account home directory (macOS, Linux, Windows) with ~; full keeps paths as stored; omit sets every path field to null (relative paths too) and keeps only a sourcePath that is a registry source or URL. |
-| `mise.report.errorDetail` | `hide` \| `show`           | `"hide"`                             | Host error excerpts stored when the model's errorDetail option is on. hide sets them to null.                                                                                                                                                                                                                       |
-| `mise.report.stale`       | `include` \| `exclude`     | `"include"`                          | Retained rows the last sweep could not refresh. include keeps them, flagged stale; exclude leaves them out of the tables, the matrix and the worklist.                                                                                                                                                              |
-| `mise.report.maxRows`     | integer                    | `200`                                | Row cap for each markdown list table (hosts, matrix, drift, configs, stale). The fixed Sweep table is not capped. The JSON is not capped.                                                                                                                                                                           |
-| `mise.report.sections`    | string                     | `"hosts,matrix,drift,configs,stale"` | Comma list of markdown sections: hosts, matrix, drift, configs, stale. The JSON always holds every section.                                                                                                                                                                                                         |
+| tag                       | type                       | default                              | description                                                                                                                                                                                                                                                |
+| ------------------------- | -------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mise.report.paths`       | `home` \| `full` \| `omit` | `"home"`                             | Path fields (dir, installPath, sourcePath, config path): home normalizes an absolute path and replaces the account home directory (macOS, Linux, Windows) with ~; full keeps paths as stored; omit sets every path field to null, relative paths included. |
+| `mise.report.errorDetail` | `hide` \| `show`           | `"hide"`                             | Host error excerpts stored when the model's errorDetail option is on. hide sets them to null.                                                                                                                                                              |
+| `mise.report.stale`       | `include` \| `exclude`     | `"include"`                          | Retained rows the last sweep could not refresh. include keeps them, flagged stale; exclude leaves them out of the tables, the matrix and the worklist.                                                                                                     |
+| `mise.report.maxRows`     | integer                    | `200`                                | Row cap for each markdown list table (hosts, matrix, drift, configs, stale). The fixed Sweep table is not capped. The JSON is not capped.                                                                                                                  |
+| `mise.report.sections`    | string                     | `"hosts,matrix,drift,configs,stale"` | Comma list of markdown sections: hosts, matrix, drift, configs, stale. The JSON always holds every section.                                                                                                                                                |
 
 ```yaml
 # In the model definition. Tag values are strings.
@@ -273,9 +273,8 @@ globalArguments:
 `@jpisgeek/mise/toolchain` report runs after every method and stays in your own
 datastore. By default (`home`) it replaces the account home directory with `~`
 but keeps project directory names, install paths and config paths. The `omit`
-tag sets every path field to null, relative paths included; only a `sourcePath`
-that is a registry source or URL stays. Config record names keep only their
-digest. Skip the report on one run with
+tag sets every path field to null, relative paths included. Config record names
+keep only their digest. Skip the report on one run with
 `--skip-report @jpisgeek/mise/toolchain`. A host that does not answer is
 recorded as unmeasured, and its counts stay null rather than dropping to zero.
 This matters more than it sounds: mise is routinely missing from a non-login

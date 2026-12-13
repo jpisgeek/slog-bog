@@ -715,7 +715,7 @@ Deno.test("closed-set node fields withhold anything outside the set", () => {
   assertEquals([b.error, b.failureKind], ["timed-out", "failed"]);
 });
 
-Deno.test("omit drops relative paths; only a registry source or URL survives", () => {
+Deno.test("omit drops every path value, relative and scheme-like ones too", () => {
   const out = buildToolchain(
     [
       rec("node", node("alpha", { dir: "projects/private" })),
@@ -756,11 +756,18 @@ Deno.test("omit drops relative paths; only a registry source or URL survives", (
   assert(!text.includes("projects/private"), "no relative path survives");
   assert(!text.includes("relative/install"));
   const src = Object.fromEntries(out.tools.map((t) => [t.tool, t.sourcePath]));
-  assertEquals(src, {
-    go: "aqua:golang/go",
-    node: null,
-    ruby: "https://example.com/ruby",
-  });
+  assertEquals(src, { go: null, node: null, ruby: null });
+  const colon = buildToolchain(
+    [rec(
+      "tool",
+      tool("alpha", "x", "1", {
+        sourcePath: "projects:private/mise.toml",
+      }),
+    )],
+    parseOptions({ "mise.report.paths": "omit" }).options,
+    RUN,
+  );
+  assertEquals(colon.tools[0].sourcePath, null);
   // C: is a drive, not a registry scheme.
   const win = buildToolchain(
     [rec("tool", tool("alpha", "x", "1", { sourcePath: "C:\\p\\mise.toml" }))],

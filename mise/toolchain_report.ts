@@ -60,7 +60,7 @@ export const DRIFT_ORDER = [
 /** Report options, read from definition tags `mise.report.<option>`. */
 export const OptionsSchema = z.object({
   paths: z.enum(["home", "full", "omit"]).default("home").describe(
-    "Path fields (dir, installPath, sourcePath, config path): home normalizes an absolute path and replaces the account home directory (macOS, Linux, Windows) with ~; full keeps paths as stored; omit sets every path field to null (relative paths too) and keeps only a sourcePath that is a registry source or URL.",
+    "Path fields (dir, installPath, sourcePath, config path): home normalizes an absolute path and replaces the account home directory (macOS, Linux, Windows) with ~; full keeps paths as stored; omit sets every path field to null, relative paths included.",
   ),
   errorDetail: z.enum(["hide", "show"]).default("hide").describe(
     "Host error excerpts stored when the model's errorDetail option is on. hide sets them to null.",
@@ -452,18 +452,14 @@ export function shapePath(
 }
 
 /** sourcePath is a file path for a config source and a URL or name for a registry. */
-/** A registry source or URL (`aqua:…`, `https://…`), not a file path. */
-function isRegistrySource(p: string): boolean {
-  return /^[a-z][a-z0-9+.-]+:/i.test(p);
-}
-
 function shapeSource(
   p: string | null | undefined,
   mode: Options["paths"],
 ): string | null {
   if (p === null || p === undefined) return null;
-  // With omit, only a registry source or URL survives; any path goes.
-  if (mode === "omit") return isRegistrySource(p) ? p : null;
+  // mise reports the config file that asked for the tool here, so omit
+  // drops it like every other path field.
+  if (mode === "omit") return null;
   return shapePath(p, mode);
 }
 
