@@ -208,13 +208,12 @@ Deno.test("error text is reduced to a flag", async () => {
 });
 
 Deno.test("unknown enum values and unsafe strings become unknown or null", () => {
-  const data = project(base, {
+  const outcomes = {
     daemon: validate("daemon", 200, {
       ...recorded["/api/daemon/status"] as object,
       state: "exploded",
       version: "1.0; rm -rf /",
       robot_name: "<script>",
-      backend_status: "x",
     }),
     appLock: validate("appLock", 200, { state: "new_state" }),
     motors: validate("motors", 200, { mode: "new_mode" }),
@@ -222,7 +221,11 @@ Deno.test("unknown enum values and unsafe strings become unknown or null", () =>
       info: { name: "a\u0000b", source_kind: "local" },
       state: "weird",
     }),
-  }, "2026-12-12T00:00:00.000Z");
+  };
+  // Every reply is valid, so the values below come from projection, not
+  // from a failed route.
+  for (const outcome of Object.values(outcomes)) equal(outcome.ok, true);
+  const data = project(base, outcomes, "2026-12-12T00:00:00.000Z");
   equal(
     [
       data.daemonState,
@@ -329,6 +332,8 @@ Deno.test("baseUrl accepts a robot address only: host and port, private or loopb
       "http://127.0.0.1:8000",
       "http://[::1]:8000",
       "http://[fd12:3456::1]:8000",
+      "http://[fc00::1]:8000",
+      "http://[fdff::1]:8000",
       `https://${ip(10, 1, 2, 3)}`,
     ]
   ) equal(ok(good), true, good);
@@ -359,6 +364,9 @@ Deno.test("baseUrl accepts a robot address only: host and port, private or loopb
       "http://0.0.0.0:8000",
       "http://224.0.0.1:8000",
       "http://[fe80::1]:8000",
+      "http://[fc::1]:8000",
+      "http://[fd1::1]:8000",
+      "http://[fe00::1]:8000",
       "http://[2001:db8::1]:8000",
     ]
   ) equal(ok(bad), false, bad);
@@ -541,6 +549,11 @@ Deno.test("a reply meant for another route is malformed (cross-route)", () => {
       ["motors", lock],
       ["appLock", motors],
       ["app", lock],
+      ["appLock", recorded["/api/daemon/status"]],
+      ["appLock", {
+        state: "running",
+        info: { name: "x", source_kind: "local" },
+      }],
       ["daemon", { state: "running" }],
     ] as const
   ) {
@@ -551,6 +564,8 @@ Deno.test("a reply meant for another route is malformed (cross-route)", () => {
     }, `${key} <- ${JSON.stringify(body)}`);
   }
   equal(validate("daemon", 200, recorded["/api/daemon/status"]).ok, true);
+  equal(validate("appLock", 200, lock).ok, true);
+  equal(validate("appLock", 200, { state: "future_state" }).ok, true);
 });
 
 Deno.test("a cancellation after the requests finish still writes nothing", async () => {

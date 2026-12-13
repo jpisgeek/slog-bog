@@ -52,7 +52,8 @@ export function isAllowedHost(hostname: string): boolean {
       (o[0] === 100 && o[1] >= 64 && o[1] <= 127);
   }
   const v6 = /^\[([0-9a-f:.]+)\]$/i.exec(hostname)?.[1].toLowerCase();
-  return v6 !== undefined && /^f[cd][0-9a-f]{0,2}:/.test(v6);
+  // Unique-local: the first group has exactly four hex digits and starts fc or fd.
+  return v6 !== undefined && /^f[cd][0-9a-f]{2}:/.test(v6);
 }
 
 /**
@@ -151,10 +152,20 @@ const Replies = {
     version: Text.nullable().optional(),
     error: Text.nullable().optional(),
   }),
-  appLock: z.object({
+  // Lock states are open-ended (future states are stored as "unknown"), so
+  // the lock shape also refuses the keys that mark a daemon, motors or app
+  // reply, to keep a reply meant for another route from passing.
+  // looseObject keeps the other keys so the check can see them; the transform
+  // then keeps only the fields this model reads.
+  appLock: z.looseObject({
     state: z.string().max(64),
     holder_name: Text.nullable().optional(),
-  }),
+  }).refine(
+    (reply) =>
+      !["robot_name", "backend_status", "wireless_version", "mode", "info"]
+        .some((key) => key in reply),
+    "Reply belongs to another route",
+  ).transform(({ state }) => ({ state })),
   motors: z.object({ mode: z.string().max(64) }),
   // The daemon answers JSON null when no app runs.
   app: z.union([
