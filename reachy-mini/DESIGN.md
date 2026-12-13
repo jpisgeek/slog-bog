@@ -125,7 +125,8 @@ recorded moves (`expressions.ts`).
   wherever the head is. The official example uses a 1-second initial goto.
   `express` sends `POST /api/move/goto` to the recorded start pose (head,
   antennas, body yaw, 1 s), waits until `/api/move/running` is empty (at most 3
-  s), and only then plays.
+  s; each read is bounded by the time left and a late answer does not count),
+  checks cancellation and quiet hours again, and only then plays.
 - **Sound.** Emotion moves play a sound file beside the move. Quiet hours apply
   to them (override with its own approval, as for `speak`); the head wobble is
   turned off first (HTTP 200 only), so audio never adds motion. Dance moves are

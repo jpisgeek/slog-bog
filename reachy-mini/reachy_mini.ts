@@ -1176,6 +1176,7 @@ const ExpressOutcome = z.enum([
   "goto-not-finished",
   "wobble-disable-failed",
   "play-failed",
+  "quiet-hours-started",
   "uncertain",
   "cancelled",
 ]);
@@ -1307,6 +1308,9 @@ async function express(
     startedAt: now.toISOString(),
     finishedAt: null,
   };
+  // requestSent once a request got no answer: null if nothing was answered
+  // yet in this attempt, true if an earlier request was.
+  const answered = (): true | null => httpStatuses.length > 0 ? true : null;
   const record = (data: ExpressAction) =>
     ctx.writeResource("expression", instance, ExpressAction.parse(data));
   await record(base);
@@ -1350,9 +1354,11 @@ async function express(
     } catch (error) {
       const code = httpStatusOf(error);
       if (code !== null) httpStatuses.push(code);
+      // No answer: unknown if nothing was answered before, else true (an
+      // earlier request of this attempt reached the daemon).
       return await fail(
         code === null ? "uncertain" : failed,
-        code === null ? null : true,
+        code === null ? answered() : true,
         `${what} failed (${
           describeFailure(
             error instanceof RouteError ? error.problem : "network",
@@ -1384,27 +1390,46 @@ async function express(
   }
   moveUuids.push(gotoUuid);
 
-  // 2. Wait until no move runs (the goto takes StartGotoSeconds).
+  // 2. Wait until no move runs (the goto takes StartGotoSeconds). Every
+  //    poll is bounded by the time left, and an answer that arrives after
+  //    the deadline does not count.
   const deadline = Date.now() + ExpressLimits.gotoWaitMs;
   let idle = false;
   try {
     await expressDeps.sleep(StartGotoSeconds * 1000, ctx.signal);
     while (!idle) {
-      const left = await readRunning(wctx);
-      if (left.length === 0) idle = true;
-      else if (Date.now() >= deadline) break;
-      else await expressDeps.sleep(ExpressLimits.gotoPollMs, ctx.signal);
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      const bound = AbortSignal.timeout(left);
+      const signal = ctx.signal ? AbortSignal.any([ctx.signal, bound]) : bound;
+      const reply = await readRoute(baseUrl, WriteRoutes.running, signal);
+      const parsed = RunningMoves.safeParse(reply.body);
+      if (!parsed.success) throw new GateError("malformed");
+      if (Date.now() > deadline) break;
+      if (parsed.data.length === 0) idle = true;
+      else {
+        await expressDeps.sleep(
+          Math.min(
+            ExpressLimits.gotoPollMs,
+            Math.max(0, deadline - Date.now()),
+          ),
+          ctx.signal,
+        );
+      }
     }
   } catch (error) {
-    if (error instanceof CancelledError) {
+    if (ctx.signal?.aborted) {
       await finish("cancelled", true);
-      throw error;
+      throw new CancelledError();
     }
-    return await fail(
-      "goto-not-finished",
-      true,
-      "Cannot read running moves after the start goto; not playing",
-    );
+    if (!(error instanceof CancelledError)) {
+      return await fail(
+        "goto-not-finished",
+        true,
+        "Cannot read running moves after the start goto; not playing",
+      );
+    }
+    // The per-poll bound fired: the deadline passed.
   }
   if (!idle) {
     return await fail(
@@ -1440,7 +1465,23 @@ async function express(
     }
   }
 
-  // 4. Play. The dataset and move come from the fixed table.
+  // 4. Last checks right before play: a cancellation, or quiet hours that
+  //    began during this run without the override, stop it here.
+  if (ctx.signal?.aborted) {
+    await finish("cancelled", true);
+    throw new CancelledError();
+  }
+  if (
+    entry.sound && !quiet && inQuietHours(config.quietHours, expressDeps.now())
+  ) {
+    return await fail(
+      "quiet-hours-started",
+      true,
+      "Quiet hours began during this run; not playing (run again with the quiet-hours override)",
+    );
+  }
+
+  // 5. Play. The dataset and move come from the fixed table.
   const playUuid = await send(
     expressionPlayPath(args.expression),
     undefined,

@@ -108,14 +108,19 @@ security: >-
   starts a move at its first frame with no initial goto, so the head would
   jump there. `express` therefore first sends a 1-second goto to the move's
   recorded start pose (taken from the pinned dataset revision), waits until
-  no move runs (at most 3 s, else it stops with `goto-not-finished`), turns
-  the audio-driven head wobble off for moves with sound (HTTP 200 only), and
-  then plays. The daemon refreshes these datasets from Hugging Face every 24
+  no move runs (at most 3 s in all; each read is cut off at that deadline
+  and a late answer does not count, else it stops with
+  `goto-not-finished`), turns the audio-driven head wobble off for moves
+  with sound (HTTP 200 only), checks again for a cancellation and, for a
+  move with sound, for quiet hours that began during the run
+  (`quiet-hours-started`), and then plays. The daemon refreshes these datasets from Hugging Face every 24
   hours and downloads one on first use if it is not cached, so a first play
   can be slow or time out (`uncertain`), and a later Pollen edit to a move
   could change its first frame. Express records hold the move name, outcome
   (`sent`, `goto-failed`, `goto-not-finished`, `wobble-disable-failed`,
-  `play-failed`, `uncertain`, `cancelled`), HTTP codes and move UUIDs.
+  `play-failed`, `quiet-hours-started`, `uncertain`, `cancelled`), HTTP codes
+  and move UUIDs. `requestSent` is `true` once any request of the attempt
+  was answered, and `null` only when nothing was answered.
   `sent` means the daemon accepted the move, not that it completed.
 
 

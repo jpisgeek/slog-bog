@@ -32,6 +32,8 @@ export type Expression = {
   use: string;
   sound: boolean;
   durationS: number;
+  /** Largest absolute body yaw over the whole move, in radians. */
+  maxBodyYaw: number;
   sha256: string;
   start: {
     head: {
@@ -54,6 +56,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "a task finished well",
     sound: true,
     durationS: 2.3,
+    maxBodyYaw: 0.1459,
     sha256: "c319b0c13c867f13b5200621662034c482e3ad079193f4ba5478a793f4c1cf11",
     start: {
       head: {
@@ -73,6 +76,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "yes, agreement",
     sound: true,
     durationS: 3.4,
+    maxBodyYaw: 0.0,
     sha256: "b355cabc9c7ef844055b2b3bb96ca914118fab1c842429e724f512852aa47568",
     start: {
       head: {
@@ -92,6 +96,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "a greeting",
     sound: true,
     durationS: 3.5,
+    maxBodyYaw: 0.0,
     sha256: "abeb5233b28118c66111875345d441e76ae54346a4e79a25914d07dcc1aedced",
     start: {
       head: {
@@ -111,6 +116,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "come here, someone is needed",
     sound: true,
     durationS: 3.2,
+    maxBodyYaw: 0.0568,
     sha256: "b890f8eac865c8d78d97afb344717f31d9f1917e243d4e298c088fa2fb25bc71",
     start: {
       head: {
@@ -130,6 +136,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "a light question, waiting for an answer",
     sound: true,
     durationS: 2.6,
+    maxBodyYaw: 0.121,
     sha256: "835a8e49b0335788ab730d052eb2fc5d08d624c22947e9108acdaa93eb67ed2e",
     start: {
       head: {
@@ -149,6 +156,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "unsure, stuck",
     sound: true,
     durationS: 6.1,
+    maxBodyYaw: 0.0,
     sha256: "897f80471bd2eb3a073dd05dd82bbd428cca2d8051181cf5526bdbbe021dd0e9",
     start: {
       head: {
@@ -168,6 +176,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "bad news, something failed",
     sound: true,
     durationS: 5.9,
+    maxBodyYaw: 0.1619,
     sha256: "0079878a3dbd7be21192764ae9ac7aee5c4a3e472f8cf30995e9227d123bf808",
     start: {
       head: {
@@ -187,6 +196,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "understood",
     sound: true,
     durationS: 2.6,
+    maxBodyYaw: 0.0,
     sha256: "78294e3e9b71a590d488e9578a0c1b123ad4c6236a3a4af8ef4a74707a2cf4e6",
     start: {
       head: {
@@ -206,6 +216,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "thinking",
     sound: true,
     durationS: 5.5,
+    maxBodyYaw: 0.0,
     sha256: "fb07c774e2f52d098833e23ee43dece8adf7c85951bcdce5481d8e38fc2f0b0a",
     start: {
       head: {
@@ -225,6 +236,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "calm, almost still",
     sound: true,
     durationS: 4.6,
+    maxBodyYaw: 0.0211,
     sha256: "759246affdd6c208be7606cb8fc7035906a6806845ba31ea81d3ced08eec8619",
     start: {
       head: {
@@ -244,6 +256,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "relief, a problem is solved",
     sound: true,
     durationS: 5.0,
+    maxBodyYaw: 0.0,
     sha256: "5c409f15ac4a11e2baf760f4146146b84a2c3ab8a5efc97b2bc5014de20b138f",
     start: {
       head: {
@@ -263,6 +276,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "a silent nod",
     sound: false,
     durationS: 1.8,
+    maxBodyYaw: 0.0,
     sha256: "3f4dd31fdcc48691386ae562bb0f53fbb7f7ec7e5969fdd0edb4d72a1ba19d50",
     start: {
       head: { x: 0.0, y: 0.0, z: 0.0, roll: 0.0, pitch: -0.0046, yaw: 0.0 },
@@ -275,6 +289,7 @@ export const Expressions: Readonly<Record<string, Expression>> = Object.freeze({
     use: "a silent emphatic nod",
     sound: false,
     durationS: 1.9,
+    maxBodyYaw: 0.0,
     sha256: "e646a1faf9e32b20bc159a8414cfcc8383a0b9a9d315b19fc61ec884eeeb308f",
     start: {
       head: { x: 0.0, y: 0.0, z: 0.0, roll: 0.0, pitch: -0.0, yaw: 0.0 },

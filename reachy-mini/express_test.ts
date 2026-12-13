@@ -37,7 +37,12 @@ const PLAY_SOUND = "/api/move/play/recorded-move-dataset/" +
 const PLAY_SILENT = "/api/move/play/recorded-move-dataset/" +
   "pollen-robotics/reachy-mini-dances-library/simple_nod";
 
-type Call = { method: string; path: string; body?: string };
+type Call = {
+  method: string;
+  path: string;
+  body?: string;
+  signal?: AbortSignal;
+};
 type Reply = Response | ((call: Call) => Response | Promise<Response>);
 
 function context(
@@ -92,6 +97,7 @@ async function withDaemon<T>(
       method: init?.method ?? "GET",
       path: url.pathname,
       body: typeof init?.body === "string" ? init.body : undefined,
+      signal: init?.signal ?? undefined,
     };
     calls.push(call);
     const key = `${call.method} ${call.path}`;
@@ -133,6 +139,15 @@ const DAY = new Date("2026-12-13T17:00:00Z"); // 12:00 in New York
 const NIGHT = new Date("2026-12-14T04:00:00Z"); // 23:00 in New York
 const sleeps: number[] = [];
 
+/** Angle of R = Rz(yaw) Ry(pitch) Rx(roll) from the identity, in radians. */
+function totalRotation(h: { roll: number; pitch: number; yaw: number }) {
+  const [cr, sr] = [Math.cos(h.roll), Math.sin(h.roll)];
+  const [cp, sp] = [Math.cos(h.pitch), Math.sin(h.pitch)];
+  const [cy, sy] = [Math.cos(h.yaw), Math.sin(h.yaw)];
+  const trace = cy * cp + (sy * sp * sr + cy * cr) + cp * cr;
+  return Math.acos(Math.max(-1, Math.min(1, (trace - 1) / 2)));
+}
+
 function reset(now = DAY) {
   expressDeps.now = () => now;
   sleeps.length = 0;
@@ -152,8 +167,14 @@ Deno.test("table: every entry passes the selection rules and the routes exist in
     equal(/^[a-z0-9_]{1,32}$/.test(name), true, name);
     equal(e.durationS <= 7, true, name);
     const h = e.start.head;
-    const rot = Math.max(Math.abs(h.roll), Math.abs(h.pitch), Math.abs(h.yaw));
-    equal(rot <= (10 * Math.PI) / 180, true, `${name} start rotation`);
+    // Total rotation from neutral (extrinsic xyz, as the daemon uses).
+    equal(
+      totalRotation(h) <= (10 * Math.PI) / 180,
+      true,
+      `${name} start rotation`,
+    );
+    equal(e.maxBodyYaw <= (10 * Math.PI) / 180, true, `${name} max body yaw`);
+    equal(Math.abs(e.start.bodyYaw) <= e.maxBodyYaw + 1e-4, true, name);
     equal(Math.hypot(h.x, h.y, h.z) <= 0.025, true, `${name} start offset`);
     equal(Math.abs(e.start.bodyYaw) <= (10 * Math.PI) / 180, true, name);
     equal(/^[0-9a-f]{64}$/.test(e.sha256), true, name);
@@ -337,7 +358,102 @@ Deno.test("express does not play when the start goto fails or does not finish", 
   }
   equal(writesOf(r.calls).map((x: Call) => x.path), ["/api/move/goto"]);
   equal(c.writes.at(-1)!.data.outcome, "goto-not-finished");
-  equal(sleeps.includes(ExpressLimits.gotoPollMs), true);
+});
+
+Deno.test("express: an idle answer that arrives after the deadline does not count", async () => {
+  reset();
+  const realNow = Date.now;
+  let clock = 1_000_000;
+  Date.now = () => clock;
+  try {
+    const c = context();
+    let reads = 0;
+    const r = await withDaemon({
+      "GET /api/move/running": () => {
+        // The first read is the precondition; the next answers late.
+        if (reads++ > 0) clock += ExpressLimits.gotoWaitMs + 1;
+        return Response.json([]);
+      },
+    }, () => express(c.ctx, approve)).catch((e) => e);
+    equal(writesOf(r.calls).map((x: Call) => x.path), ["/api/move/goto"]);
+    equal(c.writes.at(-1)!.data.outcome, "goto-not-finished");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+Deno.test("express: a cancellation during the wobble request stops before play", async () => {
+  reset();
+  const controller = new AbortController();
+  const c = context({}, {}, controller.signal);
+  const r = await withDaemon({
+    "POST /api/media/wobbling/disable": () => {
+      controller.abort();
+      return Response.json({ status: "ok" });
+    },
+  }, () => express(c.ctx, approve)).catch((e) => e);
+  equal(writesOf(r.calls).map((x: Call) => x.path), [
+    "/api/move/goto",
+    "/api/media/wobbling/disable",
+  ]);
+  const last = c.writes.at(-1)!.data;
+  equal([last.outcome, last.requestSent], ["cancelled", true]);
+});
+
+Deno.test("express: quiet hours that begin during the run stop a sound move before play", async () => {
+  reset();
+  const times = [
+    new Date("2026-12-14T02:59:59Z"), // 21:59:59 in New York
+    new Date("2026-12-14T03:00:01Z"), // 22:00:01
+  ];
+  expressDeps.now = () => times.shift() ?? new Date("2026-12-14T03:00:02Z");
+  const c = context();
+  const r = await withDaemon({}, () => express(c.ctx, approve)).catch((e) => e);
+  equal(writesOf(r.calls).map((x: Call) => x.path), [
+    "/api/move/goto",
+    "/api/media/wobbling/disable",
+  ]);
+  equal(c.writes.at(-1)!.data.outcome, "quiet-hours-started");
+  // A silent move is not affected.
+  reset();
+  const t2 = [
+    new Date("2026-12-14T02:59:59Z"),
+    new Date("2026-12-14T03:00:01Z"),
+  ];
+  expressDeps.now = () => t2.shift() ?? new Date("2026-12-14T03:00:02Z");
+  const c2 = context();
+  const r2 = await withDaemon({}, () => express(c2.ctx, silent));
+  equal(writesOf(r2.calls).map((x: Call) => x.path), [
+    "/api/move/goto",
+    PLAY_SILENT,
+  ]);
+});
+
+Deno.test("express: requestSent after a request with no answer: null before any answer, true after", async () => {
+  reset();
+  const dead = () => Promise.reject(new TypeError("connection reset"));
+  let c = context();
+  await withDaemon(
+    { "POST /api/move/goto": dead as unknown as Reply },
+    () => express(c.ctx, approve),
+  ).catch(() => {});
+  equal(
+    [c.writes.at(-1)!.data.outcome, c.writes.at(-1)!.data.requestSent],
+    ["uncertain", null],
+  );
+  for (const path of ["/api/media/wobbling/disable", PLAY_SOUND]) {
+    reset();
+    c = context();
+    await withDaemon(
+      { [`POST ${path}`]: dead as unknown as Reply },
+      () => express(c.ctx, approve),
+    ).catch(() => {});
+    equal(
+      [c.writes.at(-1)!.data.outcome, c.writes.at(-1)!.data.requestSent],
+      ["uncertain", true],
+      path,
+    );
+  }
 });
 
 Deno.test("express: wobble disable failure stops before play; play failure is recorded", async () => {
@@ -383,4 +499,27 @@ Deno.test("express: only HTTP 200 counts; a 202 goto reply stops before play", a
   equal(writesOf(r.calls).map((x: Call) => x.path), ["/api/move/goto"]);
   equal(c.writes.at(-1)!.data.outcome, "goto-failed");
   equal(c.writes.at(-1)!.data.httpStatuses, [202]);
+});
+
+Deno.test("express: a running-moves read that hangs is cut off at the deadline", async () => {
+  reset();
+  const c = context();
+  let reads = 0;
+  const started = Date.now();
+  const r = await withDaemon({
+    "GET /api/move/running": (call) => {
+      if (reads++ === 0) return Response.json([]);
+      // Never answers; only the request's abort signal ends it.
+      return new Promise<Response>((_, reject) =>
+        call.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("aborted", "AbortError")),
+        )
+      );
+    },
+  }, () => express(c.ctx, approve)).catch((e) => e);
+  const took = Date.now() - started;
+  equal(took < ExpressLimits.gotoWaitMs + 1000, true, `took ${took} ms`);
+  equal(writesOf(r.calls).map((x: Call) => x.path), ["/api/move/goto"]);
+  equal(c.writes.at(-1)!.data.outcome, "goto-not-finished");
 });
