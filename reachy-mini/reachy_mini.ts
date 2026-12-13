@@ -14,6 +14,7 @@ import {
   sha256Hex,
   SpeakBudget,
   SpeakLimits,
+  SpeechCancelled,
   speechDeps,
   synthesizeSay,
   voiceListed,
@@ -1196,6 +1197,35 @@ async function speak(
   ) {
     throw new GateError("Robot media is not available for playback");
   }
+  // Ledger, bound to this robot. Read before any write: a missing ledger
+  // starts a new one; an unreadable or invalid ledger refuses (fail closed),
+  // so ownership and retirement history are never discarded.
+  const storedLedger = await readStored(ctx, "sound-ledger");
+  let ledger: Ledger;
+  if (storedLedger === null) {
+    const salt = speakDeps.randomHex(16);
+    ledger = {
+      salt,
+      robotTag: await robotTag(salt, hardwareId),
+      entries: [],
+      retired: [],
+      nextSeq: 0,
+    };
+  } else {
+    const parsedLedger = LedgerSchema.safeParse(storedLedger);
+    if (!parsedLedger.success) {
+      throw new GateError("The sound ledger record is invalid");
+    }
+    const tag = await robotTag(parsedLedger.data.salt, hardwareId);
+    // A different robot: drop ownership claims (nothing is deleted); the
+    // sequence counter carries over so names stay unique.
+    ledger = tag === parsedLedger.data.robotTag ? parsedLedger.data : {
+      ...parsedLedger.data,
+      robotTag: tag,
+      entries: [],
+      retired: [],
+    };
+  }
   const budget = nextBudget(
     await readStored(ctx, "speak-budget"),
     now,
@@ -1248,27 +1278,6 @@ async function speak(
     throw new Error(message);
   };
 
-  // Ledger, bound to this robot.
-  const storedLedger = await readStored(ctx, "sound-ledger").catch(() => null);
-  const parsedLedger = LedgerSchema.safeParse(storedLedger);
-  let ledger: Ledger;
-  if (parsedLedger.success) {
-    const tag = await robotTag(parsedLedger.data.salt, hardwareId);
-    ledger = tag === parsedLedger.data.robotTag ? parsedLedger.data : {
-      salt: parsedLedger.data.salt,
-      robotTag: tag,
-      entries: [],
-      retired: [],
-    };
-  } else {
-    const salt = speakDeps.randomHex(16);
-    ledger = {
-      salt,
-      robotTag: await robotTag(salt, hardwareId),
-      entries: [],
-      retired: [],
-    };
-  }
   /** Durably drop names from the ledger and remember them as retired. */
   const retire = (names: string[]): Ledger => ({
     ...ledger,
@@ -1348,8 +1357,16 @@ async function speak(
       if (!voiceListed(voices, config.speechVoice)) {
         throw new Error("voice not installed");
       }
-      wav = await synthesizeSay(config.speechVoice, text);
-    } catch {
+      wav = await synthesizeSay(config.speechVoice, text, ctx.signal);
+    } catch (error) {
+      if (error instanceof SpeechCancelled || ctx.signal?.aborted) {
+        return await fail("cancelled", "Speak cancelled", {
+          cacheHit,
+          requestSent: deleted > 0,
+          httpStatuses,
+          deletedOwnedFiles: deleted,
+        });
+      }
       return await fail("synthesis-failed", "Speech synthesis failed", {
         cacheHit,
         requestSent: false,
@@ -1429,17 +1446,38 @@ async function speak(
       }
     }
 
-    // Choose a name that is not listed, not owned and never retired.
+    // Name = content hash + a sequence number that only goes up and is
+    // stored before the upload, so a name is never reused. It is also checked
+    // against the robot's list, the ledger and retired names.
     const taken = (candidate: string) =>
       listed.has(candidate) || ledger.retired.includes(candidate) ||
       ledger.entries.some((e) => e.name === candidate);
-    const baseName = `swamp-${wavSha256.slice(0, 16)}.wav`;
-    let candidate: string | null = taken(baseName) ? null : baseName;
-    for (let i = 0; candidate === null && i < 5; i++) {
-      const fresh = `swamp-${wavSha256.slice(0, 16)}-${
-        speakDeps.randomHex(4)
+    let seq = ledger.nextSeq;
+    let candidate: string | null = null;
+    for (let i = 0; i < 64 && seq <= 0xffffffff; i++, seq++) {
+      const next = `swamp-${wavSha256.slice(0, 16)}-${
+        seq.toString(16).padStart(8, "0")
       }.wav`;
-      if (!taken(fresh)) candidate = fresh;
+      if (!taken(next)) {
+        candidate = next;
+        break;
+      }
+    }
+    if (candidate !== null) {
+      try {
+        await saveLedger({ ...ledger, nextSeq: seq + 1 });
+      } catch {
+        return await fail(
+          "ledger-write-failed",
+          "Cannot reserve an upload name",
+          {
+            cacheHit,
+            requestSent: deleted > 0,
+            httpStatuses,
+            deletedOwnedFiles: deleted,
+          },
+        );
+      }
     }
     if (candidate === null || !OwnedName.safeParse(candidate).success) {
       return await fail("upload-failed", "No free upload name", {

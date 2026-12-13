@@ -126,10 +126,15 @@ export function checkWav(bytes: Uint8Array): WavInfo {
         bits: view.getUint16(body + 14, true),
       };
     } else if (id === "data") {
+      if (data) throw new Error("Synthesized audio has two data chunks");
       data = { start: body, size };
-      break;
     }
     offset = body + size + (size % 2);
+  }
+  // Every chunk was walked to the end of the file; nothing may be left over
+  // (a trailing pad byte is allowed).
+  if (offset !== bytes.byteLength && offset !== bytes.byteLength + 1) {
+    throw new Error("Synthesized audio has trailing bytes after its chunks");
   }
   if (!fmt || !data) {
     throw new Error("Synthesized audio has no fmt or data chunk");
@@ -220,8 +225,11 @@ export const Ledger = z.strictObject({
   salt: HexString(32),
   robotTag: HexString(64),
   entries: z.array(LedgerEntry).max(64),
-  // Names dropped from the ledger; never reused (newest kept).
+  // Names dropped from the ledger (newest kept). A second guard: names are
+  // unique by nextSeq.
   retired: z.array(OwnedName).max(256).default([]),
+  // The next upload sequence number; it only goes up.
+  nextSeq: z.number().int().min(0).max(0xffffffff).default(0),
 });
 export type Ledger = z.infer<typeof Ledger>;
 
@@ -328,9 +336,17 @@ export function voiceListed(listing: string, voice: string): boolean {
  * Synthesize a phrase with macOS say. The text goes through a 0600 file in a
  * 0700 temp folder (never through process arguments); both are removed.
  */
+/** Thrown when the caller cancels before say starts. */
+export class SpeechCancelled extends Error {
+  constructor() {
+    super("Speech synthesis cancelled");
+  }
+}
+
 export async function synthesizeSay(
   voice: string,
   text: string,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   if (speechDeps.os() !== "darwin") {
     throw new Error("The say engine needs macOS");
@@ -341,6 +357,8 @@ export async function synthesizeSay(
     const textPath = `${dir}/text.txt`;
     const outPath = `${dir}/out.wav`;
     await Deno.writeTextFile(textPath, text, { mode: 0o600 });
+    // Last point before say starts.
+    if (signal?.aborted) throw new SpeechCancelled();
     await speechDeps.runSay(voice, textPath, outPath);
     return await Deno.readFile(outPath);
   } finally {

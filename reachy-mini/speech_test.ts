@@ -88,6 +88,9 @@ function context(
   }[] = [];
   const store: Record<string, Record<string, unknown>> = { ...stored };
   let failLedgerWrites = false;
+  // Fail ledger writes from this 1-based write number on (0 = never).
+  let failLedgerFrom = 0;
+  let ledgerWrites = 0;
   const ctx = {
     globalArgs: model.globalArguments.parse({
       baseUrl: base,
@@ -100,20 +103,28 @@ function context(
     signal,
     logger: { warning: () => {} },
     writeResource: (spec: string, name: string, data: unknown) => {
-      if (spec === "soundLedger" && failLedgerWrites) {
-        return Promise.reject(new Error("store full"));
+      if (spec === "soundLedger") {
+        ledgerWrites++;
+        if (
+          failLedgerWrites ||
+          (failLedgerFrom > 0 && ledgerWrites >= failLedgerFrom)
+        ) {
+          return Promise.reject(new Error("store full"));
+        }
       }
       writes.push({ spec, name, data: data as Record<string, unknown> });
       store[name] = data as Record<string, unknown>;
       return Promise.resolve(name);
     },
-    readResource: (name: string) => Promise.resolve(store[name] ?? null),
+    readResource: (name: string): Promise<Record<string, unknown> | null> =>
+      Promise.resolve(store[name] ?? null),
   };
   return {
     ctx,
     writes,
     store,
     failLedger: () => (failLedgerWrites = true),
+    failLedgerFrom: (n: number) => (failLedgerFrom = n),
   };
 }
 
@@ -307,7 +318,7 @@ Deno.test("speak, cache miss: budget then pending, private text file, upload our
   ]);
   const upload = writesOf(calls)[0];
   const play = writesOf(calls)[2];
-  equal(/^swamp-[0-9a-f]{16}\.wav$/.test(upload.fileName ?? ""), true);
+  equal(/^swamp-[0-9a-f]{16}-00000000\.wav$/.test(upload.fileName ?? ""), true);
   equal(JSON.parse(play.body ?? "{}"), { file: upload.fileName });
   // Budget and pending record come before any robot write.
   equal(writes.slice(0, 2).map((w) => [w.spec, w.data.outcome ?? "budget"]), [
@@ -484,7 +495,12 @@ Deno.test("failures record the right outcome and never replay", async () => {
     "POST /api/media/sounds/upload": neverAnswers as unknown as Reply,
   });
   equal([r.last?.outcome, r.last?.requestSent], ["uncertain", null]);
+  // The name reservation cannot be stored: nothing is uploaded.
   r = await run({}, (c) => c.failLedger());
+  equal(r.last?.outcome, "ledger-write-failed");
+  equal(writesOf(r.calls), []);
+  // Reserved, uploaded, then the ownership write fails: the file is an orphan.
+  r = await run({}, (c) => c.failLedgerFrom(2));
   equal(r.last?.outcome, "ledger-write-failed");
   equal(writesOf(r.calls).map((c) => c.path), ["/api/media/sounds/upload"]);
   r = await run({
@@ -696,28 +712,25 @@ Deno.test("a failed ledger removal after a 404 fails closed", async () => {
   );
 });
 
-Deno.test("a fresh name that is listed is not used; the next free one is", async () => {
+Deno.test("listed names are skipped: the next free sequence number is used and stored before upload", async () => {
   fakeSay();
   speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
   const probe = context();
   const { calls: c1 } = await withDaemon({}, () => speak(probe.ctx, approve));
-  const contentName = writesOf(c1)[0].fileName!;
-  const stem = contentName.slice(0, -4);
-  const randoms = ["aaaaaaaa", "bbbbbbbb"];
-  const originalRandom = speakDeps.randomHex;
-  speakDeps.randomHex = (n: number) =>
-    n === 4 ? randoms.shift()! : originalRandom(n);
-  try {
-    const { ctx } = context();
-    const { calls } = await withDaemon({
-      "GET /api/media/sounds": Response.json({
-        files: [contentName, `${stem}-aaaaaaaa.wav`],
-      }),
-    }, () => speak(ctx, approve));
-    equal(writesOf(calls)[0].fileName, `${stem}-bbbbbbbb.wav`);
-  } finally {
-    speakDeps.randomHex = originalRandom;
-  }
+  const first = writesOf(c1)[0].fileName!;
+  const stem = first.slice(0, -"-00000000.wav".length);
+  const { ctx, writes } = context();
+  const { calls } = await withDaemon({
+    "GET /api/media/sounds": Response.json({
+      files: [`${stem}-00000000.wav`, `${stem}-00000001.wav`],
+    }),
+  }, () => speak(ctx, approve));
+  equal(writesOf(calls)[0].fileName, `${stem}-00000002.wav`);
+  // The reservation (nextSeq 3) was stored before the upload's ownership write.
+  const seqs = writes.filter((w) => w.spec === "soundLedger").map((w) =>
+    w.data.nextSeq
+  );
+  equal(seqs, [3, 3]);
 });
 
 Deno.test("capacity is enforced before upload; missing owned files are reconciled, a DELETE 404 is already gone, other errors stop", async () => {
@@ -853,4 +866,69 @@ Deno.test("a sound-list request that fails after a cancellation is cancelled, no
     "cancelled",
   );
   equal(sayCalls.length, 0);
+});
+
+Deno.test("an unreadable or invalid ledger refuses before any write", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  for (const setup of ["invalid", "unreadable"]) {
+    const c = context(
+      {},
+      setup === "invalid" ? { "sound-ledger": { salt: "x" } } : {},
+    );
+    if (setup === "unreadable") {
+      c.ctx.readResource = (name: string) =>
+        name === "sound-ledger"
+          ? Promise.reject(new Error("io"))
+          : Promise.resolve(null);
+    }
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon({}, () => speak(c.ctx, approve)).catch((e) => {
+        calls = (e as { calls?: Call[] }).calls ?? [];
+        throw e;
+      }),
+      (error: Error) => error instanceof GateError,
+    );
+    equal([writesOf(calls), c.writes], [[], []], setup);
+  }
+});
+
+Deno.test("a cancellation during the voice lookup does not start say", async () => {
+  const sayCalls = fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const controller = new AbortController();
+  speechDeps.listVoices = () => {
+    controller.abort();
+    return Promise.resolve(listing);
+  };
+  const c = context({}, {}, controller.signal);
+  await rejects(withDaemon({}, () => speak(c.ctx, approve)));
+  equal(sayCalls.length, 0);
+  equal(
+    c.writes.filter((w) => w.spec === "speech").at(-1)?.data.outcome,
+    "cancelled",
+  );
+});
+
+Deno.test("WAV check walks every chunk: a truncated chunk after the data chunk is refused", () => {
+  const good = wav();
+  const extra = new Uint8Array(good.byteLength + 12);
+  extra.set(good);
+  const v = new DataView(extra.buffer);
+  // A LIST chunk header claiming 100 bytes, with only 4 present.
+  [..."LIST"].forEach((ch, i) =>
+    v.setUint8(good.byteLength + i, ch.charCodeAt(0))
+  );
+  v.setUint32(good.byteLength + 4, 100, true);
+  v.setUint32(4, extra.byteLength - 8, true);
+  throws(() => checkWav(extra), /truncated chunk/);
+});
+
+Deno.test("WAV check refuses stray bytes after the last chunk", () => {
+  const good = wav();
+  const extra = new Uint8Array(good.byteLength + 4);
+  extra.set(good);
+  new DataView(extra.buffer).setUint32(4, extra.byteLength - 8, true);
+  throws(() => checkWav(extra), /trailing bytes/);
 });
