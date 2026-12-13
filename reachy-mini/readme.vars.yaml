@@ -101,18 +101,23 @@ security: >-
   **Health.** `health` is read-only and needs no write settings. It reads six
   GET routes once: `/api/daemon/status`, `/api/motors/status`,
   `/update/available`, `/update/install-source`, `/api/apps/check-updates`
-  (the daemon caches this for 5 minutes; `force` is never sent) and
-  `/api/media/status`. `/update/available` makes the robot ask PyPI for the
-  latest `reachy_mini` release. The record holds the daemon state and version,
-  `versionDrift` against the tested daemon version (1.16.0), whether an
-  update is available and its version, the install source type (`pypi`,
-  `git`, `editable` or `unknown`; never a git ref or commit), the number of
-  apps checked and with updates (never their names), media availability, the
-  motor mode, per-route `ok` or `failed`, and a verdict (`ok`, `attention`,
-  `unreachable`) with fixed reason codes (`unreachable`,
-  `daemon-not-running`, `version-drift`, `update-available`, `app-updates`,
-  `media-unavailable`, `motors-unknown`, `route-failed`). A version that is
-  not a plain version string is not stored. A cancelled run writes nothing.
+  and `/api/media/status`. Two of them make the robot contact the internet:
+  `/update/available` asks PyPI for the latest `reachy_mini` release, and
+  `/api/apps/check-updates` checks the installed apps against Hugging Face
+  (rate limited by the daemon, cached for 5 minutes; `force` is never sent).
+  These two get a 15 s read budget; the others keep 5 s. The record holds the
+  daemon state and version, `versionDrift` against the tested daemon version
+  (1.16.0), whether an update is available and its version, the install
+  source type (`pypi`, `git`, `editable` or `unknown`; never a git ref or
+  commit), the number of apps checked and with updates (never their names),
+  media availability, the motor mode, per-route `ok` or `failed`, and a
+  verdict (`ok`, `attention`, `unreachable`) with fixed reason codes
+  (`unreachable`, `daemon-not-running`, `version-drift`, `version-unknown`,
+  `update-available`, `update-unknown`, `app-updates`, `media-unavailable`,
+  `motors-unknown`, `route-failed`). Only plain release versions (for
+  example `1.16.0`, `1.17.0rc1`) are stored; anything else is stored as null
+  and raises `version-unknown` or `update-unknown`, so an incomplete drift
+  check never reads `ok`. A cancelled run writes nothing.
 
 
   **Look and antennas.** `look` moves the head to one fixed preset over 1 s:

@@ -40,6 +40,7 @@ import {
   HealthReplies,
   type HealthRouteKey,
   HealthRoutes,
+  HealthTimeoutMs,
 } from "./health.ts";
 
 // Status reads and gated writes for a Reachy Mini daemon HTTP API (port 8000).
@@ -357,8 +358,9 @@ export async function readRoute(
   baseUrl: string,
   path: string,
   signal?: AbortSignal,
+  timeoutMs: number = TimeoutMs,
 ): Promise<{ httpStatus: number; body: unknown }> {
-  const timeout = AbortSignal.timeout(TimeoutMs);
+  const timeout = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let response: Response;
   try {
@@ -2051,7 +2053,14 @@ async function health(ctx: HealthContext) {
   const { baseUrl } = ctx.globalArgs;
   const keys = Object.keys(HealthRoutes) as HealthRouteKey[];
   const settled = await Promise.allSettled(
-    keys.map((key) => readRoute(baseUrl, HealthRoutes[key], ctx.signal)),
+    keys.map((key) =>
+      readRoute(
+        baseUrl,
+        HealthRoutes[key],
+        ctx.signal,
+        HealthTimeoutMs[key],
+      )
+    ),
   );
   // A cancelled run writes nothing.
   if (ctx.signal?.aborted) throw new CancelledError();

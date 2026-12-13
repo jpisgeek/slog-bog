@@ -2,7 +2,12 @@
 // Run: deno test --allow-read --allow-write reachy-mini/
 import { deepStrictEqual as equal, rejects } from "node:assert/strict";
 import { model } from "./reachy_mini.ts";
-import { assessHealth, Health, TestedDaemonVersion } from "./health.ts";
+import {
+  assessHealth,
+  Health,
+  HealthTimeoutMs,
+  TestedDaemonVersion,
+} from "./health.ts";
 
 const base = "http://127.0.0.1:8000/";
 const daemon = JSON.parse(
@@ -52,6 +57,16 @@ async function runHealth(
       ? over[url.pathname]
       : healthy[url.pathname];
     if (body instanceof Response) return Promise.resolve(body);
+    if (body instanceof Promise) {
+      // Like a real fetch: the request's abort signal ends the wait.
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("aborted", "AbortError")),
+        );
+        (body as Promise<Response>).then(resolve);
+      });
+    }
     if (body === undefined) {
       return Promise.resolve(new Response("x", { status: 404 }));
     }
@@ -153,9 +168,10 @@ Deno.test("health: an unreachable daemon and failed or malformed routes", async 
     },
     "/api/daemon/status": { ...daemon, state: "stopped", version: "1.16.0" },
   }));
-  equal([record!.availableVersion, record!.reasons], [null, [
-    "daemon-not-running",
-  ]]);
+  equal(
+    [record!.availableVersion, record!.updateAvailable, record!.reasons],
+    [null, null, ["daemon-not-running", "update-unknown"]],
+  );
 });
 
 Deno.test("health: a cancelled run writes nothing", async () => {
@@ -164,9 +180,58 @@ Deno.test("health: a cancelled run writes nothing", async () => {
   await rejects(runHealth({}, controller.signal));
 });
 
-Deno.test("assessHealth: a version string that is not a plain version is not stored", () => {
-  const r = assessHealth({
-    daemon: { state: "running", version: "1.16.0; rm -rf /" },
-  }, new Date("2026-12-13T00:00:00Z"));
-  equal([r.daemonVersion, r.versionDrift], [null, null]);
+Deno.test("assessHealth: only plain release versions are stored; others raise version-unknown", () => {
+  for (
+    const bad of [
+      "1.16.0; rm -rf /",
+      "SECRET-REF",
+      "abcdef12",
+      "1.16.0+private.branch",
+      "v1.16.0",
+    ]
+  ) {
+    const r = assessHealth({
+      daemon: { state: "running", version: bad },
+      update: {
+        update: {
+          reachy_mini: {
+            is_available: true,
+            current_version: bad,
+            available_version: bad,
+          },
+        },
+      },
+    }, new Date("2026-12-13T00:00:00Z"));
+    equal([r.daemonVersion, r.versionDrift, r.availableVersion], [
+      null,
+      null,
+      null,
+    ], bad);
+    equal(r.updateAvailable, null, bad);
+    equal(r.reasons.includes("version-unknown"), true, bad);
+    equal(r.reasons.includes("update-unknown"), true, bad);
+    equal(r.verdict, "attention", bad);
+    equal(JSON.stringify(r).includes(bad), false, bad);
+  }
+  for (const good of ["1.16.0", "1.17.0rc1", "1.16.0.post1"]) {
+    const r = assessHealth(
+      { daemon: { state: "running", version: good } },
+      new Date(),
+    );
+    equal(r.daemonVersion, good);
+  }
+});
+
+Deno.test("health: the update and app checks get a longer read budget than the 5 s default", () => {
+  equal(HealthTimeoutMs.update! > 5000 + 5000, true);
+  equal(HealthTimeoutMs.apps! > 5000, true);
+  equal(HealthTimeoutMs.daemon, undefined);
+});
+
+Deno.test("health: a slow update check (6 s, past the 5 s default) still counts", async () => {
+  const slow = new Promise<Response>((resolve) =>
+    setTimeout(() => resolve(Response.json(healthy["/update/available"])), 6000)
+  );
+  const { record } = await runHealth({ "/update/available": slow });
+  equal([record!.routes.update, record!.updateAvailable], ["ok", false]);
 });

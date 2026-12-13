@@ -1,7 +1,7 @@
 /**
  * Health and update drift for `health` (read-only).
  *
- * Five GET routes are read once. The record holds scalar fields and fixed
+ * Six GET routes are read once. The record holds scalar fields and fixed
  * reason codes only: no names, paths, git refs, error text or app names.
  */
 import { z } from "npm:zod@4";
@@ -17,14 +17,23 @@ export const HealthRoutes = Object.freeze(
     // on the robot); it answers is_available false and "unknown" offline.
     update: "/update/available",
     source: "/update/install-source",
-    // Cached by the daemon for 5 minutes; `force` is never sent.
+    // The daemon checks installed apps against Hugging Face (rate limited)
+    // and caches the result for 5 minutes; `force` is never sent.
     apps: "/api/apps/check-updates",
     media: "/api/media/status",
   } as const,
 );
 export type HealthRouteKey = keyof typeof HealthRoutes;
 
-const Version = z.string().regex(/^[0-9A-Za-z.+-]{1,64}$/);
+/** A plain release version (PEP 440 subset): no local or branch labels. */
+const Version = z.string().regex(
+  /^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}((a|b|rc)[0-9]{1,4}|\.post[0-9]{1,4}|\.dev[0-9]{1,4})?$/,
+);
+
+/** Read budgets: the update and app checks wait on the internet. */
+export const HealthTimeoutMs: Readonly<
+  Partial<Record<HealthRouteKey, number>>
+> = Object.freeze({ update: 15_000, apps: 15_000 });
 
 /** Reply shapes: only the fields read here; extra fields are allowed. */
 export const HealthReplies = {
@@ -55,7 +64,9 @@ export const HealthReason = z.enum([
   "unreachable",
   "daemon-not-running",
   "version-drift",
+  "version-unknown",
   "update-available",
+  "update-unknown",
   "app-updates",
   "media-unavailable",
   "motors-unknown",
@@ -66,7 +77,7 @@ export const HealthReason = z.enum([
 export const Health = z.strictObject({
   checkedAt: z.iso.datetime(),
   verdict: z.enum(["ok", "attention", "unreachable"]),
-  reasons: z.array(HealthReason).max(8),
+  reasons: z.array(HealthReason).max(10),
   daemonState: z.string().max(32).nullable(),
   daemonVersion: Version.nullable(),
   testedDaemonVersion: z.literal(TestedDaemonVersion),
@@ -112,6 +123,9 @@ export function assessHealth(
     : null;
   const u = replies.update?.update.reachy_mini;
   const avail = Version.safeParse(u?.available_version);
+  // Offline, the daemon answers is_available false with "unknown": that is
+  // not a known "no update", so it is stored as null.
+  const updateAvailable = u && avail.success ? u.is_available : null;
   const src = replies.source?.source;
   const installSource = src === undefined
     ? null
@@ -132,7 +146,9 @@ export function assessHealth(
   if (!d) reasons.add("unreachable");
   else if (daemonState !== "running") reasons.add("daemon-not-running");
   if (versionDrift) reasons.add("version-drift");
-  if (u?.is_available) reasons.add("update-available");
+  if (d && daemonVersion === null) reasons.add("version-unknown");
+  if (updateAvailable) reasons.add("update-available");
+  if (u && updateAvailable === null) reasons.add("update-unknown");
   if (appsWithUpdates !== null && appsWithUpdates > 0) {
     reasons.add("app-updates");
   }
@@ -150,10 +166,8 @@ export function assessHealth(
     daemonVersion,
     testedDaemonVersion: TestedDaemonVersion,
     versionDrift,
-    updateAvailable: u ? u.is_available : null,
-    availableVersion: u && avail.success && u.available_version !== "unknown"
-      ? avail.data
-      : null,
+    updateAvailable,
+    availableVersion: avail.success ? avail.data : null,
     installSource,
     appsChecked: replies.apps?.apps_checked ?? null,
     appsWithUpdates,
