@@ -412,6 +412,8 @@ Deno.test("a different robot (tag mismatch) resets the ledger and deletes nothin
   const stale = {
     salt,
     robotTag: await robotTag(salt, "OTHER-ROBOT-9999"),
+    retired: [],
+    nextSeq: 0,
     entries: await Promise.all(Array.from({ length: 25 }, async (_, i) => ({
       name: `swamp-${(i + 1).toString(16).padStart(16, "0")}.wav`,
       phraseKey: "backup_done",
@@ -439,7 +441,13 @@ Deno.test("cleanup deletes only the oldest ledger-owned files beyond the limit",
       uploadedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
     })),
   );
-  const ledger = { salt, robotTag: await robotTag(salt, hardwareId), entries };
+  const ledger = {
+    salt,
+    robotTag: await robotTag(salt, hardwareId),
+    entries,
+    retired: [],
+    nextSeq: 0,
+  };
   const { ctx, store } = context({}, { "sound-ledger": ledger });
   const { calls } = await withDaemon({
     "GET /api/media/sounds": Response.json({
@@ -750,6 +758,7 @@ Deno.test("capacity is enforced before upload; missing owned files are reconcile
       robotTag: await robotTag(salt, hardwareId),
       entries,
       retired: [],
+      nextSeq: 0,
     };
   };
   fakeSay();
@@ -931,4 +940,50 @@ Deno.test("WAV check refuses stray bytes after the last chunk", () => {
   extra.set(good);
   new DataView(extra.buffer).setUint32(4, extra.byteLength - 8, true);
   throws(() => checkWav(extra), /trailing bytes/);
+});
+
+Deno.test("a stored ledger without nextSeq or retired is invalid and refuses", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const salt = "33".repeat(16);
+  const tag = await robotTag(salt, hardwareId);
+  for (
+    const ledger of [
+      { salt, robotTag: tag, entries: [], retired: [] },
+      { salt, robotTag: tag, entries: [], nextSeq: 5 },
+    ]
+  ) {
+    const c = context({}, { "sound-ledger": ledger });
+    await rejects(
+      withDaemon({}, () => speak(c.ctx, approve)),
+      (error: Error) => error instanceof GateError,
+    );
+    equal(c.writes, []);
+  }
+});
+
+Deno.test("WAV check refuses a second fmt chunk and data before fmt", () => {
+  const good = wav();
+  // Insert a second 16-byte fmt chunk (rate 48000) after the data chunk.
+  const second = new Uint8Array(good.byteLength + 24);
+  second.set(good);
+  const v = new DataView(second.buffer);
+  const o = good.byteLength;
+  [..."fmt "].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  v.setUint32(o + 4, 16, true);
+  v.setUint16(o + 8, 1, true);
+  v.setUint16(o + 10, 1, true);
+  v.setUint32(o + 12, 48000, true);
+  v.setUint32(o + 16, 96000, true);
+  v.setUint16(o + 20, 2, true);
+  v.setUint16(o + 22, 16, true);
+  v.setUint32(4, second.byteLength - 8, true);
+  throws(() => checkWav(second), /two fmt chunks/);
+  // Swap the order: data first, then fmt.
+  const dataLen = good.byteLength - 44;
+  const swapped = new Uint8Array(good.byteLength);
+  swapped.set(good.subarray(0, 12), 0);
+  swapped.set(good.subarray(36), 12);
+  swapped.set(good.subarray(12, 36), 12 + 8 + dataLen);
+  throws(() => checkWav(swapped), /data before fmt/);
 });

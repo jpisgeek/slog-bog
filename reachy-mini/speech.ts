@@ -118,7 +118,11 @@ export function checkWav(bytes: Uint8Array): WavInfo {
     if (body + size > bytes.byteLength) {
       throw new Error("Synthesized audio has a truncated chunk");
     }
-    if (id === "fmt " && size >= 16) {
+    if (id === "fmt ") {
+      // Exactly one format chunk, before the data chunk.
+      if (fmt) throw new Error("Synthesized audio has two fmt chunks");
+      if (data) throw new Error("Synthesized audio has fmt after data");
+      if (size < 16) throw new Error("Synthesized audio has a short fmt chunk");
       fmt = {
         format: view.getUint16(body, true),
         channels: view.getUint16(body + 2, true),
@@ -126,6 +130,7 @@ export function checkWav(bytes: Uint8Array): WavInfo {
         bits: view.getUint16(body + 14, true),
       };
     } else if (id === "data") {
+      if (!fmt) throw new Error("Synthesized audio has data before fmt");
       if (data) throw new Error("Synthesized audio has two data chunks");
       data = { start: body, size };
     }
@@ -227,9 +232,11 @@ export const Ledger = z.strictObject({
   entries: z.array(LedgerEntry).max(64),
   // Names dropped from the ledger (newest kept). A second guard: names are
   // unique by nextSeq.
-  retired: z.array(OwnedName).max(256).default([]),
+  retired: z.array(OwnedName).max(256),
   // The next upload sequence number; it only goes up.
-  nextSeq: z.number().int().min(0).max(0xffffffff).default(0),
+  // Required on a stored ledger (no default), so a damaged record can never
+  // restart the counter; only a missing ledger starts at 0.
+  nextSeq: z.number().int().min(0).max(0xffffffff),
 });
 export type Ledger = z.infer<typeof Ledger>;
 
