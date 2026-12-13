@@ -1,0 +1,458 @@
+// Offline contract tests for the gated write methods.
+// Run: deno test --allow-read reachy-mini/
+import { deepStrictEqual as equal, rejects } from "node:assert/strict";
+import {
+  checkGate,
+  GateError,
+  MinWriteIntervalSeconds,
+  model,
+  moveTarget,
+  WriteKey,
+  WriteRoutes,
+} from "./reachy_mini.ts";
+
+const base = "http://127.0.0.1:8000/";
+const fixtureDir = new URL("./fixtures/", import.meta.url);
+const daemon = JSON.parse(
+  await Deno.readTextFile(new URL("daemon-status.json", fixtureDir)),
+);
+const uuidA = "0b6f4f62-1d0b-4a59-9a39-3f6a5e1f2a01";
+const uuidB = "6c1e2b77-5d4a-4c1f-8a2e-9b7d3c4e5f02";
+
+type Ctx = Parameters<typeof model.methods.move.execute>[1];
+type Written = { spec: string; name: string; data: Record<string, unknown> };
+
+function context(
+  config: Record<string, unknown>,
+  stored: Record<string, Record<string, unknown>> = {},
+  signal?: AbortSignal,
+) {
+  const writes: Written[] = [];
+  const ctx: Ctx = {
+    globalArgs: model.globalArguments.parse({ baseUrl: base, ...config }),
+    signal,
+    logger: { warning: () => {} },
+    writeResource: (spec, name, data) => {
+      writes.push({ spec, name, data: data as Record<string, unknown> });
+      return Promise.resolve(name);
+    },
+    readResource: (name) => Promise.resolve(stored[name] ?? null),
+  };
+  return { ctx, writes };
+}
+
+type Call = { method: string; path: string; body?: string };
+type Reply = (call: Call) => Response;
+
+/** A fake daemon. Replies per "METHOD path"; records every call. */
+async function withDaemon<T>(
+  replies: Record<string, Reply | unknown>,
+  run: () => Promise<T>,
+) {
+  const original = globalThis.fetch;
+  const calls: Call[] = [];
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const call: Call = {
+      method: init?.method ?? "GET",
+      path: url.pathname,
+      body: typeof init?.body === "string" ? init.body : undefined,
+    };
+    calls.push(call);
+    const reply = replies[`${call.method} ${call.path}`];
+    if (reply === undefined) {
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    }
+    return Promise.resolve(
+      typeof reply === "function"
+        ? (reply as Reply)(call)
+        : Response.json(reply),
+    );
+  };
+  try {
+    return { result: await run(), calls };
+  } catch (error) {
+    throw Object.assign(error as Error, { calls });
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+const idle = {
+  "GET /api/daemon/status": daemon,
+  "GET /api/move/running": [],
+};
+const onlyGets = (calls: Call[]) => calls.every((c) => c.method === "GET");
+
+Deno.test("writes are off by default and every config key defaults safely", () => {
+  const config = model.globalArguments.parse({ baseUrl: base });
+  equal([config.writesEnabled, config.allowedWrites], [false, []]);
+  equal(Object.keys(model.methods), [
+    "status",
+    "move",
+    "moveStop",
+    "setMotorMode",
+  ]);
+});
+
+Deno.test("allowedWrites accepts exact keys only", () => {
+  for (
+    const good of [
+      "move:wake_up",
+      "move:goto_sleep",
+      "move:recorded:emotions/happy_1",
+      "moveStop",
+      "setMotorMode:enabled",
+      "setMotorMode:disabled",
+      "setMotorMode:gravity_compensation",
+    ]
+  ) equal(WriteKey.safeParse(good).success, true, good);
+  for (
+    const bad of [
+      "move:*",
+      "move",
+      "move:recorded:../x/y",
+      "move:recorded:a/b/c",
+      "setMotorMode:turbo",
+      "moveStop ",
+      "daemonRestart",
+    ]
+  ) equal(WriteKey.safeParse(bad).success, false, bad);
+});
+
+Deno.test("checkGate refuses unless enabled, allowlisted and approved exactly", () => {
+  const on = { writesEnabled: true, allowedWrites: ["move:wake_up"] };
+  checkGate(on, "move:wake_up", "move:wake_up");
+  for (
+    const [config, key, approved] of [
+      [{ ...on, writesEnabled: false }, "move:wake_up", "move:wake_up"],
+      [on, "move:goto_sleep", "move:goto_sleep"],
+      [on, "move:wake_up", ""],
+      [on, "move:wake_up", "yes"],
+      [on, "move:wake_up", "move:wake_up "],
+    ] as const
+  ) {
+    let refused = false;
+    try {
+      checkGate(config as typeof on, key, approved);
+    } catch (error) {
+      refused = error instanceof GateError;
+    }
+    equal(refused, true, `${key} / ${approved}`);
+  }
+});
+
+Deno.test("a refused gate sends no request and writes nothing", async () => {
+  const cases: [
+    Record<string, unknown>,
+    () => (ctx: Ctx) => Promise<unknown>,
+  ][] = [
+    [
+      {},
+      () => (ctx) =>
+        model.methods.move.execute({
+          action: "wake_up",
+          approved: "move:wake_up",
+        }, ctx),
+    ],
+    [
+      { writesEnabled: true },
+      () => (ctx) =>
+        model.methods.moveStop.execute({ approved: "moveStop" }, ctx),
+    ],
+    [
+      { writesEnabled: true, allowedWrites: ["setMotorMode:enabled"] },
+      () => (ctx) =>
+        model.methods.setMotorMode.execute(
+          { mode: "enabled", approved: "setMotorMode:disabled" },
+          ctx,
+        ),
+    ],
+  ];
+  for (const [config, make] of cases) {
+    const { ctx, writes } = context(config);
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon(idle, () => make()(ctx)).catch((e) => {
+        calls = (e as { calls?: Call[] }).calls ?? [];
+        throw e;
+      }),
+      (error: Error) => error instanceof GateError,
+    );
+    equal([calls, writes], [[], []]);
+  }
+});
+
+Deno.test("move wake_up: preconditions read, pending then sent record, one POST", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["move:wake_up"],
+  });
+  const { calls } = await withDaemon({
+    ...idle,
+    "POST /api/move/play/wake_up": { uuid: uuidA },
+  }, () =>
+    model.methods.move.execute(
+      { action: "wake_up", approved: "move:wake_up" },
+      ctx,
+    ));
+  equal(calls.map((c) => `${c.method} ${c.path}`), [
+    "GET /api/daemon/status",
+    "GET /api/move/running",
+    "POST /api/move/play/wake_up",
+  ]);
+  equal(calls[2].body, undefined);
+  equal(writes.map((w) => [w.spec, w.name, w.data.outcome]), [
+    ["action", "action-move", "pending"],
+    ["action", "action-move", "sent"],
+  ]);
+  equal(writes[1].data.moveUuids, [uuidA]);
+  equal(writes[1].data.httpStatuses, [200]);
+  equal(writes[1].data.target, "wake_up");
+});
+
+Deno.test("recorded move uses the allowlisted dataset and move in the path", async () => {
+  const { ctx } = context({
+    writesEnabled: true,
+    allowedWrites: ["move:recorded:emotions/happy_1"],
+  });
+  const { calls } = await withDaemon({
+    ...idle,
+    "POST /api/move/play/recorded-move-dataset/emotions/happy_1": {
+      uuid: uuidA,
+    },
+  }, () =>
+    model.methods.move.execute({
+      action: "recorded",
+      dataset: "emotions",
+      move: "happy_1",
+      approved: "move:recorded:emotions/happy_1",
+    }, ctx));
+  equal(
+    calls.at(-1)?.path,
+    `${WriteRoutes.recorded}/emotions/happy_1`,
+  );
+});
+
+Deno.test("moveTarget refuses unsafe or mismatched move arguments", () => {
+  for (
+    const args of [
+      { action: "recorded" as const, approved: "x" },
+      { action: "recorded" as const, dataset: "a", approved: "x" },
+      { action: "wake_up" as const, dataset: "a", approved: "x" },
+    ]
+  ) {
+    let refused = false;
+    try {
+      moveTarget(args);
+    } catch (error) {
+      refused = error instanceof GateError;
+    }
+    equal(refused, true, JSON.stringify(args));
+  }
+  // The argument schema itself refuses path tricks in segments.
+  for (const segment of ["..", "a/b", "%2e%2e", "", "a b"]) {
+    equal(
+      model.methods.move.arguments.safeParse({
+        action: "recorded",
+        dataset: segment,
+        move: "m",
+        approved: "x",
+      }).success,
+      false,
+      segment,
+    );
+  }
+});
+
+Deno.test("move refuses while the daemon is not running, or a move is running", async () => {
+  const config = { writesEnabled: true, allowedWrites: ["move:goto_sleep"] };
+  const args = { action: "goto_sleep" as const, approved: "move:goto_sleep" };
+  for (
+    const replies of [
+      { ...idle, "GET /api/daemon/status": { ...daemon, state: "stopped" } },
+      { ...idle, "GET /api/move/running": [{ uuid: uuidA }] },
+      { ...idle, "GET /api/daemon/status": { state: "running" } },
+    ]
+  ) {
+    const { ctx, writes } = context(config);
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon(replies, () => model.methods.move.execute(args, ctx)).catch(
+        (e) => {
+          calls = (e as { calls?: Call[] }).calls ?? [];
+          throw e;
+        },
+      ),
+      (error: Error) => error instanceof GateError,
+    );
+    equal([onlyGets(calls), writes], [true, []]);
+  }
+});
+
+Deno.test("move and setMotorMode are rate limited; moveStop is not", async () => {
+  const recent = { startedAt: new Date().toISOString() };
+  const old = {
+    startedAt: new Date(Date.now() - (MinWriteIntervalSeconds + 1) * 1000)
+      .toISOString(),
+  };
+  const config = {
+    writesEnabled: true,
+    allowedWrites: ["move:wake_up", "moveStop"],
+  };
+  const args = { action: "wake_up" as const, approved: "move:wake_up" };
+  const tooSoon = context(config, { "action-move": recent });
+  await rejects(
+    withDaemon(idle, () => model.methods.move.execute(args, tooSoon.ctx)),
+    /Too soon/,
+  );
+  equal(tooSoon.writes, []);
+  const later = context(config, { "action-move": old });
+  await withDaemon({
+    ...idle,
+    "POST /api/move/play/wake_up": { uuid: uuidA },
+  }, () => model.methods.move.execute(args, later.ctx));
+  equal(later.writes.at(-1)?.data.outcome, "sent");
+  const stop = context(config, { "action-moveStop": recent });
+  await withDaemon(
+    idle,
+    () => model.methods.moveStop.execute({ approved: "moveStop" }, stop.ctx),
+  );
+  equal(stop.writes.at(-1)?.data.outcome, "nothing-to-stop");
+});
+
+Deno.test("a failed POST writes a failed record and names the HTTP status", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["move:wake_up"],
+  });
+  await rejects(
+    withDaemon({
+      ...idle,
+      "POST /api/move/play/wake_up": () =>
+        new Response("busy", { status: 409 }),
+    }, () =>
+      model.methods.move.execute(
+        { action: "wake_up", approved: "move:wake_up" },
+        ctx,
+      )),
+    /move request failed \(HTTP 409\)/,
+  );
+  equal(writes.map((w) => w.data.outcome), ["pending", "failed"]);
+  equal(writes[1].data.httpStatuses, [409]);
+});
+
+Deno.test("moveStop stops each running move by UUID from the daemon, never from arguments", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["moveStop"],
+  });
+  const { calls } = await withDaemon({
+    "GET /api/move/running": [{ uuid: uuidA }, { uuid: uuidB }],
+    "POST /api/move/stop": { status: "stopped" },
+  }, () => model.methods.moveStop.execute({ approved: "moveStop" }, ctx));
+  const posts = calls.filter((c) => c.method === "POST");
+  equal(posts.map((c) => [c.path, JSON.parse(c.body ?? "null")]), [
+    ["/api/move/stop", { uuid: uuidA }],
+    ["/api/move/stop", { uuid: uuidB }],
+  ]);
+  // No daemon-state precondition for a stop.
+  equal(calls.some((c) => c.path === "/api/daemon/status"), false);
+  equal(writes.map((w) => w.data.outcome), ["pending", "sent"]);
+  equal(writes[1].data.moveUuids, [uuidA, uuidB]);
+  equal(
+    model.methods.moveStop.arguments.safeParse({
+      approved: "moveStop",
+      uuid: uuidA,
+    }).data,
+    { approved: "moveStop" },
+  );
+});
+
+Deno.test("moveStop with nothing running sends no POST", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["moveStop"],
+  });
+  const { calls } = await withDaemon(
+    { "GET /api/move/running": [] },
+    () => model.methods.moveStop.execute({ approved: "moveStop" }, ctx),
+  );
+  equal(onlyGets(calls), true);
+  equal(writes.map((w) => w.data.outcome), ["nothing-to-stop"]);
+});
+
+Deno.test("setMotorMode posts the enum mode and records the confirmed mode", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["setMotorMode:enabled"],
+  });
+  const { calls } = await withDaemon({
+    ...idle,
+    "POST /api/motors/set_mode/enabled": { status: "ok" },
+    "GET /api/motors/status": { mode: "enabled" },
+  }, () =>
+    model.methods.setMotorMode.execute(
+      { mode: "enabled", approved: "setMotorMode:enabled" },
+      ctx,
+    ));
+  equal(
+    calls.filter((c) => c.method === "POST").map((c) => c.path),
+    ["/api/motors/set_mode/enabled"],
+  );
+  equal(writes.at(-1)?.data.confirmedMotorMode, "enabled");
+  equal(
+    model.methods.setMotorMode.arguments.safeParse({
+      mode: "turbo",
+      approved: "x",
+    }).success,
+    false,
+  );
+});
+
+Deno.test("a cancelled run before the POST sends no write", async () => {
+  const controller = new AbortController();
+  const { ctx, writes } = context(
+    { writesEnabled: true, allowedWrites: ["move:wake_up"] },
+    {},
+    controller.signal,
+  );
+  let calls: Call[] = [];
+  await rejects(
+    withDaemon({
+      ...idle,
+      "GET /api/move/running": () => {
+        controller.abort();
+        return Response.json([]);
+      },
+    }, () =>
+      model.methods.move.execute(
+        { action: "wake_up", approved: "move:wake_up" },
+        ctx,
+      )).catch((e) => {
+        calls = (e as { calls?: Call[] }).calls ?? [];
+        throw e;
+      }),
+  );
+  equal([onlyGets(calls), writes], [true, []]);
+});
+
+Deno.test("every write route is a POST in the recorded daemon 1.16.0 OpenAPI", async () => {
+  const spec = JSON.parse(
+    await Deno.readTextFile(new URL("openapi-1.16.0.json", fixtureDir)),
+  );
+  for (
+    const path of [
+      WriteRoutes.wakeUp,
+      WriteRoutes.gotoSleep,
+      WriteRoutes.stop,
+      `${WriteRoutes.recorded}/{dataset_name}/{move_name}`,
+      `${WriteRoutes.setMode}/{mode}`,
+    ]
+  ) equal(Object.keys(spec.paths[path] ?? {}), ["post"], path);
+  equal(Object.keys(spec.paths[WriteRoutes.running]), ["get"]);
+  equal(
+    spec.components.schemas.MotorControlMode.enum,
+    ["enabled", "disabled", "gravity_compensation"],
+  );
+});

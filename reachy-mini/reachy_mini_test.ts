@@ -102,7 +102,7 @@ Deno.test("route list is exactly the four GET status routes", () => {
     "/api/motors/status",
   ]);
   equal(Object.isFrozen(StatusRoutes), true);
-  equal(Object.keys(model.methods), ["status"]);
+  equal(Object.keys(model.methods).includes("status"), true);
   equal(model.methods.status.kind, "read");
 });
 

@@ -3,9 +3,10 @@
 ## Scope
 
 A Swamp model for the Reachy Mini robot (Pollen Robotics / Hugging Face). It
-talks to the daemon HTTP API on port 8000. Version 2026.12.12.1 has one
-read-only method, `status`. Later versions add write methods, each off by
-default.
+talks to the daemon HTTP API on port 8000. Version 2026.12.12.1 had one
+read-only method, `status`. Version 2026.12.12.2 adds the gated write methods
+`move`, `moveStop` and `setMotorMode`, each off by default. One package covers
+both (decision 2026-12-13 UTC: no second extension).
 
 ## Source of truth
 
@@ -43,11 +44,11 @@ trade-offs below are accepted.
    its contents are not read or stored. A reply meant for another route is
    refused.
 
-## Planned write methods
+## Write methods
 
-`move` (wake_up, goto_sleep, allowlisted recorded moves), `moveStop`,
-`setMotorMode`, then app start and stop, and daemon restart. Each write is
-checked inside the method, before any request:
+Built in 2026.12.12.2: `move` (wake_up, goto_sleep, allowlisted recorded moves),
+`moveStop`, `setMotorMode`. Planned later: app start and stop, and daemon
+restart. Each write is checked inside the method, before any request:
 
 - `writesEnabled: false` by default;
 - an exact `allowedWrites` entry for the method and target;

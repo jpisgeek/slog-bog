@@ -5,9 +5,12 @@
 Is the Reachy Mini on your desk awake, which daemon version does it run, are its
 motors on, and which app holds it? The `status` method reads four fixed GET
 routes of the robot's daemon HTTP API (port 8000) once and writes one record of
-named scalar fields. Nothing in this version moves the robot.
+named scalar fields. The write methods `move`, `moveStop` and `setMotorMode`
+drive the robot, and they are off until you turn them on: each needs
+`writesEnabled: true`, the exact entry in `allowedWrites`, and
+`approved=<that entry>` on every run.
 
-**Version** `2026.12.12.1` · **License** MIT · **Source**
+**Version** `2026.12.12.2` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/reachy-mini
 
 ## Install
@@ -20,10 +23,12 @@ swamp extension pull @jpisgeek/reachy-mini
 
 ### Arguments
 
-| argument            | type    | required | default | description                                                                      |
-| ------------------- | ------- | -------- | ------- | -------------------------------------------------------------------------------- |
-| `baseUrl`           | string  | yes      |         | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address |
-| `allowInsecureHttp` | boolean | no       | `false` | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only) |
+| argument            | type            | required | default | description                                                                      |
+| ------------------- | --------------- | -------- | ------- | -------------------------------------------------------------------------------- |
+| `baseUrl`           | string          | yes      |         | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address |
+| `allowInsecureHttp` | boolean         | no       | `false` | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only) |
+| `writesEnabled`     | boolean         | no       | `false` | Master switch for move, moveStop and setMotorMode. Off by default                |
+| `allowedWrites`     | array of string | no       | `[]`    | Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled         |
 
 ### Methods
 
@@ -33,11 +38,43 @@ GET four fixed status routes once and record allowlisted scalar fields
 
 No arguments.
 
+#### `move`
+
+Gated: play wake_up, goto_sleep or one allowlisted recorded move. Needs
+writesEnabled, the allowedWrites entry and approved=<that entry>
+
+| argument   | type                                    | required | default | description |
+| ---------- | --------------------------------------- | -------- | ------- | ----------- |
+| `action`   | `wake_up` \| `goto_sleep` \| `recorded` | yes      |         |             |
+| `dataset`  | string                                  | no       |         |             |
+| `move`     | string                                  | no       |         |             |
+| `approved` | string                                  | yes      |         |             |
+
+#### `moveStop`
+
+Gated stop: stop every running move. Needs writesEnabled, moveStop in
+allowedWrites and approved=moveStop. No rate limit
+
+| argument   | type   | required | default | description |
+| ---------- | ------ | -------- | ------- | ----------- |
+| `approved` | string | yes      |         |             |
+
+#### `setMotorMode`
+
+Gated: set the motor mode. Needs writesEnabled, setMotorMode:<mode> in
+allowedWrites and approved=setMotorMode:<mode>
+
+| argument   | type                                              | required | default | description |
+| ---------- | ------------------------------------------------- | -------- | ------- | ----------- |
+| `mode`     | `enabled` \| `disabled` \| `gravity_compensation` | yes      |         |             |
+| `approved` | string                                            | yes      |         |             |
+
 ### Data written
 
 | resource | lifetime | fields                                                                                                                                                                                    | description                                           |
 | -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | `status` | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt` | Allowlisted scalar status fields from one status read |
+| `action` | 90d      | `method`, `target`, `outcome`, `daemonState`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                                          | One gated write attempt: pending, then sent or failed |
 
 ## Example
 
@@ -51,6 +88,14 @@ globalArguments:
 # swamp model method run robot status
 # Read it back:
 #   data.latest("robot", "status").attributes.daemonState
+#
+# Writes are off by default. To allow exactly these three:
+#   writesEnabled: true
+#   allowedWrites: [move:wake_up, move:goto_sleep, moveStop]
+# Each run passes the same entry as its approval:
+#   swamp model method run robot move --input action=wake_up \
+#     --input approved=move:wake_up
+#   swamp model method run robot moveStop --input approved=moveStop
 ```
 
 ## Caveats
@@ -84,6 +129,23 @@ daemon adds later are stored as `unknown`.
 
 ## Security
 
+**Writes are gated and off by default.** `move`, `moveStop` and `setMotorMode`
+refuse to send anything unless `writesEnabled` is true, the exact write is
+listed in `allowedWrites` (for example `move:wake_up`,
+`move:recorded:<dataset>/<move>`, `moveStop`, `setMotorMode:disabled`; there are
+no wildcards), and the run passes `approved=` with that same entry. The gate is
+checked inside each method, before any request, so it cannot be skipped with
+Swamp's pre-flight check options. `move` and `setMotorMode` then read the daemon
+first and refuse unless it is running and no move is running, and each runs at
+most once per 60 seconds. `moveStop` has a lighter gate (no rate limit, no
+daemon-state check) so a stop is never blocked; it stops only the moves the
+daemon lists as running, never a move named in an argument. Recorded-move names
+are checked against a narrow pattern and must match an allowlist entry. Every
+write stores an `action` record (`pending` before the request, then `sent` or
+`failed`) with HTTP status codes only, never response bodies. A `free` app lock
+or an idle daemon does not prove it is safe to move the robot: keep people and
+objects clear, as you would for any direct command.
+
 **Plain HTTP is an explicit opt-in.** The Reachy Mini daemon serves plain HTTP
 only and has no authentication. A plain `http://` `baseUrl` to a host that is
 not a loopback address is refused unless the definition sets
@@ -104,10 +166,13 @@ none can redirect it (no DNS rebinding). Cloud metadata addresses (link-local)
 are refused. Each request honours the run's cancellation signal as well as its
 own timeout, and a cancelled run writes nothing.
 
-Only these GET routes are called: `/api/daemon/status`,
+`status` calls only these GET routes: `/api/daemon/status`,
 `/api/daemon/robot-app-lock-status`, `/api/motors/status`,
-`/api/apps/current-app-status`. No write route, and no camera, microphone,
-Wi-Fi, NFC, Hugging Face auth or update route, is called.
+`/api/apps/current-app-status`. The write methods add `GET /api/move/running`
+and these POST routes: `/api/move/play/wake_up`, `/api/move/play/goto_sleep`,
+`/api/move/play/recorded-move-dataset/<dataset>/<move>`, `/api/move/stop` and
+`/api/motors/set_mode/<mode>`. No camera, microphone, media, volume, Wi-Fi, NFC,
+Hugging Face auth, app install, update or daemon start/stop route is called.
 
 Written data: `baseUrl`, `reachable`, `daemonState`, `daemonVersion`,
 `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`,

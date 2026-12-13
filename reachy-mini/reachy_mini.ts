@@ -1,7 +1,8 @@
 import { z } from "npm:zod@4";
 
-// Read-only status for a Reachy Mini daemon HTTP API (port 8000).
-// The method sends GET requests to a fixed route list only. No route comes
+// Status reads and gated writes for a Reachy Mini daemon HTTP API (port 8000).
+// Writes are off by default (see writesEnabled, allowedWrites and approved).
+// The status method sends GET requests to a fixed route list only. No route comes
 // from arguments. The method stores named scalar fields only; it drops
 // camera-derived data, the identity fields the daemon returns and free text
 // before it writes data. It does store the configured baseUrl.
@@ -81,6 +82,19 @@ export const BaseUrl = z.string().max(256)
     "Host must be a loopback, private (RFC 1918), CGNAT or IPv6 unique-local IP address",
   );
 
+/** Pattern for a dataset or recorded-move name used in a path segment. */
+const Segment = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
+const MotorModeValue = z.enum(["enabled", "disabled", "gravity_compensation"]);
+
+/**
+ * One allowed write. Each entry names a method and its exact target:
+ * `move:wake_up`, `move:goto_sleep`, `move:recorded:<dataset>/<move>`,
+ * `moveStop`, or `setMotorMode:<mode>`.
+ */
+export const WriteKey = z.string().regex(
+  /^(move:(wake_up|goto_sleep|recorded:[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})|moveStop|setMotorMode:(enabled|disabled|gravity_compensation))$/,
+);
+
 const Config = z.strictObject({
   baseUrl: BaseUrl.describe(
     "Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address",
@@ -89,6 +103,12 @@ const Config = z.strictObject({
   // loopback is refused unless the definition opts in here.
   allowInsecureHttp: z.boolean().default(false).describe(
     "Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)",
+  ),
+  writesEnabled: z.boolean().default(false).describe(
+    "Master switch for move, moveStop and setMotorMode. Off by default",
+  ),
+  allowedWrites: z.array(WriteKey).max(32).default([]).describe(
+    "Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled",
   ),
 }).refine(
   ({ baseUrl, allowInsecureHttp }) => {
@@ -388,6 +408,366 @@ export function project(
   });
 }
 
+// ---------------------------------------------------------------------------
+// Writes. Every write method checks its gate inside execute, before any
+// request. Swamp pre-flight checks are not used for the gate, because a
+// caller can skip them.
+
+/** The only routes the write methods call. */
+export const WriteRoutes = Object.freeze(
+  {
+    running: "/api/move/running",
+    wakeUp: "/api/move/play/wake_up",
+    gotoSleep: "/api/move/play/goto_sleep",
+    recorded: "/api/move/play/recorded-move-dataset",
+    stop: "/api/move/stop",
+    setMode: "/api/motors/set_mode",
+  } as const,
+);
+
+/** Minimum seconds between two `move` runs, and between two `setMotorMode` runs. */
+export const MinWriteIntervalSeconds = 60;
+
+const Uuid = z.string().regex(
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+);
+const MoveUuid = z.object({ uuid: Uuid });
+const RunningMoves = z.array(MoveUuid).max(64);
+
+/** One write attempt. Written as `pending` before the request, then final. */
+export const Action = z.strictObject({
+  method: z.enum(["move", "moveStop", "setMotorMode"]),
+  target: z.string().max(160),
+  outcome: z.enum(["pending", "sent", "failed", "nothing-to-stop"]),
+  daemonState: DaemonState.nullable(),
+  runningMovesBefore: z.number().int().min(0).nullable(),
+  httpStatuses: z.array(z.number().int().min(100).max(599)).max(64),
+  moveUuids: z.array(Uuid).max(64),
+  confirmedMotorMode: MotorMode.nullable(),
+  startedAt: z.iso.datetime(),
+  finishedAt: z.iso.datetime().nullable(),
+});
+/** One stored write attempt. */
+export type Action = z.infer<typeof Action>;
+
+/** A write refused by its gate or a precondition. No request was sent. */
+export class GateError extends Error {}
+
+/** Refuse unless writes are on, the key is allowed, and the approval equals the key. */
+export function checkGate(
+  config: { writesEnabled: boolean; allowedWrites: string[] },
+  key: string,
+  approved: string,
+): void {
+  if (!config.writesEnabled) {
+    throw new GateError("Writes are disabled (writesEnabled is false)");
+  }
+  if (!config.allowedWrites.includes(key)) {
+    throw new GateError(`Write not in allowedWrites: ${key}`);
+  }
+  if (approved !== key) {
+    throw new GateError(`Approval does not match: pass approved=${key}`);
+  }
+}
+
+/**
+ * POST one fixed write route. No redirects, no credentials, bounded reply.
+ * The caller's signal is not passed: a write already sent is not abandoned
+ * half-way; the 5-second timeout still applies.
+ */
+export async function postRoute(
+  baseUrl: string,
+  path: string,
+  body?: unknown,
+): Promise<{ httpStatus: number; body: unknown }> {
+  let response: Response;
+  try {
+    response = await fetch(new URL(path, baseUrl), {
+      method: "POST",
+      headers: body === undefined
+        ? { accept: "application/json" }
+        : { accept: "application/json", "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: "omit",
+      redirect: "error",
+      signal: AbortSignal.timeout(TimeoutMs),
+    });
+  } catch {
+    throw new RouteError(null, "network");
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new RouteError(response.status, "http");
+  }
+  const mediaType = response.headers.get("content-type")?.split(";")[0]
+    .trim().toLowerCase();
+  if (!response.body || mediaType !== "application/json") {
+    await response.body?.cancel();
+    return { httpStatus: response.status, body: null };
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MaxBytes) {
+        return { httpStatus: response.status, body: null };
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } catch {
+    return { httpStatus: response.status, body: null };
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  try {
+    return { httpStatus: response.status, body: JSON.parse(text) };
+  } catch {
+    return { httpStatus: response.status, body: null };
+  }
+}
+
+type WriteContext = {
+  globalArgs: z.infer<typeof Config>;
+  signal?: AbortSignal;
+  logger: {
+    warning(message: string, properties: Record<string, string>): void;
+  };
+  writeResource(spec: string, instance: string, data: Action): Promise<unknown>;
+  readResource?(instance: string): Promise<Record<string, unknown> | null>;
+};
+
+async function readDaemonState(ctx: WriteContext) {
+  const { httpStatus, body } = await readRoute(
+    ctx.globalArgs.baseUrl,
+    StatusRoutes.daemon,
+    ctx.signal,
+  );
+  const outcome = validate("daemon", httpStatus, body);
+  if (!outcome.ok) throw new GateError("Daemon status reply is malformed");
+  return enumOr(DaemonState, outcome.body.state, "unknown");
+}
+
+async function readRunning(ctx: WriteContext) {
+  const { body } = await readRoute(
+    ctx.globalArgs.baseUrl,
+    WriteRoutes.running,
+    ctx.signal,
+  );
+  const parsed = RunningMoves.safeParse(body);
+  if (!parsed.success) throw new GateError("Running-moves reply is malformed");
+  return parsed.data.map(({ uuid }) => uuid);
+}
+
+async function checkInterval(ctx: WriteContext, instance: string, now: Date) {
+  const last = await ctx.readResource?.(instance);
+  const startedAt = typeof last?.startedAt === "string"
+    ? Date.parse(last.startedAt)
+    : NaN;
+  if (
+    Number.isFinite(startedAt) &&
+    now.getTime() - startedAt < MinWriteIntervalSeconds * 1000
+  ) {
+    throw new GateError(
+      `Too soon: wait ${MinWriteIntervalSeconds} s between ${instance} runs`,
+    );
+  }
+}
+
+function httpStatusOf(error: unknown): number | null {
+  return error instanceof RouteError ? error.httpStatus : null;
+}
+
+/** Shared write: rate limit, preconditions, pending record, one POST, final record. */
+async function gatedWrite(
+  ctx: WriteContext,
+  opts: {
+    method: "move" | "setMotorMode";
+    target: string;
+    path: string;
+    confirmMode?: boolean;
+  },
+) {
+  const { baseUrl } = ctx.globalArgs;
+  const instance = `action-${opts.method}`;
+  const now = new Date();
+  await checkInterval(ctx, instance, now);
+  const daemonState = await readDaemonState(ctx);
+  if (daemonState !== "running") {
+    throw new GateError(`Daemon is not running (state ${daemonState})`);
+  }
+  const running = await readRunning(ctx);
+  if (running.length > 0) {
+    throw new GateError(
+      `A move is running (${running.length}); run moveStop first`,
+    );
+  }
+  // Last point at which a cancelled run sends nothing.
+  if (ctx.signal?.aborted) throw new CancelledError();
+  const base: Action = {
+    method: opts.method,
+    target: opts.target,
+    outcome: "pending",
+    daemonState,
+    runningMovesBefore: running.length,
+    httpStatuses: [],
+    moveUuids: [],
+    confirmedMotorMode: null,
+    startedAt: now.toISOString(),
+    finishedAt: null,
+  };
+  await ctx.writeResource("action", instance, Action.parse(base));
+  let final: Action;
+  try {
+    const { httpStatus, body } = await postRoute(baseUrl, opts.path);
+    const uuid = pick(MoveUuid, body)?.uuid;
+    let confirmedMotorMode: Action["confirmedMotorMode"] = null;
+    if (opts.confirmMode) {
+      const motors = await readRoute(baseUrl, StatusRoutes.motors).catch(
+        () => null,
+      );
+      const checked = motors
+        ? validate("motors", motors.httpStatus, motors.body)
+        : null;
+      confirmedMotorMode = checked?.ok
+        ? enumOr(MotorMode, checked.body.mode, "unknown")
+        : null;
+    }
+    final = {
+      ...base,
+      outcome: "sent",
+      httpStatuses: [httpStatus],
+      moveUuids: uuid ? [uuid] : [],
+      confirmedMotorMode,
+      finishedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    const httpStatus = httpStatusOf(error);
+    await ctx.writeResource(
+      "action",
+      instance,
+      Action.parse({
+        ...base,
+        outcome: "failed",
+        httpStatuses: httpStatus === null ? [] : [httpStatus],
+        finishedAt: new Date().toISOString(),
+      }),
+    );
+    throw new Error(
+      `${opts.method} request failed` +
+        (httpStatus === null ? "" : ` (HTTP ${httpStatus})`),
+    );
+  }
+  return {
+    dataHandles: [
+      await ctx.writeResource("action", instance, Action.parse(final)),
+    ],
+  };
+}
+
+/** Stop every running move. No rate limit and no daemon-state precondition. */
+async function stopAll(ctx: WriteContext) {
+  const { baseUrl } = ctx.globalArgs;
+  const startedAt = new Date().toISOString();
+  const running = await readRunning(ctx);
+  const base: Action = {
+    method: "moveStop",
+    target: "all",
+    outcome: running.length ? "pending" : "nothing-to-stop",
+    daemonState: null,
+    runningMovesBefore: running.length,
+    httpStatuses: [],
+    moveUuids: running,
+    confirmedMotorMode: null,
+    startedAt,
+    finishedAt: running.length ? null : new Date().toISOString(),
+  };
+  if (running.length === 0) {
+    return {
+      dataHandles: [
+        await ctx.writeResource(
+          "action",
+          "action-moveStop",
+          Action.parse(base),
+        ),
+      ],
+    };
+  }
+  await ctx.writeResource("action", "action-moveStop", Action.parse(base));
+  const results = await Promise.allSettled(
+    running.map((uuid) => postRoute(baseUrl, WriteRoutes.stop, { uuid })),
+  );
+  const httpStatuses = results.flatMap((r) => {
+    if (r.status === "fulfilled") return [r.value.httpStatus];
+    const code = httpStatusOf(r.reason);
+    return code === null ? [] : [code];
+  });
+  const allSent = results.every((r) => r.status === "fulfilled");
+  const handle = await ctx.writeResource(
+    "action",
+    "action-moveStop",
+    Action.parse({
+      ...base,
+      outcome: allSent ? "sent" : "failed",
+      httpStatuses,
+      finishedAt: new Date().toISOString(),
+    }),
+  );
+  if (!allSent) throw new Error("moveStop: at least one stop request failed");
+  return { dataHandles: [handle] };
+}
+
+const Approval = z.string().max(200);
+// Like status, these methods must not reject the global arguments that Swamp
+// passes to the method arguments check, so they use z.object (not strict).
+const MoveArgs = z.object({
+  action: z.enum(["wake_up", "goto_sleep", "recorded"]),
+  dataset: Segment.optional(),
+  move: Segment.optional(),
+  approved: Approval,
+});
+const MoveStopArgs = z.object({ approved: Approval });
+const SetMotorModeArgs = z.object({
+  mode: MotorModeValue,
+  approved: Approval,
+});
+
+/** The allowlist key, stored target and route for one move request. */
+export function moveTarget(args: z.infer<typeof MoveArgs>): {
+  key: string;
+  target: string;
+  path: string;
+} {
+  if (args.action === "recorded") {
+    if (!args.dataset || !args.move) {
+      throw new GateError("A recorded move needs dataset and move");
+    }
+    return {
+      key: `move:recorded:${args.dataset}/${args.move}`,
+      target: `recorded:${args.dataset}/${args.move}`,
+      path: `${WriteRoutes.recorded}/${encodeURIComponent(args.dataset)}/${
+        encodeURIComponent(args.move)
+      }`,
+    };
+  }
+  if (args.dataset !== undefined || args.move !== undefined) {
+    throw new GateError("dataset and move apply only to action=recorded");
+  }
+  return {
+    key: `move:${args.action}`,
+    target: args.action,
+    path: args.action === "wake_up"
+      ? WriteRoutes.wakeUp
+      : WriteRoutes.gotoSleep,
+  };
+}
+
 type StatusContext = {
   globalArgs: z.infer<typeof Config>;
   signal?: AbortSignal;
@@ -395,12 +775,12 @@ type StatusContext = {
   writeResource(spec: string, instance: string, data: Status): Promise<unknown>;
 };
 
-/** Read-only Swamp model for a Pollen Robotics / Hugging Face Reachy Mini daemon. */
+/** Swamp model for a Pollen Robotics / Hugging Face Reachy Mini daemon: status reads, and gated writes that are off by default. */
 export const model = {
   type: "@jpisgeek/reachy-mini",
-  version: "2026.12.12.1",
+  version: "2026.12.12.2",
   description:
-    "Read Reachy Mini daemon, motor, app-lock and current-app status over its local HTTP API (GET only)",
+    "Read Reachy Mini status over its local HTTP API, plus gated moves, move stop and motor mode that are off by default",
   globalArguments: Config,
   resources: {
     status: {
@@ -408,6 +788,12 @@ export const model = {
       schema: Status,
       lifetime: "30d",
       garbageCollection: 200,
+    },
+    action: {
+      description: "One gated write attempt: pending, then sent or failed",
+      schema: Action,
+      lifetime: "90d",
+      garbageCollection: 500,
     },
   },
   methods: {
@@ -476,6 +862,40 @@ export const model = {
         return {
           dataHandles: [await ctx.writeResource("status", "status", data)],
         };
+      },
+    },
+    move: {
+      description:
+        "Gated: play wake_up, goto_sleep or one allowlisted recorded move. Needs writesEnabled, the allowedWrites entry and approved=<that entry>",
+      arguments: MoveArgs,
+      execute: (args: z.infer<typeof MoveArgs>, ctx: WriteContext) => {
+        const { key, target, path } = moveTarget(args);
+        checkGate(ctx.globalArgs, key, args.approved);
+        return gatedWrite(ctx, { method: "move", target, path });
+      },
+    },
+    moveStop: {
+      description:
+        "Gated stop: stop every running move. Needs writesEnabled, moveStop in allowedWrites and approved=moveStop. No rate limit",
+      arguments: MoveStopArgs,
+      execute: (args: z.infer<typeof MoveStopArgs>, ctx: WriteContext) => {
+        checkGate(ctx.globalArgs, "moveStop", args.approved);
+        return stopAll(ctx);
+      },
+    },
+    setMotorMode: {
+      description:
+        "Gated: set the motor mode. Needs writesEnabled, setMotorMode:<mode> in allowedWrites and approved=setMotorMode:<mode>",
+      arguments: SetMotorModeArgs,
+      execute: (args: z.infer<typeof SetMotorModeArgs>, ctx: WriteContext) => {
+        const key = `setMotorMode:${args.mode}`;
+        checkGate(ctx.globalArgs, key, args.approved);
+        return gatedWrite(ctx, {
+          method: "setMotorMode",
+          target: args.mode,
+          path: `${WriteRoutes.setMode}/${args.mode}`,
+          confirmMode: true,
+        });
       },
     },
   },
