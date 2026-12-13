@@ -1,0 +1,386 @@
+// Offline tests for the express method and its fixed move table.
+// Run: deno test --allow-read --allow-write reachy-mini/
+import { deepStrictEqual as equal, rejects } from "node:assert/strict";
+import {
+  CancelledError,
+  ExpressAction,
+  expressDeps,
+  ExpressLimits,
+  GateError,
+  model,
+  WriteKey,
+} from "./reachy_mini.ts";
+import {
+  ExpressionDatasets,
+  expressionGotoBody,
+  expressionPlayPath,
+  Expressions,
+  expressKey,
+} from "./expressions.ts";
+
+const base = "http://127.0.0.1:8000/";
+const hardwareId = "SYNTHETIC-HWID-0000";
+const daemon = JSON.parse(
+  await Deno.readTextFile(
+    new URL("./fixtures/daemon-status.json", import.meta.url),
+  ),
+);
+const openapi = JSON.parse(
+  await Deno.readTextFile(
+    new URL("./fixtures/openapi-1.16.0.json", import.meta.url),
+  ),
+);
+const U1 = "11111111-1111-4111-8111-111111111111";
+const U2 = "22222222-2222-4222-8222-222222222222";
+const PLAY_SOUND = "/api/move/play/recorded-move-dataset/" +
+  "pollen-robotics/reachy-mini-emotions-library/success1";
+const PLAY_SILENT = "/api/move/play/recorded-move-dataset/" +
+  "pollen-robotics/reachy-mini-dances-library/simple_nod";
+
+type Call = { method: string; path: string; body?: string };
+type Reply = Response | ((call: Call) => Response | Promise<Response>);
+
+function context(
+  config: Record<string, unknown> = {},
+  stored: Record<string, Record<string, unknown>> = {},
+  signal?: AbortSignal,
+) {
+  const writes: { spec: string; name: string; data: ExpressAction }[] = [];
+  const store: Record<string, Record<string, unknown>> = { ...stored };
+  const ctx = {
+    globalArgs: model.globalArguments.parse({
+      baseUrl: base,
+      writesEnabled: true,
+      expectedHardwareId: hardwareId,
+      allowedWrites: [
+        "express:success1",
+        "express:success1:quiet-hours",
+        "express:simple_nod",
+      ],
+      quietHours: {
+        start: "22:00",
+        end: "08:00",
+        timeZone: "America/New_York",
+      },
+      ...config,
+    }),
+    signal,
+    logger: { warning: () => {} },
+    writeResource: (spec: string, name: string, data: unknown) => {
+      writes.push({ spec, name, data: data as ExpressAction });
+      store[name] = data as Record<string, unknown>;
+      return Promise.resolve(name);
+    },
+    readResource: (name: string): Promise<Record<string, unknown> | null> =>
+      Promise.resolve(store[name] ?? null),
+  };
+  return { ctx, writes, store };
+}
+
+/** Fake daemon. `running` is the reply sequence for GET /api/move/running. */
+async function withDaemon<T>(
+  replies: Record<string, Reply>,
+  run: () => Promise<T>,
+  running: unknown[][] = [[], []],
+) {
+  const original = globalThis.fetch;
+  const calls: Call[] = [];
+  let runningIndex = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const call: Call = {
+      method: init?.method ?? "GET",
+      path: url.pathname,
+      body: typeof init?.body === "string" ? init.body : undefined,
+    };
+    calls.push(call);
+    const key = `${call.method} ${call.path}`;
+    if (key === "GET /api/move/running" && !(key in replies)) {
+      const r = running[Math.min(runningIndex++, running.length - 1)];
+      return Response.json(r);
+    }
+    const all: Record<string, Reply> = {
+      "GET /api/daemon/status": Response.json(daemon),
+      "GET /api/motors/status": Response.json({ mode: "enabled" }),
+      "POST /api/move/goto": Response.json({ uuid: U1 }),
+      "POST /api/media/wobbling/disable": Response.json({ status: "ok" }),
+      [`POST ${PLAY_SOUND}`]: Response.json({ uuid: U2 }),
+      [`POST ${PLAY_SILENT}`]: Response.json({ uuid: U2 }),
+      ...replies,
+    };
+    const found = all[key];
+    if (found === undefined) return new Response("not found", { status: 404 });
+    return typeof found === "function" ? await found(call) : found.clone();
+  };
+  try {
+    return { result: await run(), calls };
+  } catch (error) {
+    throw Object.assign(error as Error, { calls });
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+const express = (ctx: unknown, args: Record<string, unknown>) =>
+  model.methods.express.execute(
+    model.methods.express.arguments.parse(args),
+    ctx as Parameters<typeof model.methods.express.execute>[1],
+  );
+const approve = { expression: "success1", approved: "express:success1" };
+const silent = { expression: "simple_nod", approved: "express:simple_nod" };
+const writesOf = (calls: Call[]) => calls.filter((c) => c.method !== "GET");
+const DAY = new Date("2026-12-13T17:00:00Z"); // 12:00 in New York
+const NIGHT = new Date("2026-12-14T04:00:00Z"); // 23:00 in New York
+const sleeps: number[] = [];
+
+function reset(now = DAY) {
+  expressDeps.now = () => now;
+  sleeps.length = 0;
+  expressDeps.sleep = (ms: number, signal?: AbortSignal) => {
+    sleeps.push(ms);
+    return signal?.aborted
+      ? Promise.reject(new (class extends Error {})())
+      : Promise.resolve();
+  };
+}
+
+Deno.test("table: every entry passes the selection rules and the routes exist in the daemon API", () => {
+  const names = Object.keys(Expressions);
+  equal(names.length, 13);
+  for (const name of names) {
+    const e = Expressions[name];
+    equal(/^[a-z0-9_]{1,32}$/.test(name), true, name);
+    equal(e.durationS <= 7, true, name);
+    const h = e.start.head;
+    const rot = Math.max(Math.abs(h.roll), Math.abs(h.pitch), Math.abs(h.yaw));
+    equal(rot <= (10 * Math.PI) / 180, true, `${name} start rotation`);
+    equal(Math.hypot(h.x, h.y, h.z) <= 0.025, true, `${name} start offset`);
+    equal(Math.abs(e.start.bodyYaw) <= (10 * Math.PI) / 180, true, name);
+    equal(/^[0-9a-f]{64}$/.test(e.sha256), true, name);
+    equal(e.library in ExpressionDatasets, true, name);
+    equal(e.sound, e.library === "emotions", name);
+    equal(WriteKey.safeParse(expressKey(name, false)).success, true, name);
+    equal(WriteKey.safeParse(expressKey(name, true)).success, true, name);
+  }
+  // Route shapes from the pinned daemon 1.16.0 OpenAPI document.
+  equal(
+    "/api/move/play/recorded-move-dataset/{dataset_name}/{move_name}" in
+      openapi.paths,
+    true,
+  );
+  equal("/api/move/goto" in openapi.paths, true);
+  const goto = openapi.components.schemas.GotoModelRequest.properties;
+  for (const key of Object.keys(expressionGotoBody("success1"))) {
+    equal(key in goto, true, key);
+  }
+  equal(expressionPlayPath("success1"), PLAY_SOUND);
+});
+
+Deno.test("express (sound): goto to the start pose, wait, wobble off, then play", async () => {
+  reset();
+  const { ctx, writes } = context();
+  const { calls } = await withDaemon({}, () => express(ctx, approve));
+  equal(writesOf(calls).map((c) => c.path), [
+    "/api/move/goto",
+    "/api/media/wobbling/disable",
+    PLAY_SOUND,
+  ]);
+  equal(JSON.parse(writesOf(calls)[0].body!), {
+    head_pose: Expressions.success1.start.head,
+    antennas: Expressions.success1.start.antennas,
+    body_yaw: Expressions.success1.start.bodyYaw,
+    duration: 1,
+  });
+  // Waited the goto duration, then saw no running move.
+  equal(sleeps[0], 1000);
+  const last = writes.at(-1)!.data;
+  equal(
+    [last.outcome, last.requestSent, last.moveUuids, last.httpStatuses],
+    ["sent", true, [U1, U2], [200, 200, 200]],
+  );
+  equal(writes[0].data.outcome, "pending");
+  equal(writes[0].spec, "expression");
+});
+
+Deno.test("express (silent): no wobble call, allowed in quiet hours without an override", async () => {
+  reset(NIGHT);
+  const { ctx, writes } = context();
+  const { calls } = await withDaemon({}, () => express(ctx, silent));
+  equal(writesOf(calls).map((c) => c.path), ["/api/move/goto", PLAY_SILENT]);
+  equal(writes.at(-1)!.data.outcome, "sent");
+  // An override on a silent move is refused.
+  reset(NIGHT);
+  await rejects(
+    withDaemon(
+      {},
+      () => express(context().ctx, { ...silent, quietHoursOverride: true }),
+    ),
+    (e: Error) => e instanceof GateError && /not pass/.test(e.message),
+  );
+});
+
+Deno.test("express (sound) in quiet hours needs the override and its own approval", async () => {
+  reset(NIGHT);
+  const c1 = context();
+  await rejects(
+    withDaemon({}, () => express(c1.ctx, approve)),
+    (e: Error) => e instanceof GateError && /Quiet hours/.test(e.message),
+  );
+  equal(c1.writes, []);
+  const c2 = context();
+  await rejects(
+    withDaemon(
+      {},
+      () => express(c2.ctx, { ...approve, quietHoursOverride: true }),
+    ),
+    (e: Error) => e instanceof GateError && /quiet-hours/.test(e.message),
+  );
+  const c3 = context();
+  const { calls } = await withDaemon({}, () =>
+    express(c3.ctx, {
+      expression: "success1",
+      approved: "express:success1:quiet-hours",
+      quietHoursOverride: true,
+    }));
+  equal(writesOf(calls).length, 3);
+  equal(c3.writes.at(-1)!.data.quietHoursOverride, true);
+  // Outside quiet hours the override is refused.
+  reset(DAY);
+  await rejects(
+    withDaemon({}, () =>
+      express(context().ctx, {
+        expression: "success1",
+        approved: "express:success1:quiet-hours",
+        quietHoursOverride: true,
+      })),
+    GateError,
+  );
+});
+
+Deno.test("express refuses before any write: gate, unknown move, motors, running move, interval", async () => {
+  reset();
+  // Not allowlisted.
+  await rejects(
+    withDaemon({}, () =>
+      express(context().ctx, {
+        expression: "yes1",
+        approved: "express:yes1",
+      })),
+    GateError,
+  );
+  // Not in the fixed table: refused by the argument schema.
+  await rejects(
+    withDaemon(
+      {},
+      () =>
+        express(context().ctx, {
+          expression: "rage1",
+          approved: "express:rage1",
+        }),
+    ),
+  );
+  for (
+    const [replies, pattern] of [
+      [
+        { "GET /api/motors/status": Response.json({ mode: "disabled" }) },
+        /Motors/,
+      ],
+      [{ "GET /api/move/running": Response.json([{ uuid: U1 }]) }, /running/],
+    ] as const
+  ) {
+    const c = context();
+    const { calls } = await withDaemon(
+      replies as Record<string, Reply>,
+      () => express(c.ctx, approve),
+    ).catch((e) => ({ calls: (e as { calls: Call[] }).calls, e }));
+    equal(writesOf(calls), [], String(pattern));
+    equal(c.writes, []);
+  }
+  // A recent express run blocks the next one (60 s).
+  const c = context({}, {
+    "action-express": { startedAt: "2026-12-13T16:59:30.000Z" },
+  });
+  await rejects(
+    withDaemon({}, () => express(c.ctx, approve)),
+    (e: Error) => e instanceof GateError && /Too soon/.test(e.message),
+  );
+});
+
+Deno.test("express does not play when the start goto fails or does not finish", async () => {
+  reset();
+  // Goto answers 500.
+  let c = context();
+  let r = await withDaemon({
+    "POST /api/move/goto": new Response("x", { status: 500 }),
+  }, () => express(c.ctx, approve)).catch((e) => e);
+  equal(writesOf(r.calls).map((x: Call) => x.path), ["/api/move/goto"]);
+  equal(c.writes.at(-1)!.data.outcome, "goto-failed");
+  // Goto reply has no move UUID.
+  c = context();
+  r = await withDaemon({
+    "POST /api/move/goto": Response.json({ status: "ok" }),
+  }, () => express(c.ctx, approve)).catch((e) => e);
+  equal(writesOf(r.calls).length, 1);
+  equal(c.writes.at(-1)!.data.outcome, "goto-failed");
+  // The goto is still running at the deadline.
+  reset();
+  const realNow = Date.now;
+  let t = 0;
+  Date.now = () => (t += 1000);
+  try {
+    c = context();
+    r = await withDaemon({}, () => express(c.ctx, approve), [[], [{
+      uuid: U1,
+    }]]).catch((e) => e);
+  } finally {
+    Date.now = realNow;
+  }
+  equal(writesOf(r.calls).map((x: Call) => x.path), ["/api/move/goto"]);
+  equal(c.writes.at(-1)!.data.outcome, "goto-not-finished");
+  equal(sleeps.includes(ExpressLimits.gotoPollMs), true);
+});
+
+Deno.test("express: wobble disable failure stops before play; play failure is recorded", async () => {
+  reset();
+  let c = context();
+  let r = await withDaemon({
+    "POST /api/media/wobbling/disable": new Response("x", { status: 503 }),
+  }, () => express(c.ctx, approve)).catch((e) => e);
+  equal(writesOf(r.calls).map((x: Call) => x.path), [
+    "/api/move/goto",
+    "/api/media/wobbling/disable",
+  ]);
+  equal(c.writes.at(-1)!.data.outcome, "wobble-disable-failed");
+  c = context();
+  r = await withDaemon({
+    [`POST ${PLAY_SOUND}`]: new Response("x", { status: 404 }),
+  }, () => express(c.ctx, approve)).catch((e) => e);
+  equal(c.writes.at(-1)!.data.outcome, "play-failed");
+  equal(c.writes.at(-1)!.data.httpStatuses, [200, 200, 404]);
+});
+
+Deno.test("express: a cancellation during the goto wait records cancelled and does not play", async () => {
+  reset();
+  const controller = new AbortController();
+  const c = context({}, {}, controller.signal);
+  expressDeps.sleep = (ms: number) => {
+    sleeps.push(ms);
+    controller.abort();
+    return Promise.reject(new CancelledError());
+  };
+  const r = await withDaemon({}, () => express(c.ctx, approve)).catch((e) => e);
+  equal(writesOf(r.calls).map((x: Call) => x.path), ["/api/move/goto"]);
+  const last = c.writes.at(-1)!.data;
+  equal([last.outcome, last.requestSent], ["cancelled", true]);
+});
+
+Deno.test("express: only HTTP 200 counts; a 202 goto reply stops before play", async () => {
+  reset();
+  const c = context();
+  const r = await withDaemon({
+    "POST /api/move/goto": Response.json({ uuid: U1 }, { status: 202 }),
+  }, () => express(c.ctx, approve)).catch((e) => e);
+  equal(writesOf(r.calls).map((x: Call) => x.path), ["/api/move/goto"]);
+  equal(c.writes.at(-1)!.data.outcome, "goto-failed");
+  equal(c.writes.at(-1)!.data.httpStatuses, [202]);
+});

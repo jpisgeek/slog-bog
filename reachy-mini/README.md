@@ -5,12 +5,12 @@
 Is the Reachy Mini on your desk awake, which daemon version does it run, are its
 motors on, and which app holds it? The `status` method reads four fixed GET
 routes of the robot's daemon HTTP API (port 8000) once and writes one record of
-named scalar fields. The write methods `move`, `moveStop`, `setMotorMode` and
-`speak` drive the robot, and they are off until you turn them on: each needs
-`writesEnabled: true`, the exact entry in `allowedWrites`, and
+named scalar fields. The write methods `move`, `express`, `moveStop`,
+`setMotorMode` and `speak` drive the robot, and they are off until you turn them
+on: each needs `writesEnabled: true`, the exact entry in `allowedWrites`, and
 `approved=<that entry>` on every run.
 
-**Version** `2026.12.12.3` · **License** MIT · **Source**
+**Version** `2026.12.12.4` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/reachy-mini
 
 ## Install
@@ -77,6 +77,19 @@ allowedWrites and approved=setMotorMode:<mode>
 | `mode`     | `enabled` \| `disabled` \| `gravity_compensation` | yes      |         |             |
 | `approved` | string                                            | yes      |         |             |
 
+#### `express`
+
+Gated: play one allowlisted Pollen move after a 1-second goto to its start pose.
+Needs writesEnabled, express:<move> in allowedWrites and approved=express:<move>
+(a move with sound in quiet hours: quietHoursOverride=true and
+express:<move>:quiet-hours)
+
+| argument             | type                                                                                                                                                                                          | required | default | description                                                                                                                                                              |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `expression`         | `success1` \| `yes1` \| `welcoming1` \| `come1` \| `inquiring2` \| `uncertain1` \| `downcast1` \| `understanding2` \| `thoughtful2` \| `serenity1` \| `relief1` \| `simple_nod` \| `yeah_nod` | yes      |         | One allowlisted Pollen move: success1, yes1, welcoming1, come1, inquiring2, uncertain1, downcast1, understanding2, thoughtful2, serenity1, relief1, simple_nod, yeah_nod |
+| `approved`           | string                                                                                                                                                                                        | yes      |         |                                                                                                                                                                          |
+| `quietHoursOverride` | boolean                                                                                                                                                                                       | no       | `false` |                                                                                                                                                                          |
+
 #### `speak`
 
 Gated: say one phrase from the definition's phrases with macOS say. Needs
@@ -94,6 +107,7 @@ hours: quietHoursOverride=true and speak:<key>:quiet-hours)
 | resource      | lifetime | fields                                                                                                                                                                                                       | description                                                                                                           |
 | ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
 | `status`      | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt`                    | Allowlisted scalar status fields from one status read                                                                 |
+| `expression`  | 90d      | `expression`, `outcome`, `requestSent`, `sound`, `quietHoursOverride`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `expectedDurationS`, `startedAt`, `finishedAt`    | One express attempt: pending, then its outcome. Move name only                                                        |
 | `speech`      | 90d      | `phraseKey`, `engine`, `voice`, `outcome`, `cacheHit`, `requestSent`, `httpStatuses`, `uploadedName`, `deletedOwnedFiles`, `audioSeconds`, `identityPinned`, `quietHoursOverride`, `startedAt`, `finishedAt` | One speak attempt: pending, then its outcome. Phrase key only, never text or audio                                    |
 | `speakBudget` | infinite | `windowStart`, `count`, `lastStartedAt`                                                                                                                                                                      | Durable speak rate limit and hourly budget                                                                            |
 | `soundLedger` | infinite | `salt`, `robotTag`, `entries`, `retired`, `nextSeq`                                                                                                                                                          | Sound files this definition uploaded to the pinned robot (salted HMAC robot tag; no hardware_id)                      |
@@ -147,6 +161,11 @@ globalArguments:
 #   allowedWrites: [..., speak:backup_done]
 #   swamp model method run robot speak --input phrase=backup_done \
 #     --input approved=speak:backup_done
+#
+# Express: one of a fixed set of Pollen moves (motors enabled, robot awake).
+#   allowedWrites: [..., express:success1, express:simple_nod]
+#   swamp model method run robot express --input expression=success1 \
+#     --input approved=express:success1
 ```
 
 ## Caveats
@@ -179,6 +198,33 @@ contents are not read, not stored and not treated as checked. Enum values the
 daemon adds later are stored as `unknown`.
 
 ## Security
+
+**Express.** `express` plays one move from a fixed table of 13 Pollen Robotics
+recorded moves (public, Apache-2.0 datasets
+`pollen-robotics/reachy-mini-emotions-library` and
+`pollen-robotics/reachy-mini-dances-library`): `success1`, `yes1`, `welcoming1`,
+`come1`, `inquiring2`, `uncertain1`, `downcast1`, `understanding2`,
+`thoughtful2`, `serenity1`, `relief1` (with sound) and `simple_nod`, `yeah_nod`
+(silent). Each is at most 7 s long, starts within 10 degrees and 25 mm of the
+neutral pose, and keeps the body within 10 degrees; anger, fear, sleep, shutdown
+and internal app moves are left out. The dataset and move in the play path come
+from the table, never from input. It needs `express:<move>` in `allowedWrites`
+and `approved=express:<move>`, the identity pin, a running daemon, motors
+`enabled` and no running move, and it runs at most once per 60 s. A move with
+sound inside `quietHours` also needs `quietHoursOverride=true`, the entry
+`express:<move>:quiet-hours` and that approval; silent moves need no override.
+The daemon's play route starts a move at its first frame with no initial goto,
+so the head would jump there. `express` therefore first sends a 1-second goto to
+the move's recorded start pose (taken from the pinned dataset revision), waits
+until no move runs (at most 3 s, else it stops with `goto-not-finished`), turns
+the audio-driven head wobble off for moves with sound (HTTP 200 only), and then
+plays. The daemon refreshes these datasets from Hugging Face every 24 hours and
+downloads one on first use if it is not cached, so a first play can be slow or
+time out (`uncertain`), and a later Pollen edit to a move could change its first
+frame. Express records hold the move name, outcome (`sent`, `goto-failed`,
+`goto-not-finished`, `wobble-disable-failed`, `play-failed`, `uncertain`,
+`cancelled`), HTTP codes and move UUIDs. `sent` means the daemon accepted the
+move, not that it completed.
 
 **Speak.** `speak` says one phrase from the definition's `phrases` map (keys
 `[a-z0-9_]` up to 32 characters; texts up to 200 printable characters). There is
@@ -219,9 +265,9 @@ answer is a failure); it means accepted, not proven heard. A device on the
 robot's network could replace an owned file before it plays; this sits inside
 the accepted address-plus-pin trust boundary.
 
-**Writes are gated and off by default.** `move`, `moveStop`, `speak` and
-`setMotorMode` refuse to send anything unless `writesEnabled` is true, the exact
-write is listed in `allowedWrites` (for example `move:wake_up`,
+**Writes are gated and off by default.** `move`, `express`, `moveStop`, `speak`
+and `setMotorMode` refuse to send anything unless `writesEnabled` is true, the
+exact write is listed in `allowedWrites` (for example `move:wake_up`,
 `move:recorded:<dataset>/<move>`, `moveStop`, `setMotorMode:disabled`; there are
 no wildcards), and the run passes `approved=` with that same entry. The gate is
 checked inside each method, before any request, so it cannot be skipped with

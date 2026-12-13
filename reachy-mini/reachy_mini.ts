@@ -20,6 +20,14 @@ import {
   voiceListed,
   VoiceName,
 } from "./speech.ts";
+import {
+  expressionGotoBody,
+  ExpressionName,
+  expressionPlayPath,
+  Expressions,
+  expressKey,
+  StartGotoSeconds,
+} from "./expressions.ts";
 
 // Status reads and gated writes for a Reachy Mini daemon HTTP API (port 8000).
 // Writes are off by default (see writesEnabled, allowedWrites and approved).
@@ -116,7 +124,7 @@ const MotorModeValue = z.enum(["enabled", "disabled", "gravity_compensation"]);
  * `moveStop`, or `setMotorMode:<mode>`.
  */
 export const WriteKey = z.string().regex(
-  /^(move:(wake_up|goto_sleep|recorded:[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})|moveStop|setMotorMode:(enabled|disabled|gravity_compensation)|speak:[a-z0-9_]{1,32}(:quiet-hours)?)$/,
+  /^(move:(wake_up|goto_sleep|recorded:[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})|moveStop|setMotorMode:(enabled|disabled|gravity_compensation)|speak:[a-z0-9_]{1,32}(:quiet-hours)?|express:[a-z0-9_]{1,32}(:quiet-hours)?)$/,
 );
 
 const Config = z.strictObject({
@@ -478,6 +486,7 @@ export const WriteRoutes = Object.freeze(
     gotoSleep: "/api/move/play/goto_sleep",
     recorded: "/api/move/play/recorded-move-dataset",
     stop: "/api/move/stop",
+    goto: "/api/move/goto",
     setMode: "/api/motors/set_mode",
   } as const,
 );
@@ -1160,6 +1169,296 @@ async function readStored(ctx: SpeakContext, instance: string) {
   }
 }
 
+const ExpressOutcome = z.enum([
+  "pending",
+  "sent",
+  "goto-failed",
+  "goto-not-finished",
+  "wobble-disable-failed",
+  "play-failed",
+  "uncertain",
+  "cancelled",
+]);
+
+/** One express attempt: the allowlisted move name and what was sent. */
+export const ExpressAction = z.strictObject({
+  expression: ExpressionName,
+  outcome: ExpressOutcome,
+  // false: proven not sent; true: the daemon answered; null: unknown.
+  requestSent: z.boolean().nullable(),
+  sound: z.boolean(),
+  quietHoursOverride: z.boolean(),
+  daemonState: DaemonState.nullable(),
+  identityPinned: z.literal(true),
+  runningMovesBefore: z.number().int().min(0).nullable(),
+  httpStatuses: z.array(z.number().int().min(100).max(599)).max(16),
+  moveUuids: z.array(Uuid).max(4),
+  expectedDurationS: z.number().min(0).max(60),
+  startedAt: z.iso.datetime(),
+  finishedAt: z.iso.datetime().nullable(),
+});
+export type ExpressAction = z.infer<typeof ExpressAction>;
+
+const ExpressArgs = z.object({
+  expression: ExpressionName.describe(
+    `One allowlisted Pollen move: ${Object.keys(Expressions).join(", ")}`,
+  ),
+  approved: Approval,
+  quietHoursOverride: z.boolean().default(false),
+});
+
+/** Test seams for express: the clock and the wait between goto checks. */
+export const expressDeps = {
+  now: () => new Date(),
+  sleep: (ms: number, signal?: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) return reject(new CancelledError());
+      const id = setTimeout(resolve, ms);
+      signal?.addEventListener("abort", () => {
+        clearTimeout(id);
+        reject(new CancelledError());
+      }, { once: true });
+    }),
+};
+
+/** How long express waits for the start goto to finish, and how often it checks. */
+export const ExpressLimits = Object.freeze({
+  gotoWaitMs: 3000,
+  gotoPollMs: 250,
+});
+
+type ExpressContext = {
+  globalArgs: z.infer<typeof Config>;
+  signal?: AbortSignal;
+  logger: {
+    warning(message: string, properties: Record<string, string>): void;
+  };
+  writeResource(
+    spec: string,
+    instance: string,
+    data: unknown,
+  ): Promise<unknown>;
+  readResource(instance: string): Promise<Record<string, unknown> | null>;
+};
+
+/**
+ * Play one allowlisted Pollen move: a 1-second goto to its recorded start
+ * pose, a wait until no move runs, wobble off (moves with sound), then play.
+ */
+async function express(
+  args: z.infer<typeof ExpressArgs>,
+  ctx: ExpressContext,
+) {
+  const config = ctx.globalArgs;
+  const { baseUrl } = config;
+  const entry = Expressions[args.expression];
+  if (!entry) throw new GateError(`Unknown expression: ${args.expression}`);
+  const now = expressDeps.now();
+  // Quiet hours apply only to moves with sound; a silent move never needs
+  // (and refuses) the override.
+  const quiet = entry.sound && inQuietHours(config.quietHours, now);
+  if (quiet && !args.quietHoursOverride) {
+    throw new GateError(
+      "Quiet hours: this move plays a sound; pass quietHoursOverride=true with its own allowlist entry and approval",
+    );
+  }
+  if (!quiet && args.quietHoursOverride) {
+    throw new GateError(
+      "No quiet-hours override is needed for this move now: do not pass quietHoursOverride",
+    );
+  }
+  checkGate(config, expressKey(args.expression, quiet), args.approved);
+
+  const wctx = ctx as unknown as WriteContext;
+  const instance = "action-express";
+  await checkInterval(wctx, instance, now);
+  const { state: daemonState } = await readDaemon(wctx);
+  if (daemonState !== "running") {
+    throw new GateError(`Daemon is not running (state ${daemonState})`);
+  }
+  const mode = await readMotorMode(wctx);
+  if (mode !== "enabled") {
+    throw new GateError(
+      `Motors are ${mode}; run setMotorMode mode=enabled first`,
+    );
+  }
+  const running = await readRunning(wctx);
+  if (running.length > 0) {
+    throw new GateError(
+      `A move is running (${running.length}); run moveStop first`,
+    );
+  }
+  if (ctx.signal?.aborted) throw new CancelledError();
+
+  const httpStatuses: number[] = [];
+  const moveUuids: string[] = [];
+  const base: ExpressAction = {
+    expression: args.expression,
+    outcome: "pending",
+    requestSent: null,
+    sound: entry.sound,
+    quietHoursOverride: quiet,
+    daemonState,
+    identityPinned: true,
+    runningMovesBefore: running.length,
+    httpStatuses,
+    moveUuids,
+    expectedDurationS: entry.durationS,
+    startedAt: now.toISOString(),
+    finishedAt: null,
+  };
+  const record = (data: ExpressAction) =>
+    ctx.writeResource("expression", instance, ExpressAction.parse(data));
+  await record(base);
+  const finish = async (
+    outcome: z.infer<typeof ExpressOutcome>,
+    requestSent: boolean | null,
+  ) =>
+    await record({
+      ...base,
+      outcome,
+      requestSent,
+      httpStatuses: [...httpStatuses],
+      moveUuids: [...moveUuids],
+      finishedAt: new Date().toISOString(),
+    });
+  const fail = async (
+    outcome: z.infer<typeof ExpressOutcome>,
+    requestSent: boolean | null,
+    message: string,
+  ): Promise<never> => {
+    await finish(outcome, requestSent);
+    throw new Error(message);
+  };
+  if (ctx.signal?.aborted) {
+    await finish("cancelled", false);
+    throw new CancelledError();
+  }
+
+  // One write request. Only the request is inside try, so a refusal raised
+  // by fail() is never caught again and recorded twice.
+  const send = async (
+    path: string,
+    body: unknown,
+    failed: z.infer<typeof ExpressOutcome>,
+    what: string,
+    after: string,
+  ): Promise<string | null> => {
+    let reply: { httpStatus: number; body: unknown };
+    try {
+      reply = await postRoute(baseUrl, path, body);
+    } catch (error) {
+      const code = httpStatusOf(error);
+      if (code !== null) httpStatuses.push(code);
+      return await fail(
+        code === null ? "uncertain" : failed,
+        code === null ? null : true,
+        `${what} failed (${
+          describeFailure(
+            error instanceof RouteError ? error.problem : "network",
+            code,
+          )
+        }); ${after}`,
+      );
+    }
+    httpStatuses.push(reply.httpStatus);
+    return reply.httpStatus === 200
+      ? pick(MoveUuid, reply.body)?.uuid ?? null
+      : null;
+  };
+
+  // 1. Goto to the move's first frame, so the play route does not jump.
+  const gotoUuid = await send(
+    WriteRoutes.goto,
+    expressionGotoBody(args.expression),
+    "goto-failed",
+    "Start goto",
+    "not playing",
+  );
+  if (!gotoUuid) {
+    return await fail(
+      "goto-failed",
+      true,
+      "Start goto reply is not a move; not playing",
+    );
+  }
+  moveUuids.push(gotoUuid);
+
+  // 2. Wait until no move runs (the goto takes StartGotoSeconds).
+  const deadline = Date.now() + ExpressLimits.gotoWaitMs;
+  let idle = false;
+  try {
+    await expressDeps.sleep(StartGotoSeconds * 1000, ctx.signal);
+    while (!idle) {
+      const left = await readRunning(wctx);
+      if (left.length === 0) idle = true;
+      else if (Date.now() >= deadline) break;
+      else await expressDeps.sleep(ExpressLimits.gotoPollMs, ctx.signal);
+    }
+  } catch (error) {
+    if (error instanceof CancelledError) {
+      await finish("cancelled", true);
+      throw error;
+    }
+    return await fail(
+      "goto-not-finished",
+      true,
+      "Cannot read running moves after the start goto; not playing",
+    );
+  }
+  if (!idle) {
+    return await fail(
+      "goto-not-finished",
+      true,
+      "The start goto did not finish in time; not playing",
+    );
+  }
+  if (ctx.signal?.aborted) {
+    await finish("cancelled", true);
+    throw new CancelledError();
+  }
+
+  // 3. Moves with sound: audio-driven head wobble off, so only the
+  //    recorded motion moves the head. Only HTTP 200 counts.
+  if (entry.sound) {
+    let code: number | null = null;
+    try {
+      code = (await writeRequest(baseUrl, "POST", MediaRoutes.wobbleOff))
+        .httpStatus;
+    } catch (error) {
+      code = httpStatusOf(error);
+    }
+    if (code !== null) httpStatuses.push(code);
+    if (code !== 200) {
+      return await fail(
+        code === null ? "uncertain" : "wobble-disable-failed",
+        true,
+        `Wobble disable ${
+          code === null ? "got no answer" : `answered HTTP ${code}`
+        }; not playing`,
+      );
+    }
+  }
+
+  // 4. Play. The dataset and move come from the fixed table.
+  const playUuid = await send(
+    expressionPlayPath(args.expression),
+    undefined,
+    "play-failed",
+    "Play",
+    "the robot may have acted, read status",
+  );
+  if (!playUuid) {
+    return await fail(
+      "play-failed",
+      true,
+      "Play reply is not a move; the robot may have acted, read status",
+    );
+  }
+  moveUuids.push(playUuid);
+  return { dataHandles: [await finish("sent", true)] };
+}
+
 /** Speak one phrase. Every step after the gate is recorded. */
 async function speak(
   args: z.infer<typeof SpeakArgs>,
@@ -1683,7 +1982,7 @@ type StatusContext = {
 /** Swamp model for a Pollen Robotics / Hugging Face Reachy Mini daemon: status reads, and gated writes that are off by default. */
 export const model = {
   type: "@jpisgeek/reachy-mini",
-  version: "2026.12.12.3",
+  version: "2026.12.12.4",
   upgrades: [
     {
       toVersion: "2026.12.12.2",
@@ -1697,9 +1996,15 @@ export const model = {
         "Add the speak method. No change to existing arguments: phrases defaults to {}, speechVoices to [Daniel], speechVoice to Daniel, quietHours is optional",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.12.4",
+      description:
+        "Add the express method (a fixed allowlist of Pollen moves). No new arguments",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   description:
-    "Read Reachy Mini status over its local HTTP API, plus gated moves, move stop, motor mode and spoken phrases that are off by default",
+    "Read Reachy Mini status over its local HTTP API, plus gated moves, expressions, move stop, motor mode and spoken phrases that are off by default",
   globalArguments: Config,
   resources: {
     status: {
@@ -1707,6 +2012,13 @@ export const model = {
       schema: Status,
       lifetime: "30d",
       garbageCollection: 200,
+    },
+    expression: {
+      description:
+        "One express attempt: pending, then its outcome. Move name only",
+      schema: ExpressAction,
+      lifetime: "90d",
+      garbageCollection: 500,
     },
     speech: {
       description:
@@ -1845,6 +2157,13 @@ export const model = {
           offSwitch: args.mode === "disabled",
         });
       },
+    },
+    express: {
+      description:
+        "Gated: play one allowlisted Pollen move after a 1-second goto to its start pose. Needs writesEnabled, express:<move> in allowedWrites and approved=express:<move> (a move with sound in quiet hours: quietHoursOverride=true and express:<move>:quiet-hours)",
+      arguments: ExpressArgs,
+      execute: (args: z.infer<typeof ExpressArgs>, ctx: ExpressContext) =>
+        express(args, ctx),
     },
     speak: {
       description:

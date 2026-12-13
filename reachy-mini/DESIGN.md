@@ -104,3 +104,38 @@ cache; there is no Studio-side audio cache in this version (a cache miss costs
 one synthesis, about 0.5 s). Planned: an `http` engine for a loopback
 OpenAI-compatible TTS service (Kokoro via mlx-audio); head wobble and free text,
 each with its own design.
+
+## Express
+
+Built in 2026.12.12.4. `express` plays one move from a fixed table of Pollen
+recorded moves (`expressions.ts`).
+
+- **Why a fixed table.** The `move action=recorded` path takes one path segment
+  for the dataset, so it cannot name the Pollen datasets
+  (`pollen-robotics/<name>`). A table pinned in code keeps every dataset and
+  move name out of input and lets each move be checked before it is listed.
+- **Selection.** From the emotions library (85 moves) and the dances library (20
+  moves), at the pinned revisions in `expressions.ts`: at most 7 s; start pose
+  within 10 degrees and 25 mm of neutral; body yaw within 10 degrees for the
+  whole move; no anger, fear, sleep, shutdown or internal app moves. Thirteen
+  moves remain. The table stores each move's start pose and the SHA-256 of its
+  JSON.
+- **No jump.** Daemon 1.16.0's HTTP play route calls `play_move(move)` with
+  `initial_goto_duration=0`, so the first frame is commanded at once from
+  wherever the head is. The official example uses a 1-second initial goto.
+  `express` sends `POST /api/move/goto` to the recorded start pose (head,
+  antennas, body yaw, 1 s), waits until `/api/move/running` is empty (at most 3
+  s), and only then plays.
+- **Sound.** Emotion moves play a sound file beside the move. Quiet hours apply
+  to them (override with its own approval, as for `speak`); the head wobble is
+  turned off first (HTTP 200 only), so audio never adds motion. Dance moves are
+  silent and need no override.
+- **Residual risk.** The daemon refreshes the default datasets every 24 hours
+  and downloads one on first use; a Pollen edit could change a move's first
+  frame, so the goto would no longer match it exactly. A first play can block on
+  the download and time out (`uncertain`). A move another client starts between
+  the idle check and the play makes the daemon refuse the play inside its task;
+  the reply is still a UUID (`sent` means accepted).
+- **Fleet signals (suggested mapping):** backup_done → success1, backup_failed →
+  downcast1, approval_waiting → inquiring2, agent_blocked → uncertain1,
+  good_morning → welcoming1, agent_needs_you → come1, agent_finished → yes1.
