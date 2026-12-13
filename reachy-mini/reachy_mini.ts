@@ -1004,6 +1004,14 @@ type StatusContext = {
 export const model = {
   type: "@jpisgeek/reachy-mini",
   version: "2026.12.12.2",
+  upgrades: [
+    {
+      toVersion: "2026.12.12.2",
+      description:
+        "Add the gated write methods. No change to existing arguments: the new writesEnabled defaults to false, allowedWrites to [], and expectedHardwareId is only required when writes are enabled",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   description:
     "Read Reachy Mini status over its local HTTP API, plus gated moves, move stop and motor mode that are off by default",
   globalArguments: Config,

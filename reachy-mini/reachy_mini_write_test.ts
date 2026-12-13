@@ -1200,3 +1200,17 @@ Deno.test("moveStop names each failure type in its error", async () => {
     AbortSignal.timeout = originalTimeout;
   }
 });
+
+Deno.test("the 2026.12.12.1 to 2026.12.12.2 upgrade is a no-op and old arguments still parse", () => {
+  equal(model.upgrades.map((u) => u.toVersion), ["2026.12.12.2"]);
+  equal(model.upgrades.at(-1)?.toVersion, model.version);
+  // A 2026.12.12.1 definition: baseUrl and allowInsecureHttp only.
+  const old = { baseUrl: "http://127.0.0.1:8000", allowInsecureHttp: true };
+  const upgraded = model.upgrades.reduce(
+    (args, u) => u.upgradeAttributes(args),
+    old as Record<string, unknown>,
+  );
+  equal(upgraded, old);
+  const parsed = model.globalArguments.parse(upgraded);
+  equal([parsed.writesEnabled, parsed.allowedWrites], [false, []]);
+});
