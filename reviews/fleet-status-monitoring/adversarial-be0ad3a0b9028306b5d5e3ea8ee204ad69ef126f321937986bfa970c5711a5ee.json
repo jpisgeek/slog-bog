@@ -55,7 +55,7 @@
     },
     {
       "id": "crud-completeness",
-      "verdict": "n/a",
+      "verdict": "na",
       "note": "The package observes systems and writes snapshots. It does not manage external resource lifecycles."
     },
     {
