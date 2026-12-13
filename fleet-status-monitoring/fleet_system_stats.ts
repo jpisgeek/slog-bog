@@ -221,6 +221,16 @@ export function createSystemStatsModel(
     description:
       "Observe and normalize bounded system statistics through native OS APIs and versioned official SSH evidence; no subprocesses",
     globalArguments: Globals,
+    upgrades: [
+      {
+        toVersion: "2026.12.12.1",
+        description:
+          "No attribute changes; 2026.11.09.1 global arguments carry forward",
+        upgradeAttributes: (
+          old: Record<string, unknown>,
+        ): Record<string, unknown> => old,
+      },
+    ],
     resources: {
       localProbe: {
         description: "Native local observation; the workflow owns when it runs",

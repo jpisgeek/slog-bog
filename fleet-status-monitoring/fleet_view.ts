@@ -1,6 +1,7 @@
 import { type FleetState, State } from "./fleet_contract.ts";
 import { ViewOptions } from "./view_options.ts";
 import { fleetControls } from "./fleet_controls.ts";
+import { knownOsVersion } from "./schema.ts";
 const esc = (x: unknown) =>
   String(x ?? "Unknown").replace(
     /[&<>"']/g,
@@ -54,7 +55,7 @@ export function renderFleet(input: FleetState, options: unknown = {}): string {
     }</span></header><p class="os">${
       s
         ? esc(
-          s.osName + " " + (s.osVersion ?? "Unknown version") + " · " +
+          s.osName + " " + (knownOsVersion(s) ?? "Unknown version") + " · " +
             s.architecture,
         )
         : "No current system observation"

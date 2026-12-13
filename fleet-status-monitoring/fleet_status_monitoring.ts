@@ -10,7 +10,7 @@ import {
 } from "./fleet_contract.ts";
 import { ViewOptions } from "./view_options.ts";
 export { type FleetState, Policy, State } from "./fleet_contract.ts";
-import { Collected, Cycle } from "./schema.ts";
+import { Collected, Cycle, knownOsVersion } from "./schema.ts";
 import {
   type EvidenceReader,
   evidenceRun,
@@ -89,10 +89,10 @@ export function assess(
       health = issues.length
         ? "attention"
         : valid && s.load1 !== null && s.logicalCores !== null &&
-            s.osVersion !== null
+            knownOsVersion(s) !== null
         ? "healthy"
         : "unknown";
-      if (s.osVersion === null) issues.push("OS version unavailable");
+      if (knownOsVersion(s) === null) issues.push("OS version unavailable");
       if (!valid) issues.push("Memory or disk counters unavailable or invalid");
       if (s.load1 === null || s.logicalCores === null) {
         issues.push("CPU load coverage incomplete");
@@ -140,16 +140,17 @@ export function summarize(
     { family: string; version: string; count: number }
   >();
   for (const r of systems) {
+    const version = knownOsVersion(r.sample);
     if (
-      !r.sample || r.sample.osVersion === null || r.state !== "observed" ||
+      !r.sample || version === null || r.state !== "observed" ||
       now - Date.parse(r.sample.observedAt) > policy.maxAgeSeconds * 1000 ||
       Date.parse(r.sample.observedAt) > now + 60000
     ) continue;
-    const key = r.sample.family + " " + r.sample.osVersion;
+    const key = r.sample.family + " " + version;
     const old = os.get(key);
     os.set(key, {
       family: r.sample.family,
-      version: r.sample.osVersion,
+      version,
       count: (old?.count ?? 0) + 1,
     });
   }
@@ -166,13 +167,12 @@ export function summarize(
     totals: {
       configured: systems.length,
       scanned: systems.filter((s) =>
-        s.state === "observed" && s.sample && s.sample.osVersion !== null &&
+        s.state === "observed" && s.sample &&
+        knownOsVersion(s.sample) !== null &&
         now - Date.parse(s.sample.observedAt) <= policy.maxAgeSeconds * 1000 &&
         now - Date.parse(s.sample.observedAt) >= -60000
       ).length,
-      healthy: systems.filter((s) =>
-        s.health === "healthy"
-      ).length,
+      healthy: systems.filter((s) => s.health === "healthy").length,
       attention: systems.filter((s) => s.health === "attention").length,
       gaps: systems.filter((s) =>
         !["healthy", "attention"].includes(s.health)
@@ -195,6 +195,16 @@ export function createFleetModel(renderer: typeof renderFleet = renderFleet) {
     description:
       "Fleet health policy, OS coverage and a readable versioned HTML dashboard snapshot",
     globalArguments: Globals,
+    upgrades: [
+      {
+        toVersion: "2026.12.12.1",
+        description:
+          "No attribute changes; 2026.11.09.1 global arguments carry forward",
+        upgradeAttributes: (
+          old: Record<string, unknown>,
+        ): Record<string, unknown> => old,
+      },
+    ],
     resources: {
       cycle: {
         description:

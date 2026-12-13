@@ -272,9 +272,12 @@ Deno.test("authentication failure is an access gap, not a claim that the system 
 });
 
 import vm from "node:vm";
-function controlsFixture(versionMissing = false) {
+function controlsFixture(
+  versionMissing = false,
+  version: string | null = null,
+) {
   const good = row();
-  if (versionMissing) good.sample = { ...sample, osVersion: null };
+  if (versionMissing) good.sample = { ...sample, osVersion: version };
   const access = normalize(
     { ...target, id: "mac-studio", label: "Mac Studio" },
     {
@@ -368,6 +371,7 @@ function controlsFixture(versionMissing = false) {
   };
   vm.runInNewContext(html.match(/<script>([\s\S]*)<\/script>/)![1], context);
   return {
+    state,
     elements,
     cards,
     intervals,
@@ -451,5 +455,32 @@ Deno.test("an unavailable product version remains a coverage gap in both state a
   check(
     f.elements.get("scanned").textContent === 0 &&
       f.elements.get("healthy").textContent === 0,
+  );
+});
+
+Deno.test("an empty or whitespace-only OS version is a coverage gap in state and the actual controls", () => {
+  for (const version of ["", " ", "\u3000"]) {
+    const r = row();
+    r.sample = { ...sample, osVersion: version };
+    const assessed = assess(projectObservation(r), policy, now);
+    check(
+      assessed.health === "unknown" &&
+        assessed.issues.includes("OS version unavailable"),
+    );
+    const f = controlsFixture(true, version);
+    check(
+      f.state.totals.scanned === 0 && f.state.totals.healthy === 0 &&
+        f.state.operatingSystems.length === 0,
+    );
+    check(
+      f.elements.get("scanned").textContent === 0 &&
+        f.elements.get("healthy").textContent === 0,
+    );
+  }
+  const f = controlsFixture(true, "test-version");
+  check(
+    f.state.totals.scanned === 1 && f.state.totals.healthy === 1 &&
+      f.elements.get("scanned").textContent === 1 &&
+      f.elements.get("healthy").textContent === 1,
   );
 });
