@@ -81,8 +81,12 @@ The rate limit fails closed (an unreadable store or an invalid last record
 refuses). `moveStop` has a lighter gate: no rate limit and no daemon-state
 check, but it still needs the gate, a successful read of the running moves and a
 stored pending record. App start (later) uses the daemon's atomic `no-evict`
-route. Every write stores an action record: pending before the request, then
-sent, failed or cancelled, with `requestSent` telling whether the robot may have
-acted. A reply without the expected shape is a failed write. The set_mode and
-stop replies share one shape (an object of strings), so their check cannot tell
-those two routes apart; a move UUID is read only from a move reply.
+route. A write refused by its gate or a precondition stores nothing. A write
+that passes them stores an action record: pending before the request, then sent,
+failed or cancelled, with `requestSent` telling whether the robot may have
+acted; a `moveStop` with nothing running stores `nothing-to-stop` directly.
+Failed-write errors name the cause: an HTTP status, a timeout (also during the
+reply body) or a failed connection. A reply without the expected shape is a
+failed write. The set_mode and stop replies share one shape (an object of
+strings), so their check cannot tell those two routes apart; a move UUID is read
+only from a move reply.

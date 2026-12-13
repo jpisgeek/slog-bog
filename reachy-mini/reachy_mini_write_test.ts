@@ -48,7 +48,12 @@ function context(
   return { ctx, writes };
 }
 
-type Call = { method: string; path: string; body?: string };
+type Call = {
+  method: string;
+  path: string;
+  body?: string;
+  signal?: AbortSignal;
+};
 type Reply = (call: Call) => Response;
 
 /** A fake daemon. Replies per "METHOD path"; records every call. */
@@ -64,6 +69,7 @@ async function withDaemon<T>(
       method: init?.method ?? "GET",
       path: url.pathname,
       body: typeof init?.body === "string" ? init.body : undefined,
+      signal: init?.signal ?? undefined,
     };
     calls.push(call);
     // Every write reads the daemon status for the identity pin; answer it
@@ -649,7 +655,7 @@ Deno.test("a partial stop failure records failed with each status and throws", a
           ? Response.json({ status: "stopped" })
           : new Response("gone", { status: 404 }),
     }, () => model.methods.moveStop.execute({ approved: "moveStop" }, ctx)),
-    /at least one stop request failed/,
+    /stop requests failed/,
   );
   equal(writes.map((w) => w.data.outcome), ["pending", "failed"]);
   equal([...(writes[1].data.httpStatuses as number[])].sort(), [200, 404]);
@@ -751,7 +757,7 @@ Deno.test("moveStop: requestSent is unknown when every stop connection fails", a
   try {
     await rejects(
       model.methods.moveStop.execute({ approved: "moveStop" }, ctx),
-      /at least one stop request failed/,
+      /2 of 2 stop requests failed \(connection failed\)/,
     );
   } finally {
     globalThis.fetch = original;
@@ -1120,5 +1126,77 @@ Deno.test("a write record holds only a hash of the matched hardware_id", async (
   for (const w of writes) {
     equal(w.data.deviceIdSha256, expected);
     equal(JSON.stringify(w.data).includes(hardwareId), false);
+  }
+});
+
+/**
+ * A JSON response whose body never finishes. Like real fetch, the body errors
+ * when the request's signal aborts, so the per-request timeout fires mid-body.
+ */
+function stallingBody(signal?: AbortSignal): Response {
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{"));
+        signal?.addEventListener(
+          "abort",
+          () => controller.error(new DOMException("timed out", "TimeoutError")),
+        );
+      },
+    }),
+    { headers: { "content-type": "application/json" } },
+  );
+}
+
+Deno.test("a timeout while reading a POST reply body is a timeout, not a malformed reply", async () => {
+  const originalTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = (_ms: number) => originalTimeout(5);
+  try {
+    const { ctx, writes } = context({
+      writesEnabled: true,
+      allowedWrites: ["move:wake_up"],
+    });
+    await rejects(
+      withDaemon({
+        ...idle,
+        "POST /api/move/play/wake_up": (call: Call) =>
+          stallingBody(call.signal),
+      }, () =>
+        model.methods.move.execute(
+          { action: "wake_up", approved: "move:wake_up" },
+          ctx,
+        )),
+      /move request failed \(timed out after HTTP 200\)/,
+    );
+    equal(writes.at(-1)?.data.outcome, "failed");
+    equal(writes.at(-1)?.data.requestSent, true);
+  } finally {
+    AbortSignal.timeout = originalTimeout;
+  }
+});
+
+Deno.test("moveStop names each failure type in its error", async () => {
+  const originalTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = (_ms: number) => originalTimeout(5);
+  try {
+    const { ctx } = context({
+      writesEnabled: true,
+      allowedWrites: ["moveStop"],
+    });
+    await rejects(
+      withDaemon({
+        "GET /api/move/running": [{ uuid: uuidA }, { uuid: uuidB }],
+        "POST /api/move/stop": (call: Call) =>
+          JSON.parse(call.body ?? "{}").uuid === uuidA
+            ? stallingBody(call.signal)
+            : new Response("gone", { status: 404 }),
+      }, () => model.methods.moveStop.execute({ approved: "moveStop" }, ctx)),
+      (error: Error) =>
+        /2 of 2 stop requests failed/.test(error.message) &&
+        error.message.includes("timed out after HTTP 200") &&
+        error.message.includes("HTTP 404"),
+    );
+  } finally {
+    AbortSignal.timeout = originalTimeout;
   }
 });

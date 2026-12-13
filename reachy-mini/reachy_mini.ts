@@ -548,8 +548,13 @@ export async function postRoute(
       text += decoder.decode(value, { stream: true });
     }
     text += decoder.decode();
-  } catch {
-    throw new RouteError(response.status, "malformed");
+  } catch (error) {
+    if (error instanceof RouteError) throw error;
+    // A timeout while reading the body stays a timeout.
+    throw new RouteError(
+      response.status,
+      timeout.aborted ? "timeout" : "malformed",
+    );
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
@@ -690,6 +695,19 @@ async function checkInterval(ctx: WriteContext, instance: string, now: Date) {
   }
 }
 
+/** Short, fixed wording for a failed write request. No response text. */
+function describeFailure(problem: string, httpStatus: number | null): string {
+  if (problem === "timeout") {
+    return httpStatus === null
+      ? "timed out"
+      : `timed out after HTTP ${httpStatus}`;
+  }
+  if (problem === "malformed") {
+    return `malformed reply, HTTP ${httpStatus ?? "unknown"}`;
+  }
+  return httpStatus === null ? "connection failed" : `HTTP ${httpStatus}`;
+}
+
 function httpStatusOf(error: unknown): number | null {
   return error instanceof RouteError ? error.httpStatus : null;
 }
@@ -793,12 +811,9 @@ async function gatedWrite(
       }),
     );
     throw new Error(
-      `${opts.method} request failed` +
-        (httpStatus !== null
-          ? ` (HTTP ${httpStatus})`
-          : problem === "timeout"
-          ? " (timed out)"
-          : " (connection failed)") +
+      `${opts.method} request failed (${
+        describeFailure(problem, httpStatus)
+      })` +
         "; the robot may have acted, read status",
     );
   }
@@ -902,6 +917,14 @@ async function stopAll(ctx: WriteContext) {
     return code === null ? [] : [code];
   });
   const allSent = results.every((r) => r.status === "fulfilled");
+  const failures = results.flatMap((r) =>
+    r.status === "rejected"
+      ? [describeFailure(
+        r.reason instanceof RouteError ? r.reason.problem : "network",
+        httpStatusOf(r.reason),
+      )]
+      : []
+  );
   const handle = await ctx.writeResource(
     "action",
     instance,
@@ -917,7 +940,9 @@ async function stopAll(ctx: WriteContext) {
   );
   if (!allSent) {
     throw new Error(
-      "moveStop: at least one stop request failed; read status and run moveStop again",
+      `moveStop: ${failures.length} of ${results.length} stop requests failed (${
+        [...new Set(failures)].join("; ")
+      }); read status and run moveStop again`,
     );
   }
   return { dataHandles: [handle] };
