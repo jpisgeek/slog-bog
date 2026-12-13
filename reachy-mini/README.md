@@ -74,7 +74,7 @@ allowedWrites and approved=setMotorMode:<mode>
 | resource | lifetime | fields                                                                                                                                                                                    | description                                           |
 | -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | `status` | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt` | Allowlisted scalar status fields from one status read |
-| `action` | 90d      | `method`, `target`, `outcome`, `daemonState`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                                          | One gated write attempt: pending, then sent or failed |
+| `action` | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                           | One gated write attempt: pending, then sent or failed |
 
 ## Example
 
@@ -113,11 +113,11 @@ A route that fails while others succeed is recorded per route (`ok`,
 `httpStatus`, `problem`: `http`, `network`, `timeout` or `malformed`), and its
 fields become `unknown` or `null` rather than a guess. A 200 reply that does not
 have the fields and types this model reads counts as `malformed`, not as a
-successful read. A cancelled run writes nothing. `appRunning` is true while an
-app is starting, running or stopping, false for `done`, `error` or no app, and
-null when the app route failed or returned an unknown state. A `free` app lock
-means no managed app holds the robot; it does not prove the robot is idle,
-because direct SDK clients do not take the lock.
+successful read. A cancelled `status` run writes nothing. `appRunning` is true
+while an app is starting, running or stopping, false for `done`, `error` or no
+app, and null when the app route failed or returned an unknown state. A `free`
+app lock means no managed app holds the robot; it does not prove the robot is
+idle, because direct SDK clients do not take the lock.
 
 Tested against daemon 1.16.0, whose OpenAPI is pinned in the tests. Each reply
 must have the fields that version requires for its route, with the right types;
@@ -137,13 +137,22 @@ no wildcards), and the run passes `approved=` with that same entry. The gate is
 checked inside each method, before any request, so it cannot be skipped with
 Swamp's pre-flight check options. `move` and `setMotorMode` then read the daemon
 first and refuse unless it is running and no move is running, and each runs at
-most once per 60 seconds. `moveStop` has a lighter gate (no rate limit, no
-daemon-state check) so a stop is never blocked; it stops only the moves the
-daemon lists as running, never a move named in an argument. Recorded-move names
-are checked against a narrow pattern and must match an allowlist entry. Every
-write stores an `action` record (`pending` before the request, then `sent` or
-`failed`) with HTTP status codes only, never response bodies. A `free` app lock
-or an idle daemon does not prove it is safe to move the robot: keep people and
+most once per 60 seconds. The rate limit fails closed: if the last action record
+cannot be read or has no valid start time, the write is refused. `moveStop` has
+a lighter gate (no rate limit, no daemon-state check), so a stop is not held
+back by them; it still needs the gate, a successful read of the running moves
+and a stored pending record. It stops only the moves the daemon lists as
+running, never a move named in an argument. Recorded-move names are checked
+against a narrow pattern and must match an allowlist entry. Every write stores
+an `action` record (`pending` before the request, then `sent`, `failed` or
+`cancelled`) with HTTP status codes only, never response bodies. A reply that
+does not have the expected shape (a move UUID, or an object of strings) makes
+the write `failed`, not `sent`. `requestSent` tells whether a request may have
+reached the robot: a `failed` record with `requestSent: true` means the robot
+may have acted, so read `status`. A run cancelled before its request is sent
+sends nothing (its pending record becomes `cancelled`). A request already sent
+is not abandoned; it finishes within its 5-second timeout. A `free` app lock or
+an idle daemon does not prove it is safe to move the robot: keep people and
 objects clear, as you would for any direct command.
 
 **Plain HTTP is an explicit opt-in.** The Reachy Mini daemon serves plain HTTP
@@ -163,8 +172,8 @@ stored value is exactly the checked value. The route list is fixed in code; no
 argument selects a route. The destination is a numeric IP address checked when
 the model is configured; host names are refused, so no name lookup is made and
 none can redirect it (no DNS rebinding). Cloud metadata addresses (link-local)
-are refused. Each request honours the run's cancellation signal as well as its
-own timeout, and a cancelled run writes nothing.
+are refused. Each `status` request honours the run's cancellation signal as well
+as its own timeout, and a cancelled `status` run writes nothing.
 
 `status` calls only these GET routes: `/api/daemon/status`,
 `/api/daemon/robot-app-lock-status`, `/api/motors/status`,

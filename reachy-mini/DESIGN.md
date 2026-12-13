@@ -23,7 +23,9 @@ it.
 2. Fixed routes in code. No route or path segment comes from a free-text
    argument.
 3. Transport: no redirects, no credentials, 5-second timeout, 64 KiB body cap,
-   JSON only, caller cancellation honoured. A cancelled run writes nothing.
+   JSON only, caller cancellation honoured. A cancelled `status` run writes
+   nothing; a write cancelled before its request sends nothing, and a request
+   already sent finishes within its timeout.
 4. Data: named scalar fields only. Camera-derived data, robot name, network
    identity, backend detail and error text are dropped.
 5. Never called: camera, microphone, Wi-Fi, NFC, Hugging Face auth, install and
@@ -57,6 +59,10 @@ restart. Each write is checked inside the method, before any request:
   `setMotorMode`);
 - one write per method per 60 seconds.
 
-`moveStop` has a lighter gate and no rate limit, so a stop is never blocked. App
-start uses the daemon's atomic `no-evict` route. Every write stores an action
-record: pending before the request, then sent or failed.
+The rate limit fails closed (an unreadable store or an invalid last record
+refuses). `moveStop` has a lighter gate: no rate limit and no daemon-state
+check, but it still needs the gate, a successful read of the running moves and a
+stored pending record. App start (later) uses the daemon's atomic `no-evict`
+route. Every write stores an action record: pending before the request, then
+sent, failed or cancelled, with `requestSent` telling whether the robot may have
+acted. A reply without the expected shape is a failed write.

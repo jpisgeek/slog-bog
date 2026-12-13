@@ -456,3 +456,183 @@ Deno.test("every write route is a POST in the recorded daemon 1.16.0 OpenAPI", a
     ["enabled", "disabled", "gravity_compensation"],
   );
 });
+
+Deno.test("setMotorMode is rate limited too", async () => {
+  const { ctx, writes } = context(
+    { writesEnabled: true, allowedWrites: ["setMotorMode:disabled"] },
+    { "action-setMotorMode": { startedAt: new Date().toISOString() } },
+  );
+  await rejects(
+    withDaemon(idle, () =>
+      model.methods.setMotorMode.execute(
+        { mode: "disabled", approved: "setMotorMode:disabled" },
+        ctx,
+      )),
+    /Too soon/,
+  );
+  equal(writes, []);
+});
+
+Deno.test("the rate limit fails closed: unreadable store or invalid record refuses", async () => {
+  const config = { writesEnabled: true, allowedWrites: ["move:wake_up"] };
+  const args = { action: "wake_up" as const, approved: "move:wake_up" };
+  const broken = context(config);
+  broken.ctx.readResource = () => Promise.reject(new Error("store down"));
+  const invalid = context(config, { "action-move": { startedAt: "soon" } });
+  const missing = context(config, { "action-move": {} });
+  const noReader = context(config);
+  // deno-lint-ignore no-explicit-any
+  (noReader.ctx as any).readResource = undefined;
+  for (const { ctx, writes } of [broken, invalid, missing, noReader]) {
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon(idle, () => model.methods.move.execute(args, ctx)).catch(
+        (e) => {
+          calls = (e as { calls?: Call[] }).calls ?? [];
+          throw e;
+        },
+      ),
+      (error: Error) => error instanceof GateError,
+    );
+    equal([calls, writes], [[], []]);
+  }
+});
+
+Deno.test("a cancellation while the pending record is written sends no POST", async () => {
+  for (
+    const [allowed, run, replies] of [
+      [
+        "move:wake_up",
+        (ctx: Ctx) =>
+          model.methods.move.execute(
+            { action: "wake_up", approved: "move:wake_up" },
+            ctx,
+          ),
+        idle,
+      ],
+      [
+        "moveStop",
+        (ctx: Ctx) =>
+          model.methods.moveStop.execute({ approved: "moveStop" }, ctx),
+        { "GET /api/move/running": [{ uuid: uuidA }] },
+      ],
+    ] as const
+  ) {
+    const controller = new AbortController();
+    const { ctx, writes } = context(
+      { writesEnabled: true, allowedWrites: [allowed] },
+      {},
+      controller.signal,
+    );
+    const write = ctx.writeResource;
+    ctx.writeResource = (spec, name, data) => {
+      if ((data as { outcome: string }).outcome === "pending") {
+        controller.abort();
+      }
+      return write(spec, name, data);
+    };
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon(replies, () => run(ctx)).catch((e) => {
+        calls = (e as { calls?: Call[] }).calls ?? [];
+        throw e;
+      }),
+    );
+    equal(onlyGets(calls), true, allowed);
+    equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+      ["pending", false],
+      ["cancelled", false],
+    ]);
+  }
+});
+
+Deno.test("a malformed POST reply is a failed write that may have acted", async () => {
+  for (
+    const reply of [
+      () => Response.json({ status: "ok" }),
+      () => new Response("ok", { headers: { "content-type": "text/plain" } }),
+      () =>
+        new Response("{".padEnd(70 * 1024, " "), {
+          headers: { "content-type": "application/json" },
+        }),
+      () =>
+        new Response("{not json", {
+          headers: { "content-type": "application/json" },
+        }),
+    ]
+  ) {
+    const { ctx, writes } = context({
+      writesEnabled: true,
+      allowedWrites: ["move:wake_up"],
+    });
+    await rejects(
+      withDaemon(
+        { ...idle, "POST /api/move/play/wake_up": reply },
+        () =>
+          model.methods.move.execute(
+            { action: "wake_up", approved: "move:wake_up" },
+            ctx,
+          ),
+      ),
+      /may have acted/,
+    );
+    equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+      ["pending", false],
+      ["failed", true],
+    ]);
+    equal(writes[1].data.httpStatuses, [200]);
+  }
+});
+
+Deno.test("a refused connection is a failed write that was not sent", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["move:wake_up"],
+  });
+  const original = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (init?.method === "POST") {
+      return Promise.reject(new TypeError("connection refused"));
+    }
+    return Promise.resolve(
+      Response.json(
+        (idle as Record<string, unknown>)[`GET ${url.pathname}`] ?? null,
+      ),
+    );
+  };
+  try {
+    await rejects(
+      model.methods.move.execute(
+        { action: "wake_up", approved: "move:wake_up" },
+        ctx,
+      ),
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+  equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+    ["pending", false],
+    ["failed", false],
+  ]);
+});
+
+Deno.test("a partial stop failure records failed with each status and throws", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["moveStop"],
+  });
+  await rejects(
+    withDaemon({
+      "GET /api/move/running": [{ uuid: uuidA }, { uuid: uuidB }],
+      "POST /api/move/stop": (call: Call) =>
+        JSON.parse(call.body ?? "{}").uuid === uuidA
+          ? Response.json({ status: "stopped" })
+          : new Response("gone", { status: 404 }),
+    }, () => model.methods.moveStop.execute({ approved: "moveStop" }, ctx)),
+    /at least one stop request failed/,
+  );
+  equal(writes.map((w) => w.data.outcome), ["pending", "failed"]);
+  equal([...(writes[1].data.httpStatuses as number[])].sort(), [200, 404]);
+  equal(writes[1].data.requestSent, true);
+});

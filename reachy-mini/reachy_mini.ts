@@ -438,7 +438,16 @@ const RunningMoves = z.array(MoveUuid).max(64);
 export const Action = z.strictObject({
   method: z.enum(["move", "moveStop", "setMotorMode"]),
   target: z.string().max(160),
-  outcome: z.enum(["pending", "sent", "failed", "nothing-to-stop"]),
+  outcome: z.enum([
+    "pending",
+    "sent",
+    "failed",
+    "cancelled",
+    "nothing-to-stop",
+  ]),
+  // True once a request may have reached the robot. A failed record with
+  // requestSent true means the robot may have acted: read status.
+  requestSent: z.boolean(),
   daemonState: DaemonState.nullable(),
   runningMovesBefore: z.number().int().min(0).nullable(),
   httpStatuses: z.array(z.number().int().min(100).max(599)).max(64),
@@ -503,7 +512,7 @@ export async function postRoute(
     .trim().toLowerCase();
   if (!response.body || mediaType !== "application/json") {
     await response.body?.cancel();
-    return { httpStatus: response.status, body: null };
+    throw new RouteError(response.status, "malformed");
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -514,14 +523,12 @@ export async function postRoute(
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MaxBytes) {
-        return { httpStatus: response.status, body: null };
-      }
+      if (size > MaxBytes) throw new RouteError(response.status, "malformed");
       text += decoder.decode(value, { stream: true });
     }
     text += decoder.decode();
   } catch {
-    return { httpStatus: response.status, body: null };
+    throw new RouteError(response.status, "malformed");
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
@@ -529,9 +536,16 @@ export async function postRoute(
   try {
     return { httpStatus: response.status, body: JSON.parse(text) };
   } catch {
-    return { httpStatus: response.status, body: null };
+    throw new RouteError(response.status, "malformed");
   }
 }
+
+/** Reply shapes of the write routes (daemon 1.16.0 OpenAPI). */
+const WriteReplies = {
+  move: MoveUuid,
+  // set_mode and stop answer an object of strings.
+  strings: z.record(z.string(), z.string().max(MaxBytes)),
+} as const;
 
 type WriteContext = {
   globalArgs: z.infer<typeof Config>;
@@ -540,7 +554,7 @@ type WriteContext = {
     warning(message: string, properties: Record<string, string>): void;
   };
   writeResource(spec: string, instance: string, data: Action): Promise<unknown>;
-  readResource?(instance: string): Promise<Record<string, unknown> | null>;
+  readResource(instance: string): Promise<Record<string, unknown> | null>;
 };
 
 async function readDaemonState(ctx: WriteContext) {
@@ -565,15 +579,28 @@ async function readRunning(ctx: WriteContext) {
   return parsed.data.map(({ uuid }) => uuid);
 }
 
+/**
+ * Rate limit, failing closed: no stored record means no earlier run; a stored
+ * record without a valid start time, or a store that cannot be read, refuses.
+ */
 async function checkInterval(ctx: WriteContext, instance: string, now: Date) {
-  const last = await ctx.readResource?.(instance);
-  const startedAt = typeof last?.startedAt === "string"
+  if (typeof ctx.readResource !== "function") {
+    throw new GateError("Cannot read the last action record");
+  }
+  let last: Record<string, unknown> | null;
+  try {
+    last = await ctx.readResource(instance);
+  } catch {
+    throw new GateError("Cannot read the last action record");
+  }
+  if (last === null) return;
+  const startedAt = typeof last.startedAt === "string"
     ? Date.parse(last.startedAt)
     : NaN;
-  if (
-    Number.isFinite(startedAt) &&
-    now.getTime() - startedAt < MinWriteIntervalSeconds * 1000
-  ) {
+  if (!Number.isFinite(startedAt)) {
+    throw new GateError("The last action record has no valid start time");
+  }
+  if (now.getTime() - startedAt < MinWriteIntervalSeconds * 1000) {
     throw new GateError(
       `Too soon: wait ${MinWriteIntervalSeconds} s between ${instance} runs`,
     );
@@ -584,6 +611,24 @@ function httpStatusOf(error: unknown): number | null {
   return error instanceof RouteError ? error.httpStatus : null;
 }
 
+/** Finalize a pending record as cancelled and stop. No request was sent. */
+async function cancelPending(
+  ctx: WriteContext,
+  instance: string,
+  base: Action,
+): Promise<never> {
+  await ctx.writeResource(
+    "action",
+    instance,
+    Action.parse({
+      ...base,
+      outcome: "cancelled",
+      finishedAt: new Date().toISOString(),
+    }),
+  );
+  throw new CancelledError();
+}
+
 /** Shared write: rate limit, preconditions, pending record, one POST, final record. */
 async function gatedWrite(
   ctx: WriteContext,
@@ -591,6 +636,7 @@ async function gatedWrite(
     method: "move" | "setMotorMode";
     target: string;
     path: string;
+    reply: z.ZodType;
     confirmMode?: boolean;
   },
 ) {
@@ -608,12 +654,12 @@ async function gatedWrite(
       `A move is running (${running.length}); run moveStop first`,
     );
   }
-  // Last point at which a cancelled run sends nothing.
   if (ctx.signal?.aborted) throw new CancelledError();
   const base: Action = {
     method: opts.method,
     target: opts.target,
     outcome: "pending",
+    requestSent: false,
     daemonState,
     runningMovesBefore: running.length,
     httpStatuses: [],
@@ -623,30 +669,12 @@ async function gatedWrite(
     finishedAt: null,
   };
   await ctx.writeResource("action", instance, Action.parse(base));
-  let final: Action;
+  // Last check before the request: a run cancelled while the pending record
+  // was written still sends nothing.
+  if (ctx.signal?.aborted) await cancelPending(ctx, instance, base);
+  let reply: { httpStatus: number; body: unknown };
   try {
-    const { httpStatus, body } = await postRoute(baseUrl, opts.path);
-    const uuid = pick(MoveUuid, body)?.uuid;
-    let confirmedMotorMode: Action["confirmedMotorMode"] = null;
-    if (opts.confirmMode) {
-      const motors = await readRoute(baseUrl, StatusRoutes.motors).catch(
-        () => null,
-      );
-      const checked = motors
-        ? validate("motors", motors.httpStatus, motors.body)
-        : null;
-      confirmedMotorMode = checked?.ok
-        ? enumOr(MotorMode, checked.body.mode, "unknown")
-        : null;
-    }
-    final = {
-      ...base,
-      outcome: "sent",
-      httpStatuses: [httpStatus],
-      moveUuids: uuid ? [uuid] : [],
-      confirmedMotorMode,
-      finishedAt: new Date().toISOString(),
-    };
+    reply = await postRoute(baseUrl, opts.path);
   } catch (error) {
     const httpStatus = httpStatusOf(error);
     await ctx.writeResource(
@@ -655,15 +683,58 @@ async function gatedWrite(
       Action.parse({
         ...base,
         outcome: "failed",
+        // A request was sent unless the connection itself failed.
+        requestSent:
+          !(error instanceof RouteError && error.problem === "network"),
         httpStatuses: httpStatus === null ? [] : [httpStatus],
         finishedAt: new Date().toISOString(),
       }),
     );
     throw new Error(
       `${opts.method} request failed` +
-        (httpStatus === null ? "" : ` (HTTP ${httpStatus})`),
+        (httpStatus === null ? "" : ` (HTTP ${httpStatus})`) +
+        "; the robot may have acted, read status",
     );
   }
+  const parsed = opts.reply.safeParse(reply.body);
+  if (!parsed.success) {
+    await ctx.writeResource(
+      "action",
+      instance,
+      Action.parse({
+        ...base,
+        outcome: "failed",
+        requestSent: true,
+        httpStatuses: [reply.httpStatus],
+        finishedAt: new Date().toISOString(),
+      }),
+    );
+    throw new Error(
+      `${opts.method} reply is malformed (HTTP ${reply.httpStatus}); the robot may have acted, read status`,
+    );
+  }
+  const uuid = pick(MoveUuid, reply.body)?.uuid;
+  let confirmedMotorMode: Action["confirmedMotorMode"] = null;
+  if (opts.confirmMode) {
+    const motors = await readRoute(baseUrl, StatusRoutes.motors).catch(
+      () => null,
+    );
+    const checked = motors
+      ? validate("motors", motors.httpStatus, motors.body)
+      : null;
+    confirmedMotorMode = checked?.ok
+      ? enumOr(MotorMode, checked.body.mode, "unknown")
+      : null;
+  }
+  const final: Action = {
+    ...base,
+    outcome: "sent",
+    requestSent: true,
+    httpStatuses: [reply.httpStatus],
+    moveUuids: uuid ? [uuid] : [],
+    confirmedMotorMode,
+    finishedAt: new Date().toISOString(),
+  };
   return {
     dataHandles: [
       await ctx.writeResource("action", instance, Action.parse(final)),
@@ -671,15 +742,20 @@ async function gatedWrite(
   };
 }
 
-/** Stop every running move. No rate limit and no daemon-state precondition. */
+/**
+ * Stop every running move. No rate limit and no daemon-state precondition,
+ * but it still needs a successful read of the running moves.
+ */
 async function stopAll(ctx: WriteContext) {
   const { baseUrl } = ctx.globalArgs;
+  const instance = "action-moveStop";
   const startedAt = new Date().toISOString();
   const running = await readRunning(ctx);
   const base: Action = {
     method: "moveStop",
     target: "all",
     outcome: running.length ? "pending" : "nothing-to-stop",
+    requestSent: false,
     daemonState: null,
     runningMovesBefore: running.length,
     httpStatuses: [],
@@ -691,17 +767,21 @@ async function stopAll(ctx: WriteContext) {
   if (running.length === 0) {
     return {
       dataHandles: [
-        await ctx.writeResource(
-          "action",
-          "action-moveStop",
-          Action.parse(base),
-        ),
+        await ctx.writeResource("action", instance, Action.parse(base)),
       ],
     };
   }
-  await ctx.writeResource("action", "action-moveStop", Action.parse(base));
+  if (ctx.signal?.aborted) throw new CancelledError();
+  await ctx.writeResource("action", instance, Action.parse(base));
+  if (ctx.signal?.aborted) await cancelPending(ctx, instance, base);
   const results = await Promise.allSettled(
-    running.map((uuid) => postRoute(baseUrl, WriteRoutes.stop, { uuid })),
+    running.map(async (uuid) => {
+      const reply = await postRoute(baseUrl, WriteRoutes.stop, { uuid });
+      if (!WriteReplies.strings.safeParse(reply.body).success) {
+        throw new RouteError(reply.httpStatus, "malformed");
+      }
+      return reply;
+    }),
   );
   const httpStatuses = results.flatMap((r) => {
     if (r.status === "fulfilled") return [r.value.httpStatus];
@@ -711,15 +791,20 @@ async function stopAll(ctx: WriteContext) {
   const allSent = results.every((r) => r.status === "fulfilled");
   const handle = await ctx.writeResource(
     "action",
-    "action-moveStop",
+    instance,
     Action.parse({
       ...base,
       outcome: allSent ? "sent" : "failed",
+      requestSent: true,
       httpStatuses,
       finishedAt: new Date().toISOString(),
     }),
   );
-  if (!allSent) throw new Error("moveStop: at least one stop request failed");
+  if (!allSent) {
+    throw new Error(
+      "moveStop: at least one stop request failed; read status and run moveStop again",
+    );
+  }
   return { dataHandles: [handle] };
 }
 
@@ -871,7 +956,12 @@ export const model = {
       execute: (args: z.infer<typeof MoveArgs>, ctx: WriteContext) => {
         const { key, target, path } = moveTarget(args);
         checkGate(ctx.globalArgs, key, args.approved);
-        return gatedWrite(ctx, { method: "move", target, path });
+        return gatedWrite(ctx, {
+          method: "move",
+          target,
+          path,
+          reply: WriteReplies.move,
+        });
       },
     },
     moveStop: {
@@ -894,6 +984,7 @@ export const model = {
           method: "setMotorMode",
           target: args.mode,
           path: `${WriteRoutes.setMode}/${args.mode}`,
+          reply: WriteReplies.strings,
           confirmMode: true,
         });
       },
