@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/reachy-mini",
+  "version": "2026.12.12.1",
+  "reviewedAt": "2026-12-13T00:37:05Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "Canonical numeric destinations exclude embedded credentials. Fetch omits credentials and rejects redirects. Plain HTTP off loopback requires the accepted explicit opt-in."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Warnings identify fixed routes. Aggregate errors expose HTTP status codes without response bodies or remote error text."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Route failures have bounded classifications. Complete failure prevents a resource write. Caller cancellation is checked after requests and immediately before writing."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "Static review found coverage for transport restrictions, projection, cancellation, malformed replies, route confusion, IPv6 boundaries and valid unknown-enum projection. Tests were not rerun."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Four fixed GET requests have independent timeouts. Partial success produces an observation without changing robot state."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "The four routes and required reply fields match the pinned daemon 1.16.0 contract. The current-app route accepts null. Unknown enum values have explicit projections."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Responses have a 64 KiB read limit and five-second timeout. The reader is cancelled and released in a finally block."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "The manifest selects the model, README and MIT license. No specified home identifiers were found. Stored address and app-name risks are disclosed."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Configuration and stored observations use strict schemas. Reply validation requires documented fields and permits additional content under the recorded operator decision. Backend contents are excluded from projection."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "The status resource specifies a 30-day lifetime and garbage collection at 200 versions. The README discloses both."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "This version intentionally provides read-only observation. It manages no remote resource lifecycle."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "Configuration validates canonical URLs, numeric address ranges and the HTTP opt-in before normal method execution."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "The resource spec and instance both use the fixed name status."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "The method writes an allowlisted observation through writeResource. The README provides a data.latest expression for retrieval."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "na",
+      "note": "Initial public version. Manifest and model versions agree. No earlier public resource migration is in scope."
+    }
+  ]
+}
