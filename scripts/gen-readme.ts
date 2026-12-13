@@ -24,6 +24,9 @@
 //   publicationNote: optional distribution-specific security footer
 //   security:  markdown — transport, what is sensitive, what is written
 //
+// A report listed under `reports:` gets a section when its module exports
+// `report`, `OptionsSchema`, `OutputSchema` and `OPTION_PREFIX`.
+//
 // (`types:` in older vars files is ignored — types are discovered from the
 // manifest's model/vault files.)
 
@@ -69,7 +72,8 @@ function toJson(schema: unknown): Json | undefined {
   }
 }
 
-function schemaType(p: Json): string {
+function schemaType(p: Json, rich = false): string {
+  if (rich && p.const !== undefined) return `\`${JSON.stringify(p.const)}\``;
   if (Array.isArray(p.enum)) return p.enum.map((e) => `\`${e}\``).join(" \\| ");
   // zod emits anyOf for unions and oneOf for discriminated unions.
   const union = p.anyOf ?? p.oneOf;
@@ -85,7 +89,11 @@ function schemaType(p: Json): string {
 }
 
 /** Flatten a JSON-schema object into rows: name, type, required, default, description. */
-function schemaRows(schema: Json | undefined, prefix = ""): string[][] {
+function schemaRows(
+  schema: Json | undefined,
+  prefix = "",
+  rich = false,
+): string[][] {
   if (!schema || schema.type !== "object") return [];
   const props = (schema.properties ?? {}) as Record<string, Json>;
   const required = new Set((schema.required as string[]) ?? []);
@@ -95,18 +103,24 @@ function schemaRows(schema: Json | undefined, prefix = ""): string[][] {
     const name = prefix + k;
     rows.push([
       `\`${name}\``,
-      schemaType(p),
+      schemaType(p, rich),
       // JSON Schema lists defaulted fields as required (the output always has
       // them); for a reader, "required" means "you must supply it".
       required.has(k) && p.default === undefined ? "yes" : "no",
       p.default === undefined ? "" : `\`${JSON.stringify(p.default)}\``,
       md(p.description),
     ]);
-    if (p.type === "object") rows.push(...schemaRows(p, name + "."));
+    if (p.type === "object") rows.push(...schemaRows(p, name + ".", rich));
+    // Report sections only (rich): a nullable object still documents its
+    // fields. Off for models and vaults, so their READMEs do not change.
+    const member = rich
+      ? ((p.anyOf ?? []) as Json[]).find((x) => x.type === "object")
+      : undefined;
+    if (member) rows.push(...schemaRows(member, name + ".", rich));
     if (
       p.type === "array" && (p.items as Json | undefined)?.type === "object"
     ) {
-      rows.push(...schemaRows(p.items as Json, name + "[]."));
+      rows.push(...schemaRows(p.items as Json, name + "[].", rich));
     }
   }
   return rows;
@@ -216,6 +230,71 @@ function renderVault(v: Json): Json {
 }
 
 /**
+ * Render one report module into template context, or undefined when the
+ * module does not document itself. A report is documented when it exports
+ * `report`, `OptionsSchema`, `OutputSchema` and `OPTION_PREFIX`; older report
+ * modules render nothing, so their READMEs do not change.
+ */
+function renderReport(
+  mod: Json,
+  defaults: Set<string>,
+  firstMethod: string,
+): Json | undefined {
+  const r = mod.report as Json | undefined;
+  const prefix = mod.OPTION_PREFIX;
+  if (
+    !r || !mod.OptionsSchema || !mod.OutputSchema || typeof prefix !== "string"
+  ) {
+    return undefined;
+  }
+  const name = String(r.name ?? "");
+  const options = toJson(mod.OptionsSchema);
+  const optionRows = Object.entries(
+    (options?.properties ?? {}) as Record<string, Json>,
+  ).map(([k, p]) => [
+    `\`${prefix}${k}\``,
+    schemaType(p),
+    p.default === undefined ? "" : `\`${JSON.stringify(p.default)}\``,
+    md(p.description),
+  ]);
+  const tagLines = Object.entries(
+    (options?.properties ?? {}) as Record<string, Json>,
+  ).map(([k, p]) => `    ${prefix}${k}: "${String(p.default ?? "")}"`);
+  const usage = [
+    defaults.has(name)
+      ? "# Runs after every method of the model. Skip it with --skip-report."
+      : "# Add it to a definition's reports.require to run it.",
+    `swamp model method run <your-model> ${firstMethod}`,
+    `swamp report get ${name} --model <your-model> --markdown`,
+    `swamp report get ${name} --model <your-model> --json`,
+  ].join("\n");
+  const labels = strings(r.labels);
+  return {
+    reportName: name,
+    reportDescription: md(r.description),
+    reportScope: String(r.scope ?? ""),
+    reportLabels: labels.length
+      ? labels.map((l) => `\`${l}\``).join(", ")
+      : "none",
+    reportDefault: defaults.has(name)
+      ? "yes: it runs after every method"
+      : "no: add it to `reports.require`",
+    reportSchemaVersion: String(mod.SCHEMA_VERSION ?? ""),
+    reportOptions: table(["tag", "type", "default", "description"], optionRows),
+    reportTags: [
+      "# In the model definition. Tag values are strings.",
+      "tags:",
+      ...tagLines,
+    ].join("\n"),
+    reportUsage: usage,
+    reportOutput: table(
+      ["field", "type", "required", "default", "description"],
+      schemaRows(toJson(mod.OutputSchema), "", true),
+    ),
+  };
+}
+
+/**
  * Run the rendered Markdown through `deno fmt` so the committed README is
  * byte-stable under both CI's `deno fmt --check` and swamp's own format check
  * (README.md is an additionalFile). Rendering straight from the template
@@ -298,6 +377,23 @@ for (const name of names) {
     const mod = await import(toFileUrl(resolve(src("vaults", f))).href);
     if (mod.vault) types.push(renderVault(mod.vault as Json));
   }
+  // Reports that document themselves. A report listed on a model's
+  // `reports:` runs by default; the usage block says so.
+  const defaults = new Set<string>();
+  let firstMethod = "<method>";
+  for (const f of strings(manifest.models)) {
+    const mod = await import(toFileUrl(resolve(src("models", f))).href);
+    const m = mod.model as Json | undefined;
+    for (const r of strings(m?.reports)) defaults.add(r);
+    const methods = Object.keys((m?.methods ?? {}) as Json);
+    if (firstMethod === "<method>" && methods.length) firstMethod = methods[0];
+  }
+  const reports: Json[] = [];
+  for (const f of strings(manifest.reports)) {
+    const mod = await import(toFileUrl(resolve(src("reports", f))).href);
+    const r = renderReport(mod as Json, defaults, firstMethod);
+    if (r) reports.push(r);
+  }
   // In-code model.version must match the manifest; fail loudly if not.
   for (const f of strings(manifest.models)) {
     const mod = await import(toFileUrl(resolve(src("models", f))).href);
@@ -358,6 +454,7 @@ for (const name of names) {
     repoRoot,
     types,
     apps,
+    reports,
     example: String(vars.example).trimEnd(),
     caveats: vars.caveats ? String(vars.caveats).trim() : "",
     security: String(vars.security).trim(),
