@@ -28,20 +28,20 @@ function ipv4(host: string): number[] | null {
   return octets.every((o) => o <= 255) ? octets : null;
 }
 
-/** True for a loopback host name or address. */
+/** True for a numeric loopback address (127.0.0.0/8 or ::1). Names are not loopback here. */
 export function isLoopback(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  return host === "localhost" || host === "::1" || ipv4(host)?.[0] === 127;
+  return host === "::1" || ipv4(host)?.[0] === 127;
 }
 
 /**
- * True when the host may be a robot: `localhost`, or an IP address in
- * loopback, RFC 1918 private, CGNAT (shared address space) or IPv6 unique-local
- * space. DNS names are refused, so no lookup can change the
- * destination after validation (no DNS rebinding). Public, link-local
- * (including the cloud metadata address), unspecified and multicast
- * addresses are refused. The daemon itself accepts only an IP address,
- * `localhost` or its own mDNS name in the Host header.
+ * True when the host may be a robot: a numeric IP address in loopback,
+ * RFC 1918 private, CGNAT (shared address space) or IPv6 unique-local space.
+ * Every host name is refused, `localhost` included, so no name lookup is ever
+ * made and none can change the destination (no DNS rebinding). Public,
+ * link-local (including the cloud metadata address), unspecified and
+ * multicast addresses are refused. The daemon itself accepts an IP address in
+ * the Host header.
  */
 export function isAllowedHost(hostname: string): boolean {
   if (isLoopback(hostname)) return true;
@@ -59,17 +59,25 @@ export function isAllowedHost(hostname: string): boolean {
  * Base URL of the daemon: scheme, an allowed host (see isAllowedHost) and an
  * optional port. No path, credentials, query or fragment.
  */
-export const BaseUrl = z.url({ protocol: /^https?$/ }).max(256).refine(
-  (value) => {
-    const url = new URL(value);
-    return !url.username && !url.password && !url.search && !url.hash &&
-      url.pathname === "/";
-  },
-  "Expected http(s)://host[:port] with no path, credentials, query or fragment",
-).refine(
-  (value) => isAllowedHost(new URL(value).hostname),
-  "Host must be localhost or a loopback, private (RFC 1918), CGNAT or IPv6 unique-local IP address",
-);
+export const BaseUrl = z.string().max(256)
+  // Printable ASCII only: no spaces, tabs, line breaks or other controls,
+  // which URL parsing would silently drop.
+  .regex(/^[\x21-\x7e]+$/, "Expected printable ASCII with no whitespace")
+  .refine(
+    (value) => {
+      if (!URL.canParse(value)) return false;
+      const url = new URL(value);
+      // The value must already be canonical: exactly scheme://host[:port],
+      // with an optional trailing slash. What is checked is what is stored.
+      return (url.protocol === "http:" || url.protocol === "https:") &&
+        (value === url.origin || value === `${url.origin}/`);
+    },
+    "Expected canonical http(s)://host[:port] with no path, credentials, query or fragment",
+  ).refine(
+    // Zod runs every check, so guard the parse here too.
+    (value) => URL.canParse(value) && isAllowedHost(new URL(value).hostname),
+    "Host must be a loopback, private (RFC 1918), CGNAT or IPv6 unique-local IP address",
+  );
 
 const Config = z.strictObject({
   baseUrl: BaseUrl.describe(
@@ -82,6 +90,8 @@ const Config = z.strictObject({
   ),
 }).refine(
   ({ baseUrl, allowInsecureHttp }) => {
+    // An invalid baseUrl already has its own error; do not parse it here.
+    if (!URL.canParse(baseUrl)) return true;
     const url = new URL(baseUrl);
     return url.protocol === "https:" || allowInsecureHttp ||
       isLoopback(url.hostname);

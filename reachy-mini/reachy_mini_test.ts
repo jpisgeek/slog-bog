@@ -327,7 +327,6 @@ Deno.test("baseUrl accepts a robot address only: host and port, private or loopb
       `http://${ip(192, 168, 1, 20)}:8000`,
       `http://${ip(100, 64, 0, 1)}:8000`,
       "http://127.0.0.1:8000",
-      "http://localhost:8000",
       "http://[::1]:8000",
       "http://[fd12:3456::1]:8000",
       `https://${ip(10, 1, 2, 3)}`,
@@ -341,6 +340,15 @@ Deno.test("baseUrl accepts a robot address only: host and port, private or loopb
       "http://127.0.0.1:8000/?x=1",
       "http://127.0.0.1:8000/#f",
       "file:///etc/passwd",
+      "http://localhost:8000",
+      "HTTP://127.0.0.1:8000",
+      "http://127.0.0.1:08000",
+      "http://127.1:8000",
+      "\thttp://127.0.0.1:8000",
+      "http://127.0.0.1:8000\n",
+      "http://127.0.0.1:8000/\r",
+      "http://127.0.0.\u00001:8000",
+      "http:// 127.0.0.1:8000",
       "http://robot.example.com:8000",
       "https://robot.example.com",
       "http://192.0.2.10:8000",
@@ -449,7 +457,7 @@ Deno.test("plain http needs allowInsecureHttp unless the host is loopback", () =
   equal(ok(privateBase, false), false);
   equal(ok(privateBase, true), true);
   equal(ok(`https://${ip(10, 0, 0, 5)}`), true);
-  for (const host of ["localhost", "127.0.0.1", "[::1]"]) {
+  for (const host of ["127.0.0.1", "[::1]"]) {
     equal(ok(`http://${host}:8000`), true, host);
   }
   equal(

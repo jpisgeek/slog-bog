@@ -55,15 +55,14 @@ globalArguments:
 
 ## Caveats
 
-`baseUrl` must name the robot by IP address: `localhost`, or a loopback, private
-(RFC 1918), CGNAT (shared address space) or IPv6 unique-local address. DNS
-names, public, link-local, unspecified and multicast addresses are refused when
-the model is configured. This matches the daemon, which checks the HTTP Host
-header, accepts an IP address, `localhost` and its own mDNS name, and answers
-any other DNS name with HTTP 400 "Untrusted Host header". Give the robot a fixed
-address (a DHCP reservation). If all four routes fail, the method fails, writes
-nothing, and its error names only the HTTP status codes, for example
-`(HTTP 400)`.
+`baseUrl` must name the robot by numeric IP address: a loopback, private (RFC
+1918), CGNAT (shared address space) or IPv6 unique-local address. Every host
+name (`localhost` included), and public, link-local, unspecified and multicast
+addresses, are refused when the model is configured. The daemon also checks the
+HTTP Host header and answers DNS names other than its own with HTTP 400
+"Untrusted Host header". Give the robot a fixed address (a DHCP reservation). If
+all four routes fail, the method fails, writes nothing, and its error names only
+the HTTP status codes, for example `(HTTP 400)`.
 
 A route that fails while others succeed is recorded per route (`ok`,
 `httpStatus`, `problem`: `http`, `network`, `timeout` or `malformed`), and its
@@ -85,21 +84,23 @@ values the daemon adds later are stored as `unknown`.
 
 **Plain HTTP is an explicit opt-in.** The Reachy Mini daemon serves plain HTTP
 only and has no authentication. A plain `http://` `baseUrl` to a host that is
-not loopback is refused unless the definition sets `allowInsecureHttp: true`
-(default `false`). With it set, anyone on that network can read or alter the
-status replies in transit; no credentials are sent, so none can leak. Set it
-only for a network you control. `https://` (for example through a TLS proxy you
-run) needs no opt-in.
+not a loopback address is refused unless the definition sets
+`allowInsecureHttp: true` (default `false`). With it set, anyone on that network
+can read or alter the status replies in transit; no credentials are sent, so
+none can leak. Set it only for a network you control. `https://` (for example
+through a TLS proxy you run) needs no opt-in.
 
 The daemon API has no authentication, so this model sends no credentials:
 requests omit them, reject redirects, time out after 5 seconds, accept only
-`application/json`, and stop reading at 64 KiB. `baseUrl` must be
-`http(s)://host[:port]` with no path, user info, query or fragment. The route
-list is fixed in code; no argument selects a route. The destination is an IP
-address checked when the model is configured, never a DNS name, so no lookup can
-redirect it (no DNS rebinding), and cloud metadata addresses (link-local) are
-refused. Each request honours the run's cancellation signal as well as its own
-timeout, and a cancelled run writes nothing.
+`application/json`, and stop reading at 64 KiB. `baseUrl` must already be in
+canonical form, `http(s)://<ip>[:port]` with an optional trailing slash: no
+path, user info, query, fragment, whitespace or control characters, so the
+stored value is exactly the checked value. The route list is fixed in code; no
+argument selects a route. The destination is a numeric IP address checked when
+the model is configured; host names are refused, so no name lookup is made and
+none can redirect it (no DNS rebinding). Cloud metadata addresses (link-local)
+are refused. Each request honours the run's cancellation signal as well as its
+own timeout, and a cancelled run writes nothing.
 
 Only these GET routes are called: `/api/daemon/status`,
 `/api/daemon/robot-app-lock-status`, `/api/motors/status`,
