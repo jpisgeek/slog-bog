@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@jpisgeek/host-health"
-version: 2026.12.08.1
+version: 2026.12.12.1
 description: >
   Host Health: small, bounded health observations of the host that runs it.
   Memory, the repository volume's free space, and whether expected top-level

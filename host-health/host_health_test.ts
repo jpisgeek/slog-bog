@@ -157,3 +157,12 @@ Deno.test("disk: both floors apply; a failed statfs never leaks the path", async
     Object.assign(probes, saved);
   }
 });
+
+Deno.test("method arguments accept the global arguments swamp passes with them", () => {
+  // swamp validates method arguments together with the definition's global
+  // arguments, so a strict empty schema rejects every run.
+  const globals = GlobalArgsSchema.parse({ hostLabel: "example-host" });
+  for (const name of ["memory", "disk", "workspace"] as const) {
+    assert(model.methods[name].arguments.safeParse(globals).success, name);
+  }
+});

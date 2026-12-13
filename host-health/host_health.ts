@@ -122,7 +122,7 @@ async function save(ctx: Context, value: Omit<Summary, "host">) {
 /** The @jpisgeek/host-health model type. */
 export const model = {
   type: "@jpisgeek/host-health",
-  version: "2026.12.08.1",
+  version: "2026.12.12.1",
   description:
     "Bounded health observations of the executing host: memory, the repository volume's free space, and expected top-level repository entries. No network probes, file contents or directory scans.",
   globalArguments: GlobalArgsSchema,
@@ -139,7 +139,7 @@ export const model = {
     memory: {
       description:
         "Observe memory and uptime; unhealthy below memoryMinAvailableBytes available.",
-      arguments: z.strictObject({}),
+      arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Context) => {
         ctx.logger?.info("Checking {check}", { check: "memory" });
         let m: { total: number; available: number };
@@ -169,7 +169,7 @@ export const model = {
     disk: {
       description:
         "Observe the repository volume; unhealthy below diskMinAvailableBytes or diskMinAvailableFraction available.",
-      arguments: z.strictObject({}),
+      arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Context) => {
         ctx.logger?.info("Checking {check}", { check: "disk" });
         // The raw error can name the repository path: never pass it on.
@@ -194,7 +194,7 @@ export const model = {
     workspace: {
       description:
         "Check that each workspaceEntries entry exists at the repository top level, without reading contents, following links or scanning directories.",
-      arguments: z.strictObject({}),
+      arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Context) => {
         ctx.logger?.info("Checking {check}", { check: "workspace" });
         const expected = args(ctx).workspaceEntries;

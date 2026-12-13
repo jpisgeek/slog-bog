@@ -9,7 +9,7 @@ check writes one record named after the check, so one instance can run all three
 on a schedule. Fleet Command (`@jpisgeek/fleet-command`) shows these records in
 its Hosts module.
 
-**Version** `2026.12.08.1` · **License** MIT · **Source**
+**Version** `2026.12.12.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/host-health
 
 ## Install

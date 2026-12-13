@@ -236,3 +236,10 @@ Deno.test("logs never carry the username", async () => {
   assertEquals(logs.length > 0, true);
   assertEquals(logs.some((l) => l.includes("example-user")), false);
 });
+
+Deno.test("method arguments accept the global arguments swamp passes with them", () => {
+  // swamp validates method arguments together with the definition's global
+  // arguments, so a strict empty schema rejects every run.
+  const globals = GlobalArgsSchema.parse({ username: "example-user" });
+  assertEquals(model.methods.ranks.arguments.safeParse(globals).success, true);
+});
