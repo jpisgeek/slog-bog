@@ -494,6 +494,7 @@ export async function postRoute(
   body?: unknown,
 ): Promise<{ httpStatus: number; body: unknown }> {
   let response: Response;
+  const timeout = AbortSignal.timeout(TimeoutMs);
   try {
     response = await fetch(new URL(path, baseUrl), {
       method: "POST",
@@ -503,10 +504,10 @@ export async function postRoute(
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: "omit",
       redirect: "error",
-      signal: AbortSignal.timeout(TimeoutMs),
+      signal: timeout,
     });
   } catch {
-    throw new RouteError(null, "network");
+    throw new RouteError(null, timeout.aborted ? "timeout" : "network");
   }
   if (!response.ok) {
     await response.body?.cancel();
@@ -716,6 +717,7 @@ async function gatedWrite(
     reply = await postRoute(baseUrl, opts.path);
   } catch (error) {
     const httpStatus = httpStatusOf(error);
+    const problem = error instanceof RouteError ? error.problem : "network";
     await ctx.writeResource(
       "action",
       instance,
@@ -731,7 +733,11 @@ async function gatedWrite(
     );
     throw new Error(
       `${opts.method} request failed` +
-        (httpStatus === null ? "" : ` (HTTP ${httpStatus})`) +
+        (httpStatus !== null
+          ? ` (HTTP ${httpStatus})`
+          : problem === "timeout"
+          ? " (timed out)"
+          : " (connection failed)") +
         "; the robot may have acted, read status",
     );
   }
@@ -919,7 +925,8 @@ export const model = {
       garbageCollection: 200,
     },
     action: {
-      description: "One gated write attempt: pending, then sent or failed",
+      description:
+        "One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop",
       schema: Action,
       lifetime: "90d",
       garbageCollection: 500,

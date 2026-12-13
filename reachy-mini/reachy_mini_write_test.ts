@@ -675,6 +675,45 @@ Deno.test("requestSent is unknown when a POST connection fails or times out", as
   ]);
 });
 
+Deno.test("a POST that times out says timed out, not connection failed", async () => {
+  const { ctx } = context({
+    writesEnabled: true,
+    allowedWrites: ["move:wake_up"],
+  });
+  const original = globalThis.fetch;
+  const originalTimeout = AbortSignal.timeout;
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (init?.method === "POST") {
+      // Simulate the per-request timeout firing.
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("timed out", "TimeoutError")),
+        );
+      });
+    }
+    return Promise.resolve(
+      Response.json(
+        (idle as Record<string, unknown>)[`GET ${url.pathname}`] ?? null,
+      ),
+    );
+  };
+  AbortSignal.timeout = (_ms: number) => originalTimeout(1);
+  try {
+    await rejects(
+      model.methods.move.execute(
+        { action: "wake_up", approved: "move:wake_up" },
+        ctx,
+      ),
+      /move request failed \(timed out\)/,
+    );
+  } finally {
+    globalThis.fetch = original;
+    AbortSignal.timeout = originalTimeout;
+  }
+});
+
 Deno.test("moveStop: requestSent is unknown when every stop connection fails", async () => {
   const { ctx, writes } = context({
     writesEnabled: true,

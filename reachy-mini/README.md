@@ -71,10 +71,10 @@ allowedWrites and approved=setMotorMode:<mode>
 
 ### Data written
 
-| resource | lifetime | fields                                                                                                                                                                                    | description                                           |
-| -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `status` | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt` | Allowlisted scalar status fields from one status read |
-| `action` | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                           | One gated write attempt: pending, then sent or failed |
+| resource | lifetime | fields                                                                                                                                                                                    | description                                                                                                           |
+| -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `status` | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt` | Allowlisted scalar status fields from one status read                                                                 |
+| `action` | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                           | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop |
 
 ## Example
 
@@ -166,9 +166,13 @@ record cannot be read or has no valid start time, the write is refused.
 is not held back by them; it still needs the gate, a successful read of the
 running moves and a stored pending record. It stops only the moves the daemon
 lists as running, never a move named in an argument. Recorded-move names are
-checked against a narrow pattern and must match an allowlist entry. Every write
-stores an `action` record (`pending` before the request, then `sent`, `failed`
-or `cancelled`) with HTTP status codes only, never response bodies. A reply that
+checked against a narrow pattern and must match an allowlist entry. A write
+refused by its gate or a precondition sends nothing and stores nothing; its
+error says why. A write that passes them stores an `action` record: `pending`
+before the request, then `sent`, `failed` (the error says whether it was an HTTP
+status, a timeout or a failed connection) or `cancelled`. A `moveStop` with
+nothing running stores `nothing-to-stop` directly, with no `pending` record
+first. Records hold HTTP status codes only, never response bodies. A reply that
 does not have the expected shape (a move UUID, or an object of strings) makes
 the write `failed`, not `sent`. `requestSent` is `false` only when it is proven
 that no request was sent (cancelled before the POST, or nothing to stop), `true`
@@ -230,9 +234,11 @@ not match.
 
 **Stored values can identify your network or you.** `baseUrl` holds the robot's
 address (often a private IP address and port), and `appName` holds the name of
-the app the robot runs, which can name a private project or a person. Status
-records are kept for 30 days (up to 200 versions). Review them before you share
-or publish exported Swamp data.
+the app the robot runs, which can name a private project or a person. The
+`target` of an action record holds the recorded-move dataset and move names you
+allowlist, so do not use personal or private names. Status records are kept for
+30 days (up to 200 versions) and action records for 90 days (up to 500). Review
+them before you share or publish exported Swamp data.
 
 **Accepted by the operator (operator decision, 2026-12-12 US Eastern time,
 2026-12-13 UTC).** Two trade-offs are deliberate and accepted: - **Plain HTTP
