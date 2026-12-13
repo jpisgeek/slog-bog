@@ -36,7 +36,7 @@ export const Sample = z.strictObject({
 });
 export const Target = z.strictObject({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
-  label: Text,
+  label: Text.refine((s) => s.trim().length > 0, "Label must not be empty"),
   group: z.enum(["macos", "linux", "windows", "appliances"]),
   kind: z.enum(["physical", "vm", "appliance", "unknown"]),
   collector: z.enum(["local", "ssh", "unconfigured"]),
@@ -59,6 +59,13 @@ export const Observation = z.strictObject({
   sourceVersion: z.number().int().positive().nullable(),
   sourceWorkflowRunId: z.string().max(100).nullable(),
 });
+/** A usable OS version: null, empty or whitespace-only text is unknown. */
+export function knownOsVersion(
+  sample: { osVersion: string | null } | null | undefined,
+): string | null {
+  const v = sample?.osVersion;
+  return typeof v === "string" && v.trim() !== "" ? v : null;
+}
 export type TargetValue = z.infer<typeof Target>;
 export type ObservationValue = z.infer<typeof Observation>;
 

@@ -8,7 +8,7 @@ freshness, evidence and a human-readable HTML snapshot. The included manual
 workflow probes the serve host through native read-only OS APIs. An
 authenticated existing-host handler supplies a bodyless named refresh action.
 
-**Version** `2026.11.09.1` · **License** MIT · **Source**
+**Version** `2026.12.12.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/fleet-status-monitoring
 
 ## Install

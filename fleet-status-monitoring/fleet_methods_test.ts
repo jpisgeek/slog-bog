@@ -4,6 +4,8 @@ import { fixtureRecord, fixtureState } from "./test_fixtures.ts";
 import { Collected } from "./schema.ts";
 import { Observation, projectObservation, State } from "./fleet_contract.ts";
 import { model as collector } from "./fleet_system_stats.ts";
+import { Target } from "./schema.ts";
+import { parseFleetState } from "../fleet-command/fleet-command/src/shared/attention/contracts.ts";
 
 const check = (ok: unknown) => {
   if (!ok) throw Error("Assertion failed");
@@ -247,6 +249,34 @@ Deno.test("strict policy and global arguments reject misspelled keys", () => {
     }).success,
   );
 });
+Deno.test("method arguments accept the global arguments swamp passes with them", () => {
+  // swamp validates method arguments together with the definition's global
+  // arguments, so a strict empty schema rejects every run.
+  const reportGlobals = {
+    sourceBehavior: "fleet-counters",
+    policy: {},
+    view: {},
+    coverageNotes: [],
+  };
+  const collectorGlobals = {
+    cycleBehavior: "fleet-health",
+    targets: [{
+      id: "local",
+      label: "Example",
+      group: "macos",
+      kind: "physical",
+      collector: "local",
+    }],
+  };
+  check(model.globalArguments.safeParse(reportGlobals).success);
+  check(collector.globalArguments.safeParse(collectorGlobals).success);
+  check(model.methods.begin.arguments.safeParse(reportGlobals).success);
+  check(model.methods.render.arguments.safeParse(reportGlobals).success);
+  check(collector.methods.probe.arguments.safeParse(collectorGlobals).success);
+  check(
+    collector.methods.collect.arguments.safeParse(collectorGlobals).success,
+  );
+});
 Deno.test("the explicit report projection removes sourceHost only and preserves version and enums", () => {
   const t = fixture(),
     source = { ...t.observations.systems[0], sourceHost: "example-host" };
@@ -283,5 +313,80 @@ Deno.test("render labels invalid run metadata with its behavior and never includ
     check(
       t.getWrittenResources().length === 0 && t.getWrittenFiles().length === 0,
     );
+  }
+});
+
+Deno.test("labels must be nonempty in every schema, so Fleet Command accepts every written snapshot", () => {
+  const t = fixture();
+  const written = State.parse(t.state);
+  check(!("unusable" in parseFleetState(written)));
+  check(!("unusable" in parseFleetState(JSON.stringify(written))));
+  const target = {
+    id: "local",
+    label: "Example",
+    group: "macos",
+    kind: "physical",
+    collector: "local",
+  };
+  check(Target.safeParse(target).success);
+  for (const label of ["", " ", "\t"]) {
+    check(!Target.safeParse({ ...target, label }).success);
+    check(
+      !collector.globalArguments.safeParse({
+        cycleBehavior: "fleet-health",
+        targets: [{ ...target, label }],
+      }).success,
+    );
+    check(
+      !Collected.safeParse({
+        ...t.observations,
+        systems: [{ ...t.observations.systems[0], label }],
+      }).success,
+    );
+    check(
+      !Observation.safeParse({ ...written.systems[0], label }).success,
+    );
+    check(
+      !State.safeParse({
+        ...written,
+        systems: [{ ...written.systems[0], label }],
+      }).success,
+    );
+  }
+  // The consumer rejects the whole snapshot for one empty label.
+  check(
+    "unusable" in parseFleetState({
+      ...written,
+      systems: [{ ...written.systems[0], label: "" }],
+    }),
+  );
+});
+Deno.test("the last upgrade of each behavior targets its version and keeps older attributes unchanged", () => {
+  const reportOld = { sourceBehavior: "fleet-counters" };
+  const collectorOld = {
+    cycleBehavior: "fleet-health",
+    targets: [{
+      id: "local",
+      label: "Example",
+      group: "macos",
+      kind: "physical",
+      collector: "local",
+    }],
+  };
+  for (
+    const [behavior, old] of [[model, reportOld], [
+      collector,
+      collectorOld,
+    ]] as const
+  ) {
+    check(behavior.upgrades.at(-1)!.toVersion === behavior.version);
+    check(behavior.version === "2026.12.12.1");
+    const before = JSON.stringify(old);
+    const next = behavior.upgrades.reduce(
+      (args: Record<string, unknown>, u) => u.upgradeAttributes(args),
+      old as Record<string, unknown>,
+    );
+    check(next === old && JSON.stringify(old) === before);
+    check(behavior.globalArguments.safeParse(next).success);
   }
 });

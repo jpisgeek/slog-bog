@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/fleet-status-monitoring",
+  "version": "2026.12.12.1",
+  "reviewedAt": "2026-12-13T04:12:44Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "The host delegates authorization. The report removes sourceHost. I found no actual credentials."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Structured logs record progress, counts and classified failures without raw transport output."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Invalid prerequisites stop rendering. Failed probes produce explicit gaps. Stored snapshots with mixed cycles or duplicate IDs are rejected."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "Regression tests cover both R2 findings and the retained R1 fixes. I inspected the tests without running them."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Each scan has a new identity. Rendering checks provenance and stores HTML before state. Reconciliation preserves valid fresh state."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "The report preserves the consumer contract. SSH lookup and validation use the same target identity."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Native metadata reads are bounded. Files, timers and abort listeners have cleanup paths."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "The package contains generic examples, required license attribution and the new assessment module. I found no private deployment identifiers."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Global schemas remain strict. Labels require visible text. Fresh and stored assessments exclude blank OS versions from healthy coverage."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "Resources have 30-day lifetimes and 192-version limits. HTML has a 30-day lifetime and a 12-version limit."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The package observes systems and writes snapshots. It does not manage external resource lifecycles."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "Collection and rendering validate scan markers, evidence and workflow provenance before publishing results."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "The methods use stable names for cycle, localProbe, observations, state and fleet-report.html."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "Evidence reads use Swamp resource and model data APIs. The native probe reads bounded system metadata."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "Both upgrade arrays end at 2026.12.12.1 and preserve their input attributes. Both exported versions match the manifest."
+    }
+  ]
+}
