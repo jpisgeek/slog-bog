@@ -62,7 +62,8 @@ security: >-
 
   Written data: `baseUrl`, `reachable`, `daemonState`, `daemonVersion`,
   `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`,
-  `appState`, `appErrorPresent`, per-route `ok` and `httpStatus`, and
+  `appState`, `appErrorPresent`, per-route `ok`, `httpStatus` and `problem`
+  (a fixed word: `none`, `http`, `network`, `timeout` or `malformed`), and
   `observedAt`. The daemon's camera-derived `face_target`, its `robot_name`,
   `wlan_ip` and `hardware_id`, backend detail, app descriptions and URLs, and
   all error text are dropped before anything is stored; errors become a

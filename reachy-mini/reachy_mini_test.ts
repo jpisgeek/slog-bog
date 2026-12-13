@@ -179,12 +179,12 @@ Deno.test("running app keeps state and name only; info, url and extra are droppe
 Deno.test("error text is reduced to a flag", async () => {
   const daemon = {
     ...recorded["/api/daemon/status"] as object,
-    error: "Traceback secret path /home/pollen",
+    error: "Traceback secret path /opt/example/robot",
   };
   const app = {
-    info: { name: "x" },
+    info: { name: "x", source_kind: "local" },
     state: "error",
-    error: "boom at /home/pollen",
+    error: "boom at /opt/example/robot",
   };
   const { ctx, writes } = mockContext();
   await withFetch(
@@ -200,12 +200,13 @@ Deno.test("error text is reduced to a flag", async () => {
     true,
     "error",
   ]);
-  equal(JSON.stringify(data).includes("pollen"), false);
+  equal(JSON.stringify(data).includes("example/robot"), false);
 });
 
 Deno.test("unknown enum values and unsafe strings become unknown or null", () => {
   const data = project(base, {
     daemon: validate("daemon", 200, {
+      ...recorded["/api/daemon/status"] as object,
       state: "exploded",
       version: "1.0; rm -rf /",
       robot_name: "<script>",
@@ -213,7 +214,10 @@ Deno.test("unknown enum values and unsafe strings become unknown or null", () =>
     }),
     appLock: validate("appLock", 200, { state: "new_state" }),
     motors: validate("motors", 200, { mode: "new_mode" }),
-    app: validate("app", 200, { info: { name: "a\u0000b" }, state: "weird" }),
+    app: validate("app", 200, {
+      info: { name: "a\u0000b", source_kind: "local" },
+      state: "weird",
+    }),
   }, "2026-12-12T00:00:00.000Z");
   equal(
     [
@@ -375,10 +379,13 @@ Deno.test("every status route is a parameterless GET in the recorded daemon 1.16
 Deno.test("appRunning follows the app state: terminal states are not running", () => {
   const run = (state: string) =>
     project(base, {
-      daemon: validate("daemon", 200, { state: "running" }),
+      daemon: validate("daemon", 200, recorded["/api/daemon/status"]),
       appLock: validate("appLock", 200, { state: "free" }),
       motors: validate("motors", 200, { mode: "enabled" }),
-      app: validate("app", 200, { info: { name: "x" }, state }),
+      app: validate("app", 200, {
+        info: { name: "x", source_kind: "local" },
+        state,
+      }),
     }, "2026-12-12T00:00:00.000Z").appRunning;
   equal(
     ["starting", "running", "stopping", "done", "error", "weird"].map(run),
@@ -487,4 +494,26 @@ Deno.test("caller cancellation is passed to fetch and reported as cancellation",
   );
   equal(seen?.aborted, true);
   equal(writes, []);
+});
+
+Deno.test("a reply meant for another route is malformed (cross-route)", () => {
+  const lock = recorded["/api/daemon/robot-app-lock-status"];
+  const motors = recorded["/api/motors/status"];
+  for (
+    const [key, body] of [
+      ["daemon", lock],
+      ["daemon", motors],
+      ["motors", lock],
+      ["appLock", motors],
+      ["app", lock],
+      ["daemon", { state: "running" }],
+    ] as const
+  ) {
+    equal(validate(key, 200, body), {
+      ok: false,
+      httpStatus: 200,
+      problem: "malformed",
+    }, `${key} <- ${JSON.stringify(body)}`);
+  }
+  equal(validate("daemon", 200, recorded["/api/daemon/status"]).ok, true);
 });

@@ -95,19 +95,30 @@ const Text = z.string().max(MaxBytes);
 // successful read. Enum values the daemon adds later still match (they are
 // strings) and are stored as "unknown".
 const Replies = {
+  // Required fields follow the daemon 1.16.0 OpenAPI `DaemonStatus`, so a
+  // reply meant for another route cannot pass as a daemon status.
   daemon: z.object({
+    robot_name: z.string().max(256),
     state: z.string().max(64),
+    wireless_version: z.boolean(),
+    desktop_app_daemon: z.boolean(),
+    simulation_enabled: z.boolean().nullable(),
+    mockup_sim_enabled: z.boolean().nullable(),
+    backend_status: z.record(z.string(), z.unknown()).nullable(),
     version: Text.nullable().optional(),
     error: Text.nullable().optional(),
   }),
-  appLock: z.object({ state: z.string().max(64) }),
+  appLock: z.object({
+    state: z.string().max(64),
+    holder_name: Text.nullable().optional(),
+  }),
   motors: z.object({ mode: z.string().max(64) }),
   // The daemon answers JSON null when no app runs.
   app: z.union([
     z.null(),
     z.object({
       state: z.string().max(64),
-      info: z.object({ name: Text }),
+      info: z.object({ name: Text, source_kind: z.string().max(64) }),
       error: Text.nullable().optional(),
     }),
   ]),
