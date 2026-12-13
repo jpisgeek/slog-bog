@@ -19,7 +19,9 @@
  * Options come from definition tags with the prefix `mise.report.` (see
  * {@link OptionsSchema}). A bad option value gives a warning and the default; it
  * never fails the report. The JSON output follows {@link OutputSchema}. The
- * markdown can be capped with `maxRows`; the JSON is never truncated.
+ * markdown can be capped with `maxRows`; the JSON is not. Past
+ * {@link MAX_RECORDS} stored records the report stops reading and says so in
+ * `completeness.truncated`.
  *
  * Cost: local datastore reads only. No network, no host access.
  *
@@ -67,7 +69,7 @@ export const OptionsSchema = z.object({
     "Retained rows the last sweep could not refresh. include keeps them, flagged stale; exclude leaves them out of the tables, the matrix and the worklist.",
   ),
   maxRows: z.coerce.number().int().min(1).max(10000).default(200).describe(
-    "Row cap for each markdown table. The JSON is never truncated.",
+    "Row cap for each markdown list table (hosts, matrix, drift, configs, stale). The fixed Sweep table is not capped. The JSON is not capped.",
   ),
   sections: z.string().default(SECTIONS.join(",")).describe(
     "Comma list of markdown sections: hosts, matrix, drift, configs, stale. The JSON always holds every section.",
@@ -80,7 +82,9 @@ export type Options = z.infer<typeof OptionsSchema>;
 const Drift = z.string();
 
 const RecordMeta = z.object({
-  dataName: z.string().describe("Stored record name."),
+  dataName: z.string().describe(
+    "Stored record name. A config record name embeds its path, so unless paths=full it is shortened to config-…-<digest>.",
+  ),
   version: z.number().int().describe("Stored record version."),
   createdAt: z.string().nullable().describe(
     "When this record version was written (ISO 8601 UTC).",
@@ -125,7 +129,10 @@ const ToolRow = z.object({
   node: z.string().describe("Host label."),
   tool: z.string().describe("Tool name, for example node or python."),
   stale: z.boolean().describe(
-    "Retained from an earlier sweep; not a current reading.",
+    "Stored flag: retained from an earlier sweep; not a current reading.",
+  ),
+  superseded: z.boolean().describe(
+    "The host was swept later and this row was not rewritten (a targeted run). Treated as stale.",
   ),
   requestedVersion: z.string().nullable().describe(
     "Version the config asks for.",
@@ -157,7 +164,10 @@ const ToolRow = z.object({
 const ConfigRow = z.object({
   node: z.string().describe("Host label."),
   stale: z.boolean().describe(
-    "Retained from an earlier sweep; not a current reading.",
+    "Stored flag: retained from an earlier sweep; not a current reading.",
+  ),
+  superseded: z.boolean().describe(
+    "The host was swept later and this row was not rewritten. Treated as stale.",
   ),
   degraded: z.boolean().describe("The host answered in part."),
   path: z.string().nullable().describe(
@@ -182,7 +192,7 @@ const MatrixCell = z.object({
   active: z.boolean(),
   outdated: z.boolean().nullable(),
   latestVersion: z.string().nullable(),
-  stale: z.boolean(),
+  stale: z.boolean().describe("Stored stale flag or superseded."),
 });
 
 const MatrixRow = z.object({
@@ -209,7 +219,10 @@ const DriftItem = z.object({
   tool: z.string().nullable().describe("null for a host-level item."),
   drift: z.array(Drift),
   worst: z.string().describe("Most severe class in drift."),
-  stale: z.boolean(),
+  stale: z.boolean().describe("Stored stale flag or superseded."),
+  config: z.string().nullable().describe(
+    "Config path for a notineffect item, after the paths option; else null.",
+  ),
   resolvedVersion: z.string().nullable(),
   latestVersion: z.string().nullable(),
 });
@@ -260,10 +273,16 @@ export const OutputSchema = z.object({
     hostsMeasured: z.number().int(),
     hostsUnmeasured: z.number().int(),
     hostsDegraded: z.number().int(),
-    staleRows: z.number().int(),
+    staleRows: z.number().int().describe("Stale or superseded rows."),
     invalidRecords: z.number().int(),
+    recordsStored: z.number().int().describe(
+      "Inventory records stored for the instance.",
+    ),
+    truncated: z.boolean().describe(
+      "true when more records are stored than the report reads (MAX_RECORDS).",
+    ),
     complete: z.boolean().describe(
-      "true when every host answered in full and no row is stale.",
+      "true when every host answered in full, no row is stale or superseded, nothing is invalid and nothing was left unread.",
     ),
   }),
   summary: Summary.nullable().describe(
@@ -299,6 +318,8 @@ export interface StoredRecord {
   createdAt: string | null;
   /** Parsed JSON content, or undefined when the content did not parse. */
   content: unknown;
+  /** Stored record tags (sweptAt is read). */
+  tags?: Record<string, string>;
 }
 
 /** Facts about the run that triggered the report. */
@@ -313,6 +334,8 @@ export interface RunFacts {
   executionStatus: string | null;
   /** Report time, ISO 8601 UTC. */
   generatedAt: string;
+  /** Inventory records stored; defaults to the number passed in. */
+  recordsStored?: number;
 }
 
 type OptionKey = keyof Options;
@@ -330,7 +353,7 @@ export function parseOptions(
   for (const [key, value] of Object.entries(tags ?? {})) {
     if (!key.startsWith(OPTION_PREFIX)) continue;
     const opt = key.slice(OPTION_PREFIX.length) as OptionKey;
-    if (!(opt in shape)) {
+    if (!Object.hasOwn(shape, opt)) {
       warnings.push(
         `Unknown option tag ${OPTION_PREFIX}${safe(opt)}; ignored.`,
       );
@@ -404,20 +427,36 @@ function shapeSource(
   return p === null || p === undefined ? null : shapePath(p, mode);
 }
 
+/**
+ * Apply the paths option to a record name. Config record names embed the
+ * config path, and an invalid record's name is unvetted, so unless paths=full
+ * they keep only the trailing digest.
+ */
+export function shapeName(
+  name: string,
+  specName: string,
+  mode: Options["paths"],
+  vetted: boolean,
+): string {
+  if (mode === "full" || (vetted && specName !== "config")) return name;
+  const digest = /-([0-9a-f]{16,})$/.exec(name)?.[1];
+  return digest ? `${safe(specName)}-…-${digest}` : "<withheld>";
+}
+
 const NodeIn = z.looseObject({
   name: z.string(),
   measured: z.boolean(),
   degraded: z.boolean(),
   failedSubcommands: z.array(z.string()).default([]),
-  droppedEntries: z.number().nullable().default(null),
+  droppedEntries: z.number().int().nullable().default(null),
   failureKind: z.string().nullable().default(null),
   transport: z.string(),
   error: z.string().nullable().default(null),
   errorDetail: z.string().nullable().default(null),
   miseVersion: z.string().nullable().default(null),
   dir: z.string().nullable().default(null),
-  configCount: z.number().nullable().default(null),
-  toolCount: z.number().nullable().default(null),
+  configCount: z.number().int().nullable().default(null),
+  toolCount: z.number().int().nullable().default(null),
   drift: z.array(z.string()).default([]),
 });
 
@@ -494,6 +533,8 @@ export function buildToolchain(
       hostsDegraded: 0,
       staleRows: 0,
       invalidRecords: 0,
+      recordsStored: run.recordsStored ?? records.length,
+      truncated: (run.recordsStored ?? records.length) > records.length,
       complete: false,
     },
     summary: null,
@@ -519,9 +560,22 @@ export function buildToolchain(
 
   const keepStale = options.stale === "include";
   let staleRows = 0;
+  // A host's latest sweep, from its node record's sweptAt tag. A tool or
+  // config row tagged with an older sweep was not rewritten when the host was
+  // last swept (a targeted run deletes nothing), so it is not current.
+  const hostSwept = new Map<string, string>();
+  for (const r of records) {
+    if (r.specName !== "node" || !r.tags?.sweptAt) continue;
+    const p = NodeIn.safeParse(r.content);
+    if (p.success) hostSwept.set(p.data.name, r.tags.sweptAt);
+  }
+  const supersededRow = (r: StoredRecord, node: string, stale: boolean) => {
+    const host = hostSwept.get(node), row = r.tags?.sweptAt;
+    return !stale && host !== undefined && row !== undefined && row !== host;
+  };
   for (const r of records) {
     const record = {
-      dataName: r.dataName,
+      dataName: shapeName(r.dataName, r.specName, options.paths, true),
       version: r.version,
       createdAt: r.createdAt,
     };
@@ -530,7 +584,7 @@ export function buildToolchain(
     ) out.newestRecordAt = r.createdAt;
     const invalid = () =>
       out.invalidRecords.push({
-        dataName: r.dataName,
+        dataName: shapeName(r.dataName, r.specName, options.paths, false),
         version: r.version,
         specName: r.specName,
       });
@@ -565,12 +619,14 @@ export function buildToolchain(
         continue;
       }
       const t = p.data;
-      if (t.stale) staleRows++;
-      if (t.stale && !keepStale) continue;
+      const superseded = supersededRow(r, t.node, t.stale);
+      if (t.stale || superseded) staleRows++;
+      if ((t.stale || superseded) && !keepStale) continue;
       out.tools.push({
         node: t.node,
         tool: t.tool,
         stale: t.stale,
+        superseded,
         requestedVersion: t.requestedVersion,
         resolvedVersion: t.resolvedVersion,
         installPath: shapePath(t.installPath, options.paths),
@@ -590,11 +646,13 @@ export function buildToolchain(
         continue;
       }
       const c = p.data;
-      if (c.stale) staleRows++;
-      if (c.stale && !keepStale) continue;
+      const superseded = supersededRow(r, c.node, c.stale);
+      if (c.stale || superseded) staleRows++;
+      if ((c.stale || superseded) && !keepStale) continue;
       out.configs.push({
         node: c.node,
         stale: c.stale,
+        superseded,
         degraded: c.degraded,
         path: shapePath(c.path, options.paths),
         trusted: c.trusted,
@@ -626,7 +684,7 @@ export function buildToolchain(
     byTool.set(t.tool, [...(byTool.get(t.tool) ?? []), t]);
   }
   for (const [tool, rows] of [...byTool].sort((a, b) => byText(a[0], b[0]))) {
-    const fresh = rows.filter((r) => !r.stale);
+    const fresh = rows.filter((r) => !r.stale && !r.superseded);
     const resolvedVersions = distinct(fresh.map((r) => r.resolvedVersion));
     out.matrix.push({
       tool,
@@ -638,7 +696,7 @@ export function buildToolchain(
         active: r.active,
         outdated: r.outdated,
         latestVersion: r.latestVersion,
-        stale: r.stale,
+        stale: r.stale || r.superseded,
       })),
       resolvedVersions,
       requestedVersions: distinct(fresh.map((r) => r.requestedVersion)),
@@ -660,6 +718,7 @@ export function buildToolchain(
         stale: false,
         resolvedVersion: null,
         latestVersion: null,
+        config: null,
       });
     }
   }
@@ -670,10 +729,31 @@ export function buildToolchain(
       tool: t.tool,
       drift: t.drift,
       worst: worstOf(t.drift),
-      stale: t.stale,
+      stale: t.stale || t.superseded,
       resolvedVersion: t.resolvedVersion,
       latestVersion: t.latestVersion,
+      config: null,
     });
+  }
+  // Config drift: a declared tool that never took effect has no tool row,
+  // so it is listed from the config record, once per host and tool.
+  for (const cf of out.configs) {
+    for (const tool of cf.toolsNotInEffect) {
+      const dup = out.drift.some((d) =>
+        d.node === cf.node && d.tool === tool && d.drift.includes("notineffect")
+      );
+      if (dup) continue;
+      out.drift.push({
+        node: cf.node,
+        tool,
+        drift: ["notineffect"],
+        worst: "notineffect",
+        stale: cf.stale || cf.superseded,
+        resolvedVersion: null,
+        latestVersion: null,
+        config: cf.path,
+      });
+    }
   }
   out.drift.sort((a, b) =>
     rank(a.worst) - rank(b.worst) || Number(a.stale) - Number(b.stale) ||
@@ -688,7 +768,8 @@ export function buildToolchain(
   c.staleRows = staleRows;
   c.invalidRecords = out.invalidRecords.length;
   c.complete = c.hosts > 0 && c.hostsUnmeasured === 0 &&
-    c.hostsDegraded === 0 && staleRows === 0 && c.invalidRecords === 0;
+    c.hostsDegraded === 0 && staleRows === 0 && c.invalidRecords === 0 &&
+    !c.truncated;
 
   if (c.hosts === 0) {
     out.warnings.push("No host records are stored. Run discover first.");
@@ -710,7 +791,12 @@ export function buildToolchain(
   }
   if (staleRows) {
     out.warnings.push(
-      `${staleRows} retained row(s) are stale: historical values, not current readings.`,
+      `${staleRows} row(s) are stale or superseded: historical values, not current readings.`,
+    );
+  }
+  if (c.truncated) {
+    out.warnings.push(
+      `${c.recordsStored} records are stored; the report read ${records.length}. The output is incomplete.`,
     );
   }
   if (c.invalidRecords) {
@@ -728,7 +814,7 @@ export function cell(v: unknown): string {
   return String(v).replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(
     /[\r\n]+/g,
     " ",
-  ).replace(/</g, "&lt;").replace(/`/g, "\\`");
+  ).replace(/</g, "&lt;").replace(/[`\[\]]/g, (m) => `\\${m}`);
 }
 
 function table(
@@ -740,7 +826,7 @@ function table(
   const shown = rows.slice(0, maxRows);
   const line = (r: unknown[]) => `| ${r.map(cell).join(" | ")} |`;
   const lines = [
-    `| ${header.join(" | ")} |`,
+    `| ${header.map(cell).join(" | ")} |`,
     `| ${header.map(() => "---").join(" | ")} |`,
     ...shown.map(line),
   ];
@@ -941,7 +1027,7 @@ export interface ToolchainContext {
   };
 }
 
-/** The most records one run reads. Beyond this the report warns and stops reading. */
+/** The most records one run reads. Beyond this the report stops reading and marks the output truncated. */
 export const MAX_RECORDS = 20000;
 
 const SPECS = new Set(["node", "tool", "config", "summary"]);
@@ -949,8 +1035,7 @@ const SPECS = new Set(["node", "tool", "config", "summary"]);
 /** Read every active resource record of the instance. */
 export async function loadRecords(
   ctx: ToolchainContext,
-  warnings: string[],
-): Promise<StoredRecord[]> {
+): Promise<{ records: StoredRecord[]; stored: number }> {
   const all = await ctx.dataRepository.findAllForModel(
     ctx.modelType,
     ctx.modelId,
@@ -959,11 +1044,6 @@ export async function loadRecords(
     (d.lifecycle ?? "active") === "active" &&
     d.tags?.type === "resource" && SPECS.has(d.tags?.specName ?? "")
   );
-  if (wanted.length > MAX_RECORDS) {
-    warnings.push(
-      `${wanted.length} records are stored; the report reads the first ${MAX_RECORDS}.`,
-    );
-  }
   const out: StoredRecord[] = [];
   const decoder = new TextDecoder();
   for (const d of wanted.slice(0, MAX_RECORDS)) {
@@ -989,9 +1069,10 @@ export async function loadRecords(
       version: d.version,
       createdAt: created,
       content,
+      tags: d.tags,
     });
   }
-  return out;
+  return { records: out, stored: wanted.length };
 }
 
 /** The `@jpisgeek/mise/toolchain` report. */
@@ -1006,15 +1087,16 @@ export const report = {
   ): Promise<{ markdown: string; json: Output }> => {
     const { options, warnings } = parseOptions(ctx.definition?.tags);
     const modelType = String(ctx.modelType);
-    const records = modelType === "@jpisgeek/mise"
-      ? await loadRecords(ctx, warnings)
-      : [];
+    const { records, stored } = modelType === "@jpisgeek/mise"
+      ? await loadRecords(ctx)
+      : { records: [], stored: 0 };
     const json = buildToolchain(records, options, {
       modelType,
       modelName: ctx.definition?.name ?? null,
       methodName: ctx.methodName ?? null,
       executionStatus: ctx.executionStatus ?? null,
       generatedAt: new Date().toISOString(),
+      recordsStored: stored,
     }, warnings);
     return { markdown: renderToolchain(json), json };
   },

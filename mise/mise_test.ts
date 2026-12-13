@@ -1894,6 +1894,22 @@ Deno.test("a full sweep never prunes report artifacts or other non-resource data
   }
 });
 
+Deno.test("node records carry the sweep's sweptAt tag, the same as tool rows", async () => {
+  const m = await fakeMiseSuite({ ls: LS_CURRENT_CLEAN });
+  try {
+    const c = mockCtx({ nodes: [{ name: "workstation", misePath: m.path }] });
+    await model.methods.discover.execute({}, c.ctx);
+    const node = c.written.find((w) => w.spec === "node")!;
+    const toolRow = c.written.find((w) => w.spec === "tool")!;
+    const tags = (w: { opts: Json }) =>
+      (w.opts as { tags: Record<string, string> }).tags;
+    assertEquals(typeof tags(node).sweptAt, "string");
+    assertEquals(tags(node).sweptAt, tags(toolRow).sweptAt);
+  } finally {
+    await m.cleanup();
+  }
+});
+
 Deno.test("a single-node run never deletes anything", async () => {
   const m = await fakeMiseSuite({ ls: LS_CURRENT_CLEAN });
   try {

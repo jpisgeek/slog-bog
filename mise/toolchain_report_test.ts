@@ -71,10 +71,15 @@ function tool(
 }
 
 let seq = 0;
-function rec(specName: string, content: unknown): StoredRecord {
+function rec(
+  specName: string,
+  content: unknown,
+  tags?: Record<string, string>,
+): StoredRecord {
   seq++;
   return {
     specName,
+    tags,
     dataName: `${specName}-${seq}`,
     version: 1,
     createdAt: `2026-12-12T23:00:${String(seq % 60).padStart(2, "0")}.000Z`,
@@ -182,6 +187,7 @@ Deno.test("every host and tool field is carried, with record metadata", () => {
     "sourcePath",
     "sourceType",
     "stale",
+    "superseded",
     "tool",
   ]);
 });
@@ -207,6 +213,7 @@ Deno.test("drift worklist orders by severity, stale last within a class", () => 
     [
       ["unmeasured", "gamma", null, false],
       ["notinstalled", "beta", "python", false],
+      ["notineffect", "alpha", "go", false],
       ["outdated", "beta", "node", false],
       ["outdated", "gamma", "go", true],
     ],
@@ -438,4 +445,137 @@ Deno.test("option and output schemas convert to JSON Schema for the README", () 
     const json = z.toJSONSchema(schema, { io: "input" });
     assertEquals((json as { type?: string }).type, "object");
   }
+});
+
+Deno.test("config drift appears in the worklist with its config path", () => {
+  const out = buildToolchain(fleet(), DEFAULTS, RUN);
+  const item = out.drift.find((d) => d.worst === "notineffect")!;
+  assertEquals(item.tool, "go");
+  assertEquals(item.config, "~/project/mise.toml");
+});
+
+Deno.test("config and invalid record names keep only their digest unless paths=full", () => {
+  const digest = "ab".repeat(32);
+  const name = `config-alpha--home-demo-project-mise-toml-${digest}`;
+  const records = [
+    rec("node", node("alpha")),
+    {
+      ...rec("config", {
+        node: "alpha",
+        stale: false,
+        degraded: false,
+        path: "/home/demo/project/mise.toml",
+        trusted: true,
+        toolsDeclared: [],
+        toolsInEffect: [],
+        toolsNotInEffect: [],
+      }),
+      dataName: name,
+    },
+    { ...rec("tool", { bad: true }), dataName: "tool-/home/demo/x" },
+  ];
+  for (const paths of ["home", "omit"]) {
+    const out = buildToolchain(
+      records,
+      parseOptions({ "mise.report.paths": paths }).options,
+      RUN,
+    );
+    const json = JSON.stringify(out) + renderToolchain(out);
+    assert(!json.includes("home-demo"), `no path slug with paths=${paths}`);
+    assert(!json.includes("/home/demo"), `no path with paths=${paths}`);
+    assertEquals(out.configs[0].record.dataName, `config-…-${digest}`);
+    assertEquals(out.invalidRecords[0].dataName, "<withheld>");
+  }
+  const full = buildToolchain(
+    records,
+    parseOptions({ "mise.report.paths": "full" }).options,
+    RUN,
+  );
+  assertEquals(full.configs[0].record.dataName, name);
+});
+
+Deno.test("a row the host's latest sweep did not rewrite is superseded and treated as stale", () => {
+  const records = [
+    rec("node", node("alpha"), { sweptAt: "2026-12-13T02:00:00.000Z" }),
+    rec("tool", tool("alpha", "node", "22.23.2"), {
+      sweptAt: "2026-12-13T02:00:00.000Z",
+    }),
+    rec("tool", tool("alpha", "ruby", "3.3.0", { drift: ["outdated"] }), {
+      sweptAt: "2026-12-13T01:00:00.000Z",
+    }),
+  ];
+  const out = buildToolchain(records, DEFAULTS, RUN);
+  const ruby = out.tools.find((t) => t.tool === "ruby")!;
+  assertEquals([ruby.stale, ruby.superseded], [false, true]);
+  assertEquals(out.tools.find((t) => t.tool === "node")!.superseded, false);
+  assertEquals(out.matrix.find((m) => m.tool === "ruby")!.resolvedVersions, []);
+  assertEquals(out.drift.find((d) => d.tool === "ruby")!.stale, true);
+  assertEquals(out.completeness.staleRows, 1);
+  assertEquals(out.completeness.complete, false);
+  const excluded = buildToolchain(
+    records,
+    parseOptions({ "mise.report.stale": "exclude" }).options,
+    RUN,
+  );
+  assertEquals(excluded.tools.map((t) => t.tool), ["node"]);
+  // Without sweep tags (older records) nothing is marked superseded.
+  const legacy = buildToolchain(
+    records.map((r) => ({ ...r, tags: undefined })),
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(legacy.tools.some((t) => t.superseded), false);
+});
+
+Deno.test("records left unread make the output incomplete and say so", () => {
+  const out = buildToolchain(
+    [
+      rec("node", node("alpha")),
+      rec("summary", { ...SUMMARY, nodes: 1, nodesUnmeasured: 0 }),
+    ],
+    DEFAULTS,
+    { ...RUN, recordsStored: 30000 },
+  );
+  assertEquals(out.completeness.truncated, true);
+  assertEquals(out.completeness.recordsStored, 30000);
+  assertEquals(out.completeness.complete, false);
+  assert(out.warnings.some((w) => w.includes("incomplete")));
+});
+
+Deno.test("inherited property names are unknown options", () => {
+  const { warnings } = parseOptions({
+    "mise.report.constructor": "x",
+    "mise.report.toString": "y",
+    "mise.report.__proto__": "z",
+  });
+  assertEquals(warnings.length, 3);
+});
+
+Deno.test("non-integer counts make a record invalid", () => {
+  const out = buildToolchain(
+    [rec("node", node("alpha", { toolCount: 1.5 }))],
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(out.hosts, []);
+  assertEquals(out.invalidRecords.length, 1);
+  OutputSchema.parse(out);
+});
+
+Deno.test("host names are escaped in matrix headers; link syntax is inert", () => {
+  const out = buildToolchain(
+    [
+      rec("node", node("east|west")),
+      rec("tool", tool("east|west", "node", "22.0.0")),
+      rec("node", node("[x](https://example.com)")),
+    ],
+    DEFAULTS,
+    RUN,
+  );
+  const md = renderToolchain(out);
+  const header = md.split("\n").find((l) => l.startsWith("| tool | skew"))!;
+  assertEquals(header.split(" | ").length, 5, "one column per host");
+  assertStringIncludes(header, "east\\|west");
+  assertStringIncludes(md, "\\[x\\](https://example.com)");
+  assertEquals(md.includes("[x](https"), false);
 });

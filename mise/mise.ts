@@ -1915,7 +1915,9 @@ export const model = {
       description:
         "Adds the @jpisgeek/mise/toolchain report as a type default. A " +
         "full sweep no longer prunes report artifacts or other non-resource " +
-        "data of the instance. No globalArguments or stored record change.",
+        "data of the instance. Node records gain a sweptAt tag, so a reader " +
+        "can tell a row the host's latest sweep did not rewrite. No " +
+        "globalArguments or stored record change.",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -2424,6 +2426,7 @@ export const model = {
               n,
               {
                 tags: {
+                  sweptAt,
                   measured: String(n.measured),
                   degraded: String(n.degraded),
                   transport: n.transport,
