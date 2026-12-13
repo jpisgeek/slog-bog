@@ -68,8 +68,8 @@ the fleet summary from one host's worth of data.
 
 Fleet view of stored mise records: hosts, a tool-by-host version matrix with
 skew, a drift worklist, configs not in effect and stale rows. Options:
-definition tags mise.report.*. Paths are home-masked by default; set
-mise.report.paths: omit before sharing a report.
+definition tags mise.report.*. The output is infrastructure inventory. Paths are
+home-masked by default; mise.report.paths: omit removes paths only.
 
 |                     |                                 |
 | ------------------- | ------------------------------- |
@@ -269,13 +269,16 @@ globalArguments:
 
 ## Caveats
 
-**Before you share a toolchain report, set `mise.report.paths: omit`.** The
-`@jpisgeek/mise/toolchain` report runs after every method and stays in your own
-datastore. By default (`home`) it replaces the account home directory with `~`
-but keeps project directory names, install paths and config paths. The `omit`
-tag sets every path field to null, relative paths included. Config record names
-keep only their digest. Skip the report on one run with
-`--skip-report @jpisgeek/mise/toolchain`. A host that does not answer is
+**A toolchain report is infrastructure inventory. Treat it like the datastore it
+comes from.** The `@jpisgeek/mise/toolchain` report runs after every method and
+stays in your own datastore. It holds host labels, the model name, tool names
+and versions, config contents, record names and times, drift state and, if you
+store it, host error text. By default (`home`) it replaces the account home
+directory with `~` and keeps project directory names, install paths and config
+paths. The `mise.report.paths: omit` tag sets every path field to null, relative
+paths included, and config record names keep only their digest. `omit` removes
+paths only; the rest can still identify your fleet. Skip the report on one run
+with `--skip-report @jpisgeek/mise/toolchain`. A host that does not answer is
 recorded as unmeasured, and its counts stay null rather than dropping to zero.
 This matters more than it sounds: mise is routinely missing from a non-login
 shell's PATH, and a zero tool count from a host that never ran mise is
