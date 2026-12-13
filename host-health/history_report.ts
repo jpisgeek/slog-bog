@@ -49,7 +49,7 @@ export const OptionsSchema = z.object({
     "Versions to read per check, latest first. The model keeps at most 48 for 7 days.",
   ),
   host: z.enum(["hide", "show"]).default("hide").describe(
-    "The recorded host name. hide sets it to null in the JSON and the markdown.",
+    "The recorded host name and the definition name. hide sets both to null in the JSON and the markdown.",
   ),
   maxRows: z.coerce.number().int().min(1).max(1000).default(48).describe(
     "Row cap for each markdown series table. The JSON is never truncated.",
@@ -178,7 +178,9 @@ export const OutputSchema = z.object({
   ),
   source: z.object({
     modelType: z.string(),
-    modelName: z.string().nullable(),
+    modelName: z.string().nullable().describe(
+      "Definition name; null unless host-health.report.host is show.",
+    ),
     methodName: z.string().nullable(),
     executionStatus: z.string().nullable(),
   }),
@@ -463,7 +465,9 @@ export function buildHistory(
     applicable: run.modelType === "@jpisgeek/host-health",
     source: {
       modelType: run.modelType,
-      modelName: run.modelName,
+      // The definition name is the operator's own label; it is shown only
+      // with host=show, like the host name.
+      modelName: options.host === "show" ? run.modelName : null,
       methodName: run.methodName,
       executionStatus: run.executionStatus,
     },
@@ -905,7 +909,10 @@ export async function loadVersions(
         );
         const c = meta?.createdAt;
         createdAt = c instanceof Date ? c.toISOString() : c ?? null;
-      } catch { /* metadata is optional */ }
+      } catch {
+        // Metadata is optional, but a cancellation is not a missing value.
+        ctx.signal?.throwIfAborted();
+      }
       versions.push({ check, version: v, createdAt, content });
     }
   }

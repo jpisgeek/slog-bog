@@ -85,12 +85,12 @@ swamp report get @jpisgeek/host-health/history --model <your-model> --json
 Set options as definition tags. A bad value gives a warning in the output and
 the default; it never fails the report.
 
-| tag                           | type             | default                  | description                                                                                   |
-| ----------------------------- | ---------------- | ------------------------ | --------------------------------------------------------------------------------------------- |
-| `host-health.report.window`   | integer          | `48`                     | Versions to read per check, latest first. The model keeps at most 48 for 7 days.              |
-| `host-health.report.host`     | `hide` \| `show` | `"hide"`                 | The recorded host name. hide sets it to null in the JSON and the markdown.                    |
-| `host-health.report.maxRows`  | integer          | `48`                     | Row cap for each markdown series table. The JSON is never truncated.                          |
-| `host-health.report.sections` | string           | `"current,trend,series"` | Comma list of markdown sections: current, trend, series. The JSON always holds every section. |
+| tag                           | type             | default                  | description                                                                                          |
+| ----------------------------- | ---------------- | ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `host-health.report.window`   | integer          | `48`                     | Versions to read per check, latest first. The model keeps at most 48 for 7 days.                     |
+| `host-health.report.host`     | `hide` \| `show` | `"hide"`                 | The recorded host name and the definition name. hide sets both to null in the JSON and the markdown. |
+| `host-health.report.maxRows`  | integer          | `48`                     | Row cap for each markdown series table. The JSON is never truncated.                                 |
+| `host-health.report.sections` | string           | `"current,trend,series"` | Comma list of markdown sections: current, trend, series. The JSON always holds every section.        |
 
 ```yaml
 # In the model definition. Tag values are strings.
@@ -114,7 +114,7 @@ removed or retyped within one schema version.
 | `applicable`                             | boolean                                       | yes      |         | false when the report ran on a model that is not @jpisgeek/host-health.                                                                                                                            |
 | `source`                                 | object                                        | yes      |         |                                                                                                                                                                                                    |
 | `source.modelType`                       | string                                        | yes      |         |                                                                                                                                                                                                    |
-| `source.modelName`                       | string\|null                                  | yes      |         |                                                                                                                                                                                                    |
+| `source.modelName`                       | string\|null                                  | yes      |         | Definition name; null unless host-health.report.host is show.                                                                                                                                      |
 | `source.methodName`                      | string\|null                                  | yes      |         |                                                                                                                                                                                                    |
 | `source.executionStatus`                 | string\|null                                  | yes      |         |                                                                                                                                                                                                    |
 | `options`                                | object                                        | yes      |         | Options in effect, after defaults.                                                                                                                                                                 |

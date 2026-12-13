@@ -613,3 +613,47 @@ Deno.test("a failed check with no stored record keeps health now unknown", () =>
     out.warnings.some((w) => w.includes("no disk record is stored")),
   );
 });
+
+Deno.test("the definition name is shown only with host=show", () => {
+  const hidden = buildHistory(FALLING, DEFAULTS, RUN, {});
+  assertEquals(hidden.source.modelName, null);
+  assert(!renderHistory(hidden).includes("`health`"));
+  const shown = buildHistory(
+    FALLING,
+    parseOptions({ "host-health.report.host": "show" }).options,
+    RUN,
+    {},
+  );
+  assertEquals(shown.source.modelName, "health");
+});
+
+Deno.test("a cancelled metadata lookup stops the report", async () => {
+  const ac = new AbortController();
+  const enc = new TextEncoder();
+  const ctx: HistoryContext = {
+    modelType: "@jpisgeek/host-health",
+    modelId: "id",
+    signal: ac.signal,
+    dataRepository: {
+      findAllForModel: () =>
+        Promise.resolve([{
+          name: "disk",
+          version: 1,
+          tags: { type: "resource", specName: "summary" },
+        }]),
+      getContent: () =>
+        Promise.resolve(enc.encode(JSON.stringify(disk(1, 40).content))),
+      findByName: () => {
+        ac.abort(new Error("cancelled"));
+        return Promise.reject(new Error("aborted lookup"));
+      },
+    },
+  };
+  let err: unknown = null;
+  try {
+    await report.execute(ctx);
+  } catch (e) {
+    err = e;
+  }
+  assertEquals((err as Error | null)?.message, "cancelled");
+});
