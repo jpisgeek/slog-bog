@@ -1,0 +1,26 @@
+manifestVersion: 1
+name: "@jpisgeek/reachy-mini"
+version: 2026.12.12.1
+description: >
+  Read the status of a Reachy Mini robot (Pollen Robotics / Hugging Face)
+  through its daemon's local HTTP API: daemon state and version, motor mode,
+  app lock and the current app. GET requests to four fixed routes only. Stores
+  named scalar fields and drops camera-derived data, network identity and
+  error text. No write routes, no camera or microphone routes.
+repository: https://github.com/jpisgeek/slog-bog/tree/main/reachy-mini
+license: MIT
+paths:
+  base: manifest
+models:
+  - reachy_mini.ts
+workflows: []
+vaults: []
+drivers: []
+datastores: []
+reports: []
+additionalFiles:
+  - README.md
+  - LICENSE
+platforms: []
+labels: [robotics, reachy-mini, monitoring, iot]
+dependencies: []

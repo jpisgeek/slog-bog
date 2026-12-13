@@ -1,0 +1,35 @@
+{
+  "type": "daemon_status",
+  "robot_name": "example-robot",
+  "state": "running",
+  "wireless_version": true,
+  "desktop_app_daemon": false,
+  "simulation_enabled": false,
+  "mockup_sim_enabled": false,
+  "no_media": false,
+  "media_released": false,
+  "camera_specs_name": "wireless",
+  "backend_status": {
+    "ready": true,
+    "motor_control_mode": "disabled",
+    "last_alive": 1797000000.0,
+    "control_loop_stats": {
+      "mean_control_loop_frequency": 0,
+      "max_control_loop_interval": 0,
+      "nb_error": 0,
+      "motor_controller": "synthetic"
+    },
+    "error": null
+  },
+  "error": null,
+  "wlan_ip": "198.51.100.7",
+  "version": "1.16.0",
+  "hardware_id": "SYNTHETIC-HWID-0000",
+  "face_target": {
+    "detected": true,
+    "x": 0.25,
+    "y": -0.5,
+    "roll": 0.1,
+    "ts": 1797000000.0
+  }
+}

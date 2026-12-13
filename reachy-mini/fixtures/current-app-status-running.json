@@ -1,0 +1,11 @@
+{
+  "info": {
+    "name": "reachy_mini_conversation_app",
+    "source_kind": "hf_space",
+    "description": "Synthetic description text",
+    "url": "https://example.invalid/space",
+    "extra": { "token_hint": "synthetic" }
+  },
+  "state": "running",
+  "error": null
+}
