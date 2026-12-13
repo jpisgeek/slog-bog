@@ -57,8 +57,17 @@ restart. Each write is checked inside the method, before any request:
 - an exact `allowedWrites` entry for the method and target;
 - a per-run `approved` input equal to that entry;
 - live preconditions (daemon running; no running move for `move` and
-  `setMotorMode`);
+  `setMotorMode`; motors `enabled` for `move`);
 - one write per method per 60 seconds.
+
+`move` refuses unless the motor status reads `enabled`: in daemon 1.16.0
+`wake_up` does not turn the motors on, and a move sent with the motors off is
+accepted and does nothing (live run 1, 2026-12-13). `setMotorMode` with
+`mode=disabled` is the off switch: no rate limit and no running-move check.
+
+Known limit: a `move` record with `outcome: sent` means the daemon accepted the
+move (it answers at once with a task UUID); completion is reported only over the
+daemon's WebSocket.
 
 The rate limit fails closed (an unreadable store or an invalid last record
 refuses). `moveStop` has a lighter gate: no rate limit and no daemon-state

@@ -572,6 +572,24 @@ async function readDaemonState(ctx: WriteContext) {
   return enumOr(DaemonState, outcome.body.state, "unknown");
 }
 
+/** Read the motor mode for a precondition. Unreadable or malformed refuses. */
+async function readMotorMode(ctx: WriteContext): Promise<string> {
+  let reply: { httpStatus: number; body: unknown };
+  try {
+    reply = await readRoute(
+      ctx.globalArgs.baseUrl,
+      StatusRoutes.motors,
+      ctx.signal,
+    );
+  } catch (error) {
+    if (error instanceof CancelledError) throw error;
+    throw new GateError("Motor status is unavailable");
+  }
+  const outcome = validate("motors", reply.httpStatus, reply.body);
+  if (!outcome.ok) throw new GateError("Motor status reply is malformed");
+  return enumOr(MotorMode, outcome.body.mode, "unknown");
+}
+
 async function readRunning(ctx: WriteContext) {
   const { body } = await readRoute(
     ctx.globalArgs.baseUrl,
@@ -643,18 +661,34 @@ async function gatedWrite(
     path: string;
     reply: z.ZodType;
     confirmMode?: boolean;
+    /** The off switch: no rate limit and no running-move check. */
+    offSwitch?: boolean;
+    /** Refuse unless the motor status reads `enabled`. */
+    requireMotorsEnabled?: boolean;
   },
 ) {
   const { baseUrl } = ctx.globalArgs;
   const instance = `action-${opts.method}`;
   const now = new Date();
-  await checkInterval(ctx, instance, now);
+  if (!opts.offSwitch) await checkInterval(ctx, instance, now);
   const daemonState = await readDaemonState(ctx);
   if (daemonState !== "running") {
     throw new GateError(`Daemon is not running (state ${daemonState})`);
   }
-  const running = await readRunning(ctx);
-  if (running.length > 0) {
+  // A move sent while the motors are off is accepted by the daemon and does
+  // nothing (wake_up does not enable them). Refuse it, also when the motor
+  // status cannot be read or is malformed.
+  if (opts.requireMotorsEnabled) {
+    const mode = await readMotorMode(ctx);
+    if (mode !== "enabled") {
+      throw new GateError(
+        `Motors are ${mode}; run setMotorMode mode=enabled first`,
+      );
+    }
+  }
+  // The off switch must not be held back by a running move or the interval.
+  const running = opts.offSwitch ? null : await readRunning(ctx);
+  if (running !== null && running.length > 0) {
     throw new GateError(
       `A move is running (${running.length}); run moveStop first`,
     );
@@ -666,7 +700,7 @@ async function gatedWrite(
     outcome: "pending",
     requestSent: null,
     daemonState,
-    runningMovesBefore: running.length,
+    runningMovesBefore: running === null ? null : running.length,
     httpStatuses: [],
     moveUuids: [],
     confirmedMotorMode: null,
@@ -971,6 +1005,7 @@ export const model = {
           target,
           path,
           reply: WriteReplies.move,
+          requireMotorsEnabled: true,
         });
       },
     },
@@ -996,6 +1031,7 @@ export const model = {
           path: `${WriteRoutes.setMode}/${args.mode}`,
           reply: WriteReplies.strings,
           confirmMode: true,
+          offSwitch: args.mode === "disabled",
         });
       },
     },

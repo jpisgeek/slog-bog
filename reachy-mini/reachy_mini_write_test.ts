@@ -81,6 +81,7 @@ async function withDaemon<T>(
 const idle = {
   "GET /api/daemon/status": daemon,
   "GET /api/move/running": [],
+  "GET /api/motors/status": { mode: "enabled" },
 };
 const onlyGets = (calls: Call[]) => calls.every((c) => c.method === "GET");
 
@@ -198,10 +199,11 @@ Deno.test("move wake_up: preconditions read, pending then sent record, one POST"
     ));
   equal(calls.map((c) => `${c.method} ${c.path}`), [
     "GET /api/daemon/status",
+    "GET /api/motors/status",
     "GET /api/move/running",
     "POST /api/move/play/wake_up",
   ]);
-  equal(calls[2].body, undefined);
+  equal(calls[3].body, undefined);
   equal(writes.map((w) => [w.spec, w.name, w.data.outcome]), [
     ["action", "action-move", "pending"],
     ["action", "action-move", "sent"],
@@ -459,15 +461,15 @@ Deno.test("every write route is a POST in the recorded daemon 1.16.0 OpenAPI", a
   );
 });
 
-Deno.test("setMotorMode is rate limited too", async () => {
+Deno.test("setMotorMode enabled is rate limited too", async () => {
   const { ctx, writes } = context(
-    { writesEnabled: true, allowedWrites: ["setMotorMode:disabled"] },
+    { writesEnabled: true, allowedWrites: ["setMotorMode:enabled"] },
     { "action-setMotorMode": { startedAt: new Date().toISOString() } },
   );
   await rejects(
     withDaemon(idle, () =>
       model.methods.setMotorMode.execute(
-        { mode: "disabled", approved: "setMotorMode:disabled" },
+        { mode: "enabled", approved: "setMotorMode:enabled" },
         ctx,
       )),
     /Too soon/,
@@ -792,5 +794,114 @@ Deno.test("if the final record cannot be stored, the latest record says unknown,
     equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
       ["pending", null],
     ]);
+  }
+});
+
+Deno.test("move refuses unless the motors are enabled (unreadable or malformed also refuses)", async () => {
+  const args = { action: "wake_up" as const, approved: "move:wake_up" };
+  for (
+    const [motors, pattern] of [
+      [{ mode: "disabled" }, /Motors are disabled/],
+      [{ mode: "gravity_compensation" }, /Motors are gravity_compensation/],
+      [{ mode: "future_mode" }, /Motors are unknown/],
+      [{ state: "free" }, /malformed/],
+      [() => new Response("down", { status: 503 }), /unavailable/],
+    ] as const
+  ) {
+    const { ctx, writes } = context({
+      writesEnabled: true,
+      allowedWrites: ["move:wake_up"],
+    });
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon(
+        { ...idle, "GET /api/motors/status": motors },
+        () => model.methods.move.execute(args, ctx),
+      ).catch((e) => {
+        calls = (e as { calls?: Call[] }).calls ?? [];
+        throw e;
+      }),
+      pattern,
+    );
+    equal([onlyGets(calls), writes], [true, []], JSON.stringify(motors));
+  }
+});
+
+Deno.test("setMotorMode enabled does not need the motors enabled", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["setMotorMode:enabled"],
+  });
+  let motorReads = 0;
+  await withDaemon({
+    ...idle,
+    "GET /api/motors/status":
+      () => (motorReads++, Response.json({ mode: "enabled" })),
+    "POST /api/motors/set_mode/enabled": { status: "ok" },
+  }, () =>
+    model.methods.setMotorMode.execute(
+      { mode: "enabled", approved: "setMotorMode:enabled" },
+      ctx,
+    ));
+  equal(writes.at(-1)?.data.outcome, "sent");
+  // Only the confirmation read: no motor precondition for setMotorMode.
+  equal(motorReads, 1);
+});
+
+Deno.test("setMotorMode disabled is the off switch: no rate limit, no running-move check", async () => {
+  const recent = { startedAt: new Date().toISOString() };
+  const { ctx, writes } = context(
+    { writesEnabled: true, allowedWrites: ["setMotorMode:disabled"] },
+    { "action-setMotorMode": recent },
+  );
+  const { calls } = await withDaemon({
+    ...idle,
+    "GET /api/move/running": [{ uuid: uuidA }],
+    "GET /api/motors/status": { mode: "disabled" },
+    "POST /api/motors/set_mode/disabled": { status: "ok" },
+  }, () =>
+    model.methods.setMotorMode.execute(
+      { mode: "disabled", approved: "setMotorMode:disabled" },
+      ctx,
+    ));
+  equal(calls.some((c) => c.path === "/api/move/running"), false);
+  equal(
+    writes.map((w) => [w.data.outcome, w.data.runningMovesBefore]),
+    [["pending", null], ["sent", null]],
+  );
+  equal(writes.at(-1)?.data.confirmedMotorMode, "disabled");
+});
+
+Deno.test("the off switch still needs the gate and approval", async () => {
+  for (
+    const [config, approved] of [
+      [
+        { writesEnabled: false, allowedWrites: ["setMotorMode:disabled"] },
+        "setMotorMode:disabled",
+      ],
+      [{ writesEnabled: true, allowedWrites: [] }, "setMotorMode:disabled"],
+      [
+        { writesEnabled: true, allowedWrites: ["setMotorMode:disabled"] },
+        "yes",
+      ],
+    ] as const
+  ) {
+    const { ctx, writes } = context(config);
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon(
+        idle,
+        () =>
+          model.methods.setMotorMode.execute(
+            { mode: "disabled", approved },
+            ctx,
+          ),
+      ).catch((e) => {
+        calls = (e as { calls?: Call[] }).calls ?? [];
+        throw e;
+      }),
+      (error: Error) => error instanceof GateError,
+    );
+    equal([calls, writes], [[], []]);
   }
 });
