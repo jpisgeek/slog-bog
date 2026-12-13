@@ -193,9 +193,9 @@ security: >-
   pins writes to one robot if its address moves to another device; it is
   not cryptographic proof, because the daemon has no authentication and a
   device on the network can claim any `hardware_id`. Records store only
-  `deviceIdSha256`, the first 12 hex characters of the SHA-256 of the
-  matched value; refusal errors show only that hash of what the robot
-  reported, never the value. `status` does not need the pin.
+  `identityPinned: true`; nothing derived from the `hardware_id` (no value,
+  no hash) is stored, logged or put in an error. `status` does not need the
+  pin.
 
 
   **Accepted by the operator (operator decision, 2026-12-12 US Eastern time, 2026-12-13 UTC).** These

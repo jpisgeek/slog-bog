@@ -7,7 +7,6 @@ import {
   MinWriteIntervalSeconds,
   model,
   moveTarget,
-  shortHash,
   WriteKey,
   WriteRoutes,
 } from "./reachy_mini.ts";
@@ -1109,7 +1108,7 @@ Deno.test("every write refuses on an identity mismatch, sends nothing, and never
   }
 });
 
-Deno.test("a write record holds only a hash of the matched hardware_id", async () => {
+Deno.test("a write record holds nothing derived from the hardware_id", async () => {
   const { ctx, writes } = context({
     writesEnabled: true,
     allowedWrites: ["setMotorMode:enabled"],
@@ -1122,10 +1121,15 @@ Deno.test("a write record holds only a hash of the matched hardware_id", async (
       { mode: "enabled", approved: "setMotorMode:enabled" },
       ctx,
     ));
-  const expected = await shortHash(hardwareId);
   for (const w of writes) {
-    equal(w.data.deviceIdSha256, expected);
+    equal(w.data.identityPinned, true);
     equal(JSON.stringify(w.data).includes(hardwareId), false);
+    equal(
+      /[0-9a-f]{12}/.test(
+        JSON.stringify({ ...w.data, startedAt: "", finishedAt: "" }),
+      ),
+      false,
+    );
   }
 });
 

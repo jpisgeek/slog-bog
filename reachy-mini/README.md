@@ -75,7 +75,7 @@ allowedWrites and approved=setMotorMode:<mode>
 | resource | lifetime | fields                                                                                                                                                                                    | description                                                                                                           |
 | -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `status` | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt` | Allowlisted scalar status fields from one status read                                                                 |
-| `action` | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `deviceIdSha256`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`         | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop |
+| `action` | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`         | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop |
 
 ## Example
 
@@ -252,9 +252,9 @@ first reads `/api/daemon/status` and refuses unless the reply is a daemon status
 missing `hardware_id` refuses too. This pins writes to one robot if its address
 moves to another device; it is not cryptographic proof, because the daemon has
 no authentication and a device on the network can claim any `hardware_id`.
-Records store only `deviceIdSha256`, the first 12 hex characters of the SHA-256
-of the matched value; refusal errors show only that hash of what the robot
-reported, never the value. `status` does not need the pin.
+Records store only `identityPinned: true`; nothing derived from the
+`hardware_id` (no value, no hash) is stored, logged or put in an error. `status`
+does not need the pin.
 
 **Accepted by the operator (operator decision, 2026-12-12 US Eastern time,
 2026-12-13 UTC).** These trade-offs are deliberate and accepted: - **Plain HTTP

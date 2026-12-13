@@ -53,7 +53,8 @@ trade-offs below are accepted.
    decision, 2026-12-13 UTC). Writes need `expectedHardwareId`; every write
    checks that the daemon status is `type: daemon_status` with that
    `hardware_id`. It guards against address drift, not against a spoofing device
-   on the LAN. Records keep only a 12-hex SHA-256 prefix.
+   on the LAN. Records keep only `identityPinned: true`; nothing derived from
+   the value is stored.
 
 ## Write methods
 

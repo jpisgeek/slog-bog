@@ -466,9 +466,9 @@ export const Action = z.strictObject({
   // acted.
   requestSent: z.boolean().nullable(),
   daemonState: DaemonState.nullable(),
-  // SHA-256 prefix of the hardware_id that passed the identity pin. The value
-  // itself is never stored.
-  deviceIdSha256: z.string().regex(/^[0-9a-f]{12}$/),
+  // The write passed the identity pin. Nothing derived from the hardware_id
+  // (no value, no hash) is stored.
+  identityPinned: z.literal(true),
   runningMovesBefore: z.number().int().min(0).nullable(),
   httpStatuses: z.array(z.number().int().min(100).max(599)).max(64),
   moveUuids: z.array(Uuid).max(64),
@@ -583,30 +583,20 @@ type WriteContext = {
   readResource(instance: string): Promise<Record<string, unknown> | null>;
 };
 
-/** First 12 hex characters of the SHA-256 of a value: safe to store and log. */
-export async function shortHash(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return [...new Uint8Array(digest)].slice(0, 6)
-    .map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 const DaemonIdentity = z.object({
   type: z.literal("daemon_status"),
   hardware_id: z.string().max(256).nullable().optional(),
 });
 
 /**
- * Read the daemon status, check the identity pin, and return the daemon state
- * and the hash of the matched hardware_id. The pin refuses unless the reply
+ * Read the daemon status, check the identity pin, and return the daemon
+ * state. The pin refuses unless the reply
  * is a daemon status whose hardware_id equals expectedHardwareId. It guards
  * against address drift; it is not proof (the daemon can be spoofed).
  */
 async function readDaemon(
   ctx: WriteContext,
-): Promise<{ state: z.infer<typeof DaemonState>; deviceIdSha256: string }> {
+): Promise<{ state: z.infer<typeof DaemonState> }> {
   const expected = ctx.globalArgs.expectedHardwareId;
   if (expected === undefined) {
     throw new GateError(
@@ -625,17 +615,14 @@ async function readDaemon(
   }
   const actual = identity.data.hardware_id;
   if (typeof actual !== "string" || actual !== expected) {
-    const seen = typeof actual === "string"
-      ? `robot sha256 ${await shortHash(actual)}`
-      : "robot reports no hardware_id";
+    // Never echo the value or anything derived from it.
     throw new GateError(
-      `Device identity check failed: hardware_id does not match expectedHardwareId (${seen})`,
+      typeof actual === "string"
+        ? "Device identity check failed: hardware_id does not match expectedHardwareId"
+        : "Device identity check failed: the robot reports no hardware_id",
     );
   }
-  return {
-    state: enumOr(DaemonState, outcome.body.state, "unknown"),
-    deviceIdSha256: await shortHash(actual),
-  };
+  return { state: enumOr(DaemonState, outcome.body.state, "unknown") };
 }
 
 /** Read the motor mode for a precondition. Unreadable or malformed refuses. */
@@ -750,7 +737,7 @@ async function gatedWrite(
   const instance = `action-${opts.method}`;
   const now = new Date();
   if (!opts.offSwitch) await checkInterval(ctx, instance, now);
-  const { state: daemonState, deviceIdSha256 } = await readDaemon(ctx);
+  const { state: daemonState } = await readDaemon(ctx);
   if (daemonState !== "running") {
     throw new GateError(`Daemon is not running (state ${daemonState})`);
   }
@@ -779,7 +766,7 @@ async function gatedWrite(
     outcome: "pending",
     requestSent: null,
     daemonState,
-    deviceIdSha256,
+    identityPinned: true,
     runningMovesBefore: running === null ? null : running.length,
     httpStatuses: [],
     moveUuids: [],
@@ -876,7 +863,7 @@ async function stopAll(ctx: WriteContext) {
   const startedAt = new Date().toISOString();
   // Identity pin first, like every write. The daemon state is not a
   // precondition for a stop, so it is not checked.
-  const { deviceIdSha256 } = await readDaemon(ctx);
+  await readDaemon(ctx);
   const running = await readRunning(ctx);
   const base: Action = {
     method: "moveStop",
@@ -884,7 +871,7 @@ async function stopAll(ctx: WriteContext) {
     outcome: running.length ? "pending" : "nothing-to-stop",
     requestSent: running.length ? null : false,
     daemonState: null,
-    deviceIdSha256,
+    identityPinned: true,
     runningMovesBefore: running.length,
     httpStatuses: [],
     moveUuids: running,
