@@ -169,9 +169,13 @@ export const model = {
         let uptime: number;
         try {
           m = probes.memory();
-          uptime = probes.uptime();
         } catch {
           throw new Error("Memory check failed: memory could not be read");
+        }
+        try {
+          uptime = probes.uptime();
+        } catch {
+          throw new Error("Memory check failed: uptime could not be read");
         }
         return await save(ctx, {
           checkedAt: new Date().toISOString(),

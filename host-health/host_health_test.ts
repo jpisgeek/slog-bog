@@ -137,6 +137,20 @@ Deno.test("memory: a reading below the floor is unhealthy; a failed read names n
     ).then(() => null, (e: Error) => e);
     assertEquals(err?.message, "Memory check failed: memory could not be read");
     assertEquals(bad.written.length, 0);
+    probes.memory = () => ({ total: 8e9, available: 4e9 });
+    probes.uptime = () => {
+      throw new Error("raw detail /private/path");
+    };
+    const noUptime = ctx({ hostLabel: "example-host" }, "/repo");
+    const err2 = await model.methods.memory.execute(
+      {} as Record<string, never>,
+      noUptime.c,
+    ).then(() => null, (e: Error) => e);
+    assertEquals(
+      err2?.message,
+      "Memory check failed: uptime could not be read",
+    );
+    assertEquals(noUptime.written.length, 0);
   } finally {
     Object.assign(probes, saved);
   }
