@@ -30,7 +30,7 @@ it.
 
 ## Operator decisions
 
-Operator decision, 2026-12-13 (Jason): both trade-offs below are accepted.
+Operator decision, 2026-12-13 UTC (Jason): both trade-offs below are accepted.
 
 1. **Plain HTTP opt-in.** The daemon serves HTTP only. `allowInsecureHttp`
    (default `false`) allows plain HTTP to a private address that is not

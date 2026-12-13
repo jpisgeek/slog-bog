@@ -3,7 +3,8 @@ import { z } from "npm:zod@4";
 // Read-only status for a Reachy Mini daemon HTTP API (port 8000).
 // The method sends GET requests to a fixed route list only. No route comes
 // from arguments. The method stores named scalar fields only; it drops
-// camera-derived, network-identity and free-text fields before it writes data.
+// camera-derived data, the identity fields the daemon returns and free text
+// before it writes data. It does store the configured baseUrl.
 
 /** Per-request timeout in milliseconds. */
 export const TimeoutMs = 5_000;
@@ -151,7 +152,7 @@ const Replies = {
     // Checked as an object or null only. Its contents are not read, not
     // stored and not treated as checked data; the field is required only so
     // that a reply meant for another route cannot pass as a daemon status.
-    // Operator decision, 2026-12-13: reply checks require the documented
+    // Operator decision, 2026-12-13 UTC: reply checks require the documented
     // fields and allow extra or unchecked content.
     backend_status: z.record(z.string(), z.unknown()).nullable(),
     version: Text.nullable().optional(),

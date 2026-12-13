@@ -5,8 +5,10 @@ description: >
   Read the status of a Reachy Mini robot (Pollen Robotics / Hugging Face)
   through its daemon's local HTTP API: daemon state and version, motor mode,
   app lock and the current app. GET requests to four fixed routes only. Stores
-  named scalar fields and drops camera-derived data, network identity and
-  error text. No write routes, no camera or microphone routes.
+  named scalar fields, including the configured baseUrl (the robot's IP
+  address and port). Drops camera-derived data, the identity fields the
+  daemon returns (robot name, Wi-Fi address, hardware ID) and error text. No
+  write routes, no camera or microphone routes.
 repository: https://github.com/jpisgeek/slog-bog/tree/main/reachy-mini
 license: MIT
 paths:

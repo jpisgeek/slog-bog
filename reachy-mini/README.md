@@ -126,8 +126,8 @@ the app the robot runs, which can name a private project or a person. Status
 records are kept for 30 days (up to 200 versions). Review them before you share
 or publish exported Swamp data.
 
-**Accepted by the operator (operator decision, 2026-12-13).** Two trade-offs are
-deliberate and accepted: - **Plain HTTP opt-in.** `allowInsecureHttp: true`
+**Accepted by the operator (operator decision, 2026-12-13 UTC).** Two trade-offs
+are deliberate and accepted: - **Plain HTTP opt-in.** `allowInsecureHttp: true`
 allows unencrypted, unauthenticated status traffic to a robot on a private
 network, because the daemon serves HTTP only. It is off by default, with the
 warning above.
