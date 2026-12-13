@@ -152,7 +152,7 @@ const Replies = {
     // Checked as an object or null only. Its contents are not read, not
     // stored and not treated as checked data; the field is required only so
     // that a reply meant for another route cannot pass as a daemon status.
-    // Operator decision, 2026-12-13 UTC: reply checks require the documented
+    // Operator decision, 2026-12-12 US Eastern (2026-12-13 UTC): reply checks require the documented
     // fields and allow extra or unchecked content.
     backend_status: z.record(z.string(), z.unknown()).nullable(),
     version: Text.nullable().optional(),
