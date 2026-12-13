@@ -79,6 +79,7 @@ function fakeSay(audio: Uint8Array = wav()) {
 function context(
   config: Record<string, unknown> = {},
   stored: Record<string, Record<string, unknown>> = {},
+  signal?: AbortSignal,
 ) {
   const writes: {
     spec: string;
@@ -96,6 +97,7 @@ function context(
       phrases: { backup_done: TEXT },
       ...config,
     }),
+    signal,
     logger: { warning: () => {} },
     writeResource: (spec: string, name: string, data: unknown) => {
       if (spec === "soundLedger" && failLedgerWrites) {
@@ -634,4 +636,221 @@ Deno.test("in quiet hours the override is required even with the quiet-hours app
     /Quiet hours/,
   );
   equal(writes, []);
+});
+
+Deno.test("WAV check refuses an inconsistent RIFF length, a truncated chunk and an incomplete frame", () => {
+  const good = wav();
+  const badRiff = good.slice();
+  new DataView(badRiff.buffer).setUint32(4, good.byteLength, true);
+  throws(() => checkWav(badRiff), /RIFF length/);
+  const truncated = good.slice(0, good.byteLength - 100);
+  new DataView(truncated.buffer).setUint32(4, truncated.byteLength - 8, true);
+  throws(() => checkWav(truncated), /truncated chunk/);
+  const odd = new Uint8Array(good.byteLength + 1);
+  odd.set(good);
+  const v = new DataView(odd.buffer);
+  v.setUint32(4, odd.byteLength - 8, true);
+  v.setUint32(40, good.byteLength - 44 + 1, true);
+  throws(() => checkWav(odd), /incomplete PCM frame/);
+});
+
+Deno.test("a name retired after a 404 is never reused in a later run", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const first = context();
+  const { calls: c1 } = await withDaemon({}, () => speak(first.ctx, approve));
+  const name = writesOf(c1)[0].fileName!;
+  speakDeps.now = () => new Date("2026-12-13T17:01:00Z");
+  const second = context({}, first.store);
+  await rejects(withDaemon({
+    "GET /api/media/sounds": Response.json({ files: [name] }),
+    "POST /api/media/play_sound": new Response("gone", { status: 404 }),
+  }, () => speak(second.ctx, approve)));
+  equal((second.store["sound-ledger"] as { retired: string[] }).retired, [
+    name,
+  ]);
+  speakDeps.now = () => new Date("2026-12-13T17:02:00Z");
+  const third = context({}, second.store);
+  const { calls } = await withDaemon({}, () => speak(third.ctx, approve));
+  const used = writesOf(calls)[0].fileName!;
+  equal(used === name, false);
+  equal(/^swamp-[0-9a-f]{16}-[0-9a-f]{8}\.wav$/.test(used), true);
+});
+
+Deno.test("a failed ledger removal after a 404 fails closed", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const first = context();
+  const { calls: c1 } = await withDaemon({}, () => speak(first.ctx, approve));
+  const name = writesOf(c1)[0].fileName!;
+  speakDeps.now = () => new Date("2026-12-13T17:01:00Z");
+  const second = context({}, first.store);
+  second.failLedger();
+  await rejects(withDaemon({
+    "GET /api/media/sounds": Response.json({ files: [name] }),
+    "POST /api/media/play_sound": new Response("gone", { status: 404 }),
+  }, () => speak(second.ctx, approve)));
+  equal(
+    second.writes.filter((w) => w.spec === "speech").at(-1)?.data.outcome,
+    "ledger-write-failed",
+  );
+});
+
+Deno.test("a fresh name that is listed is not used; the next free one is", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const probe = context();
+  const { calls: c1 } = await withDaemon({}, () => speak(probe.ctx, approve));
+  const contentName = writesOf(c1)[0].fileName!;
+  const stem = contentName.slice(0, -4);
+  const randoms = ["aaaaaaaa", "bbbbbbbb"];
+  const originalRandom = speakDeps.randomHex;
+  speakDeps.randomHex = (n: number) =>
+    n === 4 ? randoms.shift()! : originalRandom(n);
+  try {
+    const { ctx } = context();
+    const { calls } = await withDaemon({
+      "GET /api/media/sounds": Response.json({
+        files: [contentName, `${stem}-aaaaaaaa.wav`],
+      }),
+    }, () => speak(ctx, approve));
+    equal(writesOf(calls)[0].fileName, `${stem}-bbbbbbbb.wav`);
+  } finally {
+    speakDeps.randomHex = originalRandom;
+  }
+});
+
+Deno.test("capacity is enforced before upload; missing owned files are reconciled, a DELETE 404 is already gone, other errors stop", async () => {
+  const salt = "22".repeat(16);
+  const mk = async () => {
+    const entries = await Promise.all(
+      Array.from({ length: SpeakLimits.maxOwnedFiles }, async (_, i) => ({
+        name: `swamp-${(i + 1).toString(16).padStart(16, "0")}.wav`,
+        phraseKey: "other",
+        cacheKey: await sha256Hex(`x${i}`),
+        wavSha256: await sha256Hex(`y${i}`),
+        uploadedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+      })),
+    );
+    return {
+      salt,
+      robotTag: await robotTag(salt, hardwareId),
+      entries,
+      retired: [],
+    };
+  };
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  // Oldest owned file is missing from the robot: reconciled, no DELETE needed.
+  let ledger = await mk();
+  let c = context({}, { "sound-ledger": ledger });
+  let r = await withDaemon({
+    "GET /api/media/sounds": Response.json({
+      files: ledger.entries.slice(1).map((e) => e.name),
+    }),
+  }, () => speak(c.ctx, approve));
+  equal(r.calls.filter((x) => x.method === "DELETE").length, 0);
+  equal((c.store["sound-ledger"] as { retired: string[] }).retired, [
+    ledger.entries[0].name,
+  ]);
+  // Listed but DELETE answers 404: treated as gone, upload goes on.
+  ledger = await mk();
+  c = context({}, { "sound-ledger": ledger });
+  r = await withDaemon({
+    "GET /api/media/sounds": Response.json({
+      files: ledger.entries.map((e) => e.name),
+    }),
+    [`DELETE /api/media/sounds/${ledger.entries[0].name}`]: new Response(
+      "gone",
+      { status: 404 },
+    ),
+  }, () => speak(c.ctx, approve));
+  equal(writesOf(r.calls).map((x) => x.method), [
+    "DELETE",
+    "POST",
+    "POST",
+    "POST",
+  ]);
+  // DELETE answers 500: cleanup-failed, nothing uploaded.
+  ledger = await mk();
+  c = context({}, { "sound-ledger": ledger });
+  let calls: Call[] = [];
+  await rejects(
+    withDaemon({
+      "GET /api/media/sounds": Response.json({
+        files: ledger.entries.map((e) => e.name),
+      }),
+      [`DELETE /api/media/sounds/${ledger.entries[0].name}`]: new Response(
+        "x",
+        { status: 500 },
+      ),
+    }, () => speak(c.ctx, approve)).catch((e) => {
+      calls = (e as { calls?: Call[] }).calls ?? [];
+      throw e;
+    }),
+  );
+  equal(
+    c.writes.filter((w) => w.spec === "speech").at(-1)?.data.outcome,
+    "cleanup-failed",
+  );
+  equal(calls.some((x) => x.path === "/api/media/sounds/upload"), false);
+});
+
+Deno.test("cancellation during the sound list is cancelled, and nothing is synthesized", async () => {
+  const sayCalls = fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const controller = new AbortController();
+  const c = context({}, {}, controller.signal);
+  let calls: Call[] = [];
+  await rejects(
+    withDaemon({
+      "GET /api/media/sounds": () => {
+        controller.abort();
+        return Response.json({ files: [] });
+      },
+    }, () => speak(c.ctx, approve)).catch((e) => {
+      calls = (e as { calls?: Call[] }).calls ?? [];
+      throw e;
+    }),
+  );
+  equal(
+    c.writes.filter((w) => w.spec === "speech").at(-1)?.data.outcome,
+    "cancelled",
+  );
+  equal(sayCalls.length, 0);
+  equal(writesOf(calls), []);
+});
+
+Deno.test("only HTTP 200 counts: a 202 play answer is not played", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const c = context();
+  await rejects(withDaemon({
+    "POST /api/media/play_sound": new Response(null, { status: 202 }),
+  }, () => speak(c.ctx, approve)));
+  const last = c.writes.filter((w) => w.spec === "speech").at(-1)?.data;
+  equal([last?.outcome, (last?.httpStatuses as number[]).at(-1)], [
+    "uploaded-not-played",
+    202,
+  ]);
+});
+
+Deno.test("a sound-list request that fails after a cancellation is cancelled, not play-failed", async () => {
+  const sayCalls = fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const controller = new AbortController();
+  const c = context({}, {}, controller.signal);
+  await rejects(
+    withDaemon({
+      "GET /api/media/sounds": () => {
+        controller.abort();
+        return Promise.reject(new DOMException("aborted", "AbortError"));
+      },
+    }, () => speak(c.ctx, approve)),
+  );
+  equal(
+    c.writes.filter((w) => w.spec === "speech").at(-1)?.data.outcome,
+    "cancelled",
+  );
+  equal(sayCalls.length, 0);
 });

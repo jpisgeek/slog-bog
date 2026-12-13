@@ -27,7 +27,7 @@ swamp extension pull @jpisgeek/reachy-mini
 | --------------------- | --------------- | -------- | -------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `baseUrl`             | string          | yes      |                | Daemon address: http(s)://<robot-ip>:8000, with a private or loopback IP address                                    |
 | `allowInsecureHttp`   | boolean         | no       | `false`        | Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)                                    |
-| `writesEnabled`       | boolean         | no       | `false`        | Master switch for move, moveStop and setMotorMode. Off by default                                                   |
+| `writesEnabled`       | boolean         | no       | `false`        | Master switch for move, moveStop, setMotorMode and speak. Off by default                                            |
 | `allowedWrites`       | array of string | no       | `[]`           | Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled                                            |
 | `expectedHardwareId`  | string          | no       |                | The robot's hardware_id (GET /api/daemon/hardware-id), from a vault expression. Required when writesEnabled is true |
 | `phrases`             | object          | no       | `{}`           | Phrases speak may say: key ([a-z0-9_], up to 32) to text (up to 200 printable characters)                           |
@@ -96,7 +96,7 @@ hours: quietHoursOverride=true and speak:<key>:quiet-hours)
 | `status`      | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt`                    | Allowlisted scalar status fields from one status read                                                                 |
 | `speech`      | 90d      | `phraseKey`, `engine`, `voice`, `outcome`, `cacheHit`, `requestSent`, `httpStatuses`, `uploadedName`, `deletedOwnedFiles`, `audioSeconds`, `identityPinned`, `quietHoursOverride`, `startedAt`, `finishedAt` | One speak attempt: pending, then its outcome. Phrase key only, never text or audio                                    |
 | `speakBudget` | infinite | `windowStart`, `count`, `lastStartedAt`                                                                                                                                                                      | Durable speak rate limit and hourly budget                                                                            |
-| `soundLedger` | infinite | `salt`, `robotTag`, `entries`                                                                                                                                                                                | Sound files this definition uploaded to the pinned robot (salted HMAC robot tag; no hardware_id)                      |
+| `soundLedger` | infinite | `salt`, `robotTag`, `entries`, `retired`                                                                                                                                                                     | Sound files this definition uploaded to the pinned robot (salted HMAC robot tag; no hardware_id)                      |
 | `action`      | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                            | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop |
 
 ## Example
@@ -200,15 +200,19 @@ sent. Before playing, `speak` always disables the daemon's audio-driven head
 wobble, so speech never moves the head (with motors enabled this can let small
 speech offsets settle). A ledger in Swamp data records which files this
 definition uploaded to the pinned robot, bound by a salted HMAC of the
-hardware_id (never the value); cached phrases play without a new upload, at most
-20 owned files are kept, and files the ledger does not own are never replaced or
+hardware_id (never the value); cached phrases play without a new upload. Before
+each upload, owned files the robot no longer lists are retired, and the oldest
+owned files are deleted so that at most 20 are kept (a delete answered 404
+counts as already gone; any other failure stops before the upload). A retired
+name is never reused. Files the ledger does not own are never replaced or
 deleted. Speak records hold the phrase key, voice, outcome (`played`,
 `synthesis-failed`, `upload-failed`, `uploaded-not-played`, `play-failed`,
-`wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`), HTTP
-codes and duration, never the text or audio; nothing is replayed automatically.
-`played` means the daemon accepted the sound, not that it was heard. A device on
-the robot's network could replace an owned file before it plays; this sits
-inside the accepted address-plus-pin trust boundary.
+`wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`,
+`cleanup-failed`), HTTP codes and duration, never the text or audio; nothing is
+replayed automatically. `played` means the daemon answered HTTP 200 (any other
+answer is a failure); it means accepted, not proven heard. A device on the
+robot's network could replace an owned file before it plays; this sits inside
+the accepted address-plus-pin trust boundary.
 
 **Writes are gated and off by default.** `move`, `moveStop` and `setMotorMode`
 refuse to send anything unless `writesEnabled` is true, the exact write is

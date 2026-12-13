@@ -128,7 +128,7 @@ const Config = z.strictObject({
     "Allow plain http:// to a host that is not loopback (the daemon serves HTTP only)",
   ),
   writesEnabled: z.boolean().default(false).describe(
-    "Master switch for move, moveStop and setMotorMode. Off by default",
+    "Master switch for move, moveStop, setMotorMode and speak. Off by default",
   ),
   allowedWrites: z.array(WriteKey).max(32).default([]).describe(
     "Exact writes allowed, e.g. move:wake_up, moveStop, setMotorMode:disabled",
@@ -1094,6 +1094,7 @@ const SpeakOutcome = z.enum([
   "uncertain",
   "cancelled",
   "ledger-write-failed",
+  "cleanup-failed",
 ]);
 
 /** One speak attempt. Holds the phrase key, never the text or audio. */
@@ -1253,13 +1254,27 @@ async function speak(
   let ledger: Ledger;
   if (parsedLedger.success) {
     const tag = await robotTag(parsedLedger.data.salt, hardwareId);
-    ledger = tag === parsedLedger.data.robotTag
-      ? parsedLedger.data
-      : { salt: parsedLedger.data.salt, robotTag: tag, entries: [] };
+    ledger = tag === parsedLedger.data.robotTag ? parsedLedger.data : {
+      salt: parsedLedger.data.salt,
+      robotTag: tag,
+      entries: [],
+      retired: [],
+    };
   } else {
     const salt = speakDeps.randomHex(16);
-    ledger = { salt, robotTag: await robotTag(salt, hardwareId), entries: [] };
+    ledger = {
+      salt,
+      robotTag: await robotTag(salt, hardwareId),
+      entries: [],
+      retired: [],
+    };
   }
+  /** Durably drop names from the ledger and remember them as retired. */
+  const retire = (names: string[]): Ledger => ({
+    ...ledger,
+    entries: ledger.entries.filter((e) => !names.includes(e.name)),
+    retired: [...ledger.retired, ...names].slice(-SpeakLimits.maxRetired),
+  });
   const saveLedger = async (next: Ledger) => {
     await ctx.writeResource(
       "soundLedger",
@@ -1268,31 +1283,37 @@ async function speak(
     );
     ledger = next;
   };
+  const httpStatuses: number[] = [];
+  let deleted = 0;
 
-  const listing = await readRoute(baseUrl, MediaRoutes.sounds, ctx.signal)
-    .catch(() => null);
-  const files = listing ? SoundList.safeParse(listing.body) : null;
-  if (!files?.success) {
+  // The robot's sound list. A cancellation here is a cancellation.
+  let listing: { httpStatus: number; body: unknown };
+  try {
+    listing = await readRoute(baseUrl, MediaRoutes.sounds, ctx.signal);
+  } catch (error) {
+    if (error instanceof CancelledError || ctx.signal?.aborted) {
+      return await fail("cancelled", "Speak cancelled", { requestSent: false });
+    }
     return await fail("play-failed", "Cannot read the robot's sound list", {
       requestSent: false,
     });
   }
+  const files = SoundList.safeParse(listing.body);
+  if (!files.success) {
+    return await fail("play-failed", "The robot's sound list is malformed", {
+      requestSent: false,
+    });
+  }
   const listed = new Set(files.data.files);
-  const cacheKey = await sha256Hex(
-    `say\n${config.speechVoice}\nLEI16@22050\n${text}`,
+
+  // Reconcile: owned entries the robot no longer lists are retired durably
+  // before anything else, so their names are never reused.
+  const missing = ledger.entries.filter((e) => !listed.has(e.name)).map((e) =>
+    e.name
   );
-  let entry = ledger.entries.find((e) => e.cacheKey === cacheKey);
-  // Names dropped from the ledger in this run; they are never reused.
-  const dropped = new Set<string>();
-  if (entry && !listed.has(entry.name)) {
-    // Durable removal first; the name is never reused.
-    const droppedName = entry.name;
-    dropped.add(droppedName);
+  if (missing.length > 0) {
     try {
-      await saveLedger({
-        ...ledger,
-        entries: ledger.entries.filter((e) => e.name !== droppedName),
-      });
+      await saveLedger(retire(missing));
     } catch {
       return await fail(
         "ledger-write-failed",
@@ -1302,9 +1323,11 @@ async function speak(
         },
       );
     }
-    entry = undefined;
   }
-  const httpStatuses: number[] = [];
+  const cacheKey = await sha256Hex(
+    `say\n${config.speechVoice}\nLEI16@22050\n${text}`,
+  );
+  const entry = ledger.entries.find((e) => e.cacheKey === cacheKey);
   let name: string;
   let cacheHit: boolean;
   if (entry) {
@@ -1312,6 +1335,12 @@ async function speak(
     cacheHit = true;
   } else {
     cacheHit = false;
+    if (ctx.signal?.aborted) {
+      return await fail("cancelled", "Speak cancelled", {
+        cacheHit,
+        requestSent: false,
+      });
+    }
     // Synthesize (checked voice; text through a private file).
     let wav: Uint8Array;
     try {
@@ -1336,18 +1365,97 @@ async function speak(
       });
     }
     const wavSha256 = await sha256Hex(wav);
-    name = `swamp-${wavSha256.slice(0, 16)}.wav`;
-    // Never replace a name we do not own, and never reuse a dropped name.
-    if (
-      listed.has(name) || dropped.has(name) ||
-      !OwnedName.safeParse(name).success
-    ) {
-      name = `swamp-${wavSha256.slice(0, 16)}-${speakDeps.randomHex(4)}.wav`;
+
+    // Capacity before upload: delete the oldest owned files (owned and listed
+    // only). A 404 means already gone: retire it and go on.
+    const owned = [...ledger.entries].sort((a, b) =>
+      a.uploadedAt.localeCompare(b.uploadedAt)
+    );
+    while (owned.length >= SpeakLimits.maxOwnedFiles) {
+      const old = owned.shift()!;
+      if (ctx.signal?.aborted) {
+        return await fail("cancelled", "Speak cancelled", {
+          cacheHit,
+          requestSent: deleted > 0 ? true : false,
+          deletedOwnedFiles: deleted,
+        });
+      }
+      try {
+        const res = await writeRequest(
+          baseUrl,
+          "DELETE",
+          `${MediaRoutes.sounds}/${
+            encodeURIComponent(OwnedName.parse(old.name))
+          }`,
+        );
+        httpStatuses.push(res.httpStatus);
+        deleted++;
+      } catch (error) {
+        const code = httpStatusOf(error);
+        if (code !== 404) {
+          return await fail(
+            code === null ? "uncertain" : "cleanup-failed",
+            `Could not delete an old owned sound (${
+              describeFailure(
+                error instanceof RouteError ? error.problem : "network",
+                code,
+              )
+            }); not uploading`,
+            {
+              cacheHit,
+              requestSent: code === null ? null : true,
+              httpStatuses: code === null
+                ? httpStatuses
+                : [...httpStatuses, code],
+              deletedOwnedFiles: deleted,
+            },
+          );
+        }
+        httpStatuses.push(code);
+      }
+      try {
+        await saveLedger(retire([old.name]));
+      } catch {
+        return await fail(
+          "ledger-write-failed",
+          "Cannot update the sound ledger",
+          {
+            cacheHit,
+            requestSent: true,
+            httpStatuses,
+            deletedOwnedFiles: deleted,
+          },
+        );
+      }
     }
+
+    // Choose a name that is not listed, not owned and never retired.
+    const taken = (candidate: string) =>
+      listed.has(candidate) || ledger.retired.includes(candidate) ||
+      ledger.entries.some((e) => e.name === candidate);
+    const baseName = `swamp-${wavSha256.slice(0, 16)}.wav`;
+    let candidate: string | null = taken(baseName) ? null : baseName;
+    for (let i = 0; candidate === null && i < 5; i++) {
+      const fresh = `swamp-${wavSha256.slice(0, 16)}-${
+        speakDeps.randomHex(4)
+      }.wav`;
+      if (!taken(fresh)) candidate = fresh;
+    }
+    if (candidate === null || !OwnedName.safeParse(candidate).success) {
+      return await fail("upload-failed", "No free upload name", {
+        cacheHit,
+        requestSent: deleted > 0,
+        httpStatuses,
+        deletedOwnedFiles: deleted,
+      });
+    }
+    name = candidate;
     if (ctx.signal?.aborted) {
       return await fail("cancelled", "Speak cancelled", {
         cacheHit,
-        requestSent: false,
+        requestSent: deleted > 0,
+        httpStatuses,
+        deletedOwnedFiles: deleted,
       });
     }
     const form = new FormData();
@@ -1360,6 +1468,7 @@ async function speak(
       const up = await writeRequest(baseUrl, "POST", MediaRoutes.upload, {
         form,
       });
+      if (up.httpStatus !== 200) throw new RouteError(up.httpStatus, "http");
       httpStatuses.push(up.httpStatus);
     } catch (error) {
       const code = httpStatusOf(error);
@@ -1371,14 +1480,17 @@ async function speak(
             cacheHit,
             requestSent: null,
             audioSeconds: seconds,
+            httpStatuses,
+            deletedOwnedFiles: deleted,
           },
         );
       }
       return await fail("upload-failed", `Upload failed (HTTP ${code})`, {
         cacheHit,
         requestSent: true,
-        httpStatuses: [code],
+        httpStatuses: [...httpStatuses, code],
         audioSeconds: seconds,
+        deletedOwnedFiles: deleted,
       });
     }
     try {
@@ -1396,7 +1508,13 @@ async function speak(
       return await fail(
         "ledger-write-failed",
         "Uploaded, but the sound ledger could not be written; the file is unowned",
-        { cacheHit, requestSent: true, httpStatuses, audioSeconds: seconds },
+        {
+          cacheHit,
+          requestSent: true,
+          httpStatuses,
+          audioSeconds: seconds,
+          deletedOwnedFiles: deleted,
+        },
       );
     }
     record.audioSeconds = seconds;
@@ -1404,17 +1522,19 @@ async function speak(
   }
 
   // No motion from speech: always disable audio-driven head wobble first.
+  const sentSoFar = !cacheHit || deleted > 0;
   if (ctx.signal?.aborted) {
     return await fail("cancelled", "Speak cancelled", {
       cacheHit,
-      requestSent: cacheHit ? false : true,
+      requestSent: sentSoFar,
       httpStatuses,
+      deletedOwnedFiles: deleted,
     });
   }
   try {
-    httpStatuses.push(
-      (await writeRequest(baseUrl, "POST", MediaRoutes.wobbleOff)).httpStatus,
-    );
+    const res = await writeRequest(baseUrl, "POST", MediaRoutes.wobbleOff);
+    if (res.httpStatus !== 200) throw new RouteError(res.httpStatus, "http");
+    httpStatuses.push(res.httpStatus);
   } catch (error) {
     const code = httpStatusOf(error);
     return await fail(
@@ -1429,25 +1549,27 @@ async function speak(
         cacheHit,
         requestSent: code === null ? null : true,
         httpStatuses: code === null ? httpStatuses : [...httpStatuses, code],
+        deletedOwnedFiles: deleted,
       },
     );
   }
 
-  // Play by our own owned name only.
+  // Play by our own owned name only; only HTTP 200 counts as accepted.
   if (ctx.signal?.aborted) {
     return await fail("cancelled", "Speak cancelled", {
       cacheHit,
       requestSent: true,
       httpStatuses,
+      deletedOwnedFiles: deleted,
     });
   }
   OwnedName.parse(name);
   try {
-    httpStatuses.push(
-      (await writeRequest(baseUrl, "POST", MediaRoutes.play, {
-        json: { file: name },
-      })).httpStatus,
-    );
+    const res = await writeRequest(baseUrl, "POST", MediaRoutes.play, {
+      json: { file: name },
+    });
+    if (res.httpStatus !== 200) throw new RouteError(res.httpStatus, "http");
+    httpStatuses.push(res.httpStatus);
   } catch (error) {
     const code = httpStatusOf(error);
     if (code === null) {
@@ -1458,49 +1580,37 @@ async function speak(
           cacheHit,
           requestSent: null,
           httpStatuses,
+          deletedOwnedFiles: deleted,
         },
       );
     }
-    if (cacheHit && code === 404) {
-      // The file is gone: drop the entry durably (the name is never reused).
-      await saveLedger({
-        ...ledger,
-        entries: ledger.entries.filter((e) => e.name !== name),
-      }).catch(() => {});
+    if (code === 404) {
+      // The file is gone: retire the name durably (fail closed).
+      try {
+        await saveLedger(retire([name]));
+      } catch {
+        return await fail(
+          "ledger-write-failed",
+          `Play failed (HTTP 404) and the sound ledger could not be updated`,
+          {
+            cacheHit,
+            requestSent: true,
+            httpStatuses: [...httpStatuses, code],
+            deletedOwnedFiles: deleted,
+          },
+        );
+      }
     }
     return await fail(
       cacheHit ? "play-failed" : "uploaded-not-played",
       `Play failed (HTTP ${code})`,
-      { cacheHit, requestSent: true, httpStatuses: [...httpStatuses, code] },
+      {
+        cacheHit,
+        requestSent: true,
+        httpStatuses: [...httpStatuses, code],
+        deletedOwnedFiles: deleted,
+      },
     );
-  }
-
-  // Keep at most maxOwnedFiles owned files; delete the oldest owned ones only.
-  let deleted = 0;
-  const owned = [...ledger.entries].sort((a, b) =>
-    a.uploadedAt.localeCompare(b.uploadedAt)
-  );
-  const surplus = owned.slice(
-    0,
-    Math.max(0, owned.length - SpeakLimits.maxOwnedFiles),
-  ).filter((e) => e.name !== name);
-  for (const old of surplus) {
-    try {
-      await writeRequest(
-        baseUrl,
-        "DELETE",
-        `${MediaRoutes.sounds}/${
-          encodeURIComponent(OwnedName.parse(old.name))
-        }`,
-      );
-      deleted++;
-      await saveLedger({
-        ...ledger,
-        entries: ledger.entries.filter((e) => e.name !== old.name),
-      });
-    } catch {
-      break;
-    }
   }
   return {
     dataHandles: [

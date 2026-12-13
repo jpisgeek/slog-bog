@@ -101,6 +101,10 @@ export function checkWav(bytes: Uint8Array): WavInfo {
   if (bytes.byteLength < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") {
     throw new Error("Synthesized audio is not a WAV file");
   }
+  // The RIFF length must match the file exactly.
+  if (view.getUint32(4, true) !== bytes.byteLength - 8) {
+    throw new Error("Synthesized audio has an inconsistent RIFF length");
+  }
   let offset = 12;
   let fmt:
     | { channels: number; rate: number; bits: number; format: number }
@@ -110,6 +114,10 @@ export function checkWav(bytes: Uint8Array): WavInfo {
     const id = tag(offset);
     const size = view.getUint32(offset + 4, true);
     const body = offset + 8;
+    // Every chunk must fit inside the file; nothing is clamped.
+    if (body + size > bytes.byteLength) {
+      throw new Error("Synthesized audio has a truncated chunk");
+    }
     if (id === "fmt " && size >= 16) {
       fmt = {
         format: view.getUint16(body, true),
@@ -118,7 +126,7 @@ export function checkWav(bytes: Uint8Array): WavInfo {
         bits: view.getUint16(body + 14, true),
       };
     } else if (id === "data") {
-      data = { start: body, size: Math.min(size, bytes.byteLength - body) };
+      data = { start: body, size };
       break;
     }
     offset = body + size + (size % 2);
@@ -135,7 +143,10 @@ export function checkWav(bytes: Uint8Array): WavInfo {
   if (fmt.rate < SpeechLimits.minRate || fmt.rate > SpeechLimits.maxRate) {
     throw new Error("Synthesized audio has an unsupported sample rate");
   }
-  const frames = Math.floor(data.size / (2 * fmt.channels));
+  if (data.size % (2 * fmt.channels) !== 0) {
+    throw new Error("Synthesized audio has an incomplete PCM frame");
+  }
+  const frames = data.size / (2 * fmt.channels);
   const seconds = frames / fmt.rate;
   if (seconds <= 0 || seconds > SpeechLimits.maxSeconds) {
     throw new Error("Synthesized audio is empty or too long");
@@ -209,6 +220,8 @@ export const Ledger = z.strictObject({
   salt: HexString(32),
   robotTag: HexString(64),
   entries: z.array(LedgerEntry).max(64),
+  // Names dropped from the ledger; never reused (newest kept).
+  retired: z.array(OwnedName).max(256).default([]),
 });
 export type Ledger = z.infer<typeof Ledger>;
 
@@ -225,6 +238,7 @@ export const SpeakLimits = Object.freeze({
   minIntervalSeconds: 15,
   perHour: 30,
   maxOwnedFiles: 20,
+  maxRetired: 256,
 });
 
 /** Check the budget at `now`; returns the budget to store, or throws. */

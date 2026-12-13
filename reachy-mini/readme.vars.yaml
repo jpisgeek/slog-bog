@@ -105,14 +105,18 @@ security: >-
   never moves the head (with motors enabled this can let small speech offsets
   settle). A ledger in Swamp data records which files this definition
   uploaded to the pinned robot, bound by a salted HMAC of the hardware_id
-  (never the value); cached phrases play without a new upload, at most 20
-  owned files are kept, and files the ledger does not own are never replaced
-  or deleted. Speak records hold the phrase key, voice, outcome (`played`,
+  (never the value); cached phrases play without a new upload. Before each
+  upload, owned files the robot no longer lists are retired, and the oldest
+  owned files are deleted so that at most 20 are kept (a delete answered 404
+  counts as already gone; any other failure stops before the upload). A
+  retired name is never reused. Files the ledger does not own are never
+  replaced or deleted. Speak records hold the phrase key, voice, outcome (`played`,
   `synthesis-failed`, `upload-failed`, `uploaded-not-played`, `play-failed`,
-  `wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`),
+  `wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`,
+  `cleanup-failed`),
   HTTP codes and duration, never the text or audio; nothing is replayed
-  automatically. `played` means the daemon accepted the sound, not that it
-  was heard. A device on the robot's network could replace an owned file
+  automatically. `played` means the daemon answered HTTP 200 (any other
+  answer is a failure); it means accepted, not proven heard. A device on the robot's network could replace an owned file
   before it plays; this sits inside the accepted address-plus-pin trust
   boundary.
 
