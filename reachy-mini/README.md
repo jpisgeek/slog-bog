@@ -147,13 +147,17 @@ against a narrow pattern and must match an allowlist entry. Every write stores
 an `action` record (`pending` before the request, then `sent`, `failed` or
 `cancelled`) with HTTP status codes only, never response bodies. A reply that
 does not have the expected shape (a move UUID, or an object of strings) makes
-the write `failed`, not `sent`. `requestSent` tells whether a request may have
-reached the robot: a `failed` record with `requestSent: true` means the robot
-may have acted, so read `status`. A run cancelled before its request is sent
-sends nothing (its pending record becomes `cancelled`). A request already sent
-is not abandoned; it finishes within its 5-second timeout. A `free` app lock or
-an idle daemon does not prove it is safe to move the robot: keep people and
-objects clear, as you would for any direct command.
+the write `failed`, not `sent`. `requestSent` is `false` when no request was
+sent, `true` when the daemon answered (so it got the request), and `null` when
+it is unknown (the connection failed or timed out after the request may have
+left). A `failed` record with `requestSent` `true` or `null` means the robot may
+have acted, so read `status`. The set_mode and stop replies share one shape, so
+their reply check cannot tell those two routes apart; a move UUID is read only
+from a move reply. A run cancelled before its request is sent sends nothing (its
+pending record becomes `cancelled`). A request already sent is not abandoned; it
+finishes within its 5-second timeout. A `free` app lock or an idle daemon does
+not prove it is safe to move the robot: keep people and objects clear, as you
+would for any direct command.
 
 **Plain HTTP is an explicit opt-in.** The Reachy Mini daemon serves plain HTTP
 only and has no authentication. A plain `http://` `baseUrl` to a host that is

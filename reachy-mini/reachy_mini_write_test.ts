@@ -584,7 +584,7 @@ Deno.test("a malformed POST reply is a failed write that may have acted", async 
   }
 });
 
-Deno.test("a refused connection is a failed write that was not sent", async () => {
+Deno.test("a refused connection is a failed write with requestSent unknown", async () => {
   const { ctx, writes } = context({
     writesEnabled: true,
     allowedWrites: ["move:wake_up"],
@@ -613,7 +613,7 @@ Deno.test("a refused connection is a failed write that was not sent", async () =
   }
   equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
     ["pending", false],
-    ["failed", false],
+    ["failed", null],
   ]);
 });
 
@@ -635,4 +635,112 @@ Deno.test("a partial stop failure records failed with each status and throws", a
   equal(writes.map((w) => w.data.outcome), ["pending", "failed"]);
   equal([...(writes[1].data.httpStatuses as number[])].sort(), [200, 404]);
   equal(writes[1].data.requestSent, true);
+});
+
+Deno.test("requestSent is unknown when a POST connection fails or times out", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["move:wake_up"],
+  });
+  const original = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (init?.method === "POST") {
+      return Promise.reject(new DOMException("timed out", "TimeoutError"));
+    }
+    return Promise.resolve(
+      Response.json(
+        (idle as Record<string, unknown>)[`GET ${url.pathname}`] ?? null,
+      ),
+    );
+  };
+  try {
+    await rejects(
+      model.methods.move.execute(
+        { action: "wake_up", approved: "move:wake_up" },
+        ctx,
+      ),
+      /may have acted/,
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+  equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+    ["pending", false],
+    ["failed", null],
+  ]);
+});
+
+Deno.test("moveStop: requestSent is unknown when every stop connection fails", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["moveStop"],
+  });
+  const original = globalThis.fetch;
+  globalThis.fetch = (_input, init) =>
+    init?.method === "POST"
+      ? Promise.reject(new TypeError("connection refused"))
+      : Promise.resolve(Response.json([{ uuid: uuidA }, { uuid: uuidB }]));
+  try {
+    await rejects(
+      model.methods.moveStop.execute({ approved: "moveStop" }, ctx),
+      /at least one stop request failed/,
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+  equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+    ["pending", false],
+    ["failed", null],
+  ]);
+});
+
+Deno.test("the rate limit refuses parseable but invalid timestamps", async () => {
+  const args = { action: "wake_up" as const, approved: "move:wake_up" };
+  for (const startedAt of ["2020", "2026-12-13", "Dec 13 2026", 1797000000]) {
+    const { ctx, writes } = context(
+      { writesEnabled: true, allowedWrites: ["move:wake_up"] },
+      { "action-move": { startedAt } },
+    );
+    await rejects(
+      withDaemon(idle, () => model.methods.move.execute(args, ctx)),
+      /no valid start time/,
+      String(startedAt),
+    );
+    equal(writes, []);
+  }
+});
+
+Deno.test("setMotorMode never records a move UUID, even from a UUID-shaped reply", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["setMotorMode:disabled"],
+  });
+  await rejects(
+    withDaemon({
+      ...idle,
+      "POST /api/motors/set_mode/disabled": { uuid: uuidA, extra: 1 },
+      "GET /api/motors/status": { mode: "disabled" },
+    }, () =>
+      model.methods.setMotorMode.execute(
+        { mode: "disabled", approved: "setMotorMode:disabled" },
+        ctx,
+      )),
+    /reply is malformed/,
+  );
+  equal(writes.at(-1)?.data.moveUuids, []);
+  const ok = context({
+    writesEnabled: true,
+    allowedWrites: ["setMotorMode:disabled"],
+  });
+  await withDaemon({
+    ...idle,
+    "POST /api/motors/set_mode/disabled": { uuid: uuidA },
+    "GET /api/motors/status": { mode: "disabled" },
+  }, () =>
+    model.methods.setMotorMode.execute(
+      { mode: "disabled", approved: "setMotorMode:disabled" },
+      ok.ctx,
+    ));
+  equal(ok.writes.at(-1)?.data.moveUuids, []);
 });

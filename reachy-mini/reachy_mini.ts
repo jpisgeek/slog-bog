@@ -445,9 +445,11 @@ export const Action = z.strictObject({
     "cancelled",
     "nothing-to-stop",
   ]),
-  // True once a request may have reached the robot. A failed record with
-  // requestSent true means the robot may have acted: read status.
-  requestSent: z.boolean(),
+  // false: no request was sent (proven, before the POST). true: the daemon
+  // answered, so it received the request. null: unknown (the connection
+  // failed or timed out; the request may have reached the robot). A failed
+  // record with requestSent true or null means the robot may have acted.
+  requestSent: z.boolean().nullable(),
   daemonState: DaemonState.nullable(),
   runningMovesBefore: z.number().int().min(0).nullable(),
   httpStatuses: z.array(z.number().int().min(100).max(599)).max(64),
@@ -594,9 +596,9 @@ async function checkInterval(ctx: WriteContext, instance: string, now: Date) {
     throw new GateError("Cannot read the last action record");
   }
   if (last === null) return;
-  const startedAt = typeof last.startedAt === "string"
-    ? Date.parse(last.startedAt)
-    : NaN;
+  // The same timestamp format the action schema writes; nothing looser.
+  const stamp = z.iso.datetime().safeParse(last.startedAt);
+  const startedAt = stamp.success ? Date.parse(stamp.data) : NaN;
   if (!Number.isFinite(startedAt)) {
     throw new GateError("The last action record has no valid start time");
   }
@@ -683,9 +685,9 @@ async function gatedWrite(
       Action.parse({
         ...base,
         outcome: "failed",
-        // A request was sent unless the connection itself failed.
-        requestSent:
-          !(error instanceof RouteError && error.problem === "network"),
+        // An HTTP status proves the daemon got the request. A failed or
+        // timed-out connection leaves it unknown.
+        requestSent: httpStatus === null ? null : true,
         httpStatuses: httpStatus === null ? [] : [httpStatus],
         finishedAt: new Date().toISOString(),
       }),
@@ -713,7 +715,10 @@ async function gatedWrite(
       `${opts.method} reply is malformed (HTTP ${reply.httpStatus}); the robot may have acted, read status`,
     );
   }
-  const uuid = pick(MoveUuid, reply.body)?.uuid;
+  // Only a move reply carries a move UUID. Other replies never set one.
+  const uuid = opts.method === "move"
+    ? pick(MoveUuid, reply.body)?.uuid
+    : undefined;
   let confirmedMotorMode: Action["confirmedMotorMode"] = null;
   if (opts.confirmMode) {
     const motors = await readRoute(baseUrl, StatusRoutes.motors).catch(
@@ -795,7 +800,9 @@ async function stopAll(ctx: WriteContext) {
     Action.parse({
       ...base,
       outcome: allSent ? "sent" : "failed",
-      requestSent: true,
+      // true if the daemon answered any stop request; unknown if every
+      // connection failed (a request may still have reached it).
+      requestSent: httpStatuses.length > 0 ? true : null,
       httpStatuses,
       finishedAt: new Date().toISOString(),
     }),

@@ -43,8 +43,9 @@ trade-offs below are accepted.
 2. **Partial reply checks.** Each reply must have the fields the daemon's
    OpenAPI requires for its route, with the right types. Extra fields are
    allowed and dropped. `backend_status` is checked as an object or null only;
-   its contents are not read or stored. A reply meant for another route is
-   refused.
+   its contents are not read or stored. A reply meant for another status route
+   is refused. For the write routes, see "Write methods": the set_mode and stop
+   replies share one shape.
 
 ## Write methods
 
@@ -65,4 +66,6 @@ check, but it still needs the gate, a successful read of the running moves and a
 stored pending record. App start (later) uses the daemon's atomic `no-evict`
 route. Every write stores an action record: pending before the request, then
 sent, failed or cancelled, with `requestSent` telling whether the robot may have
-acted. A reply without the expected shape is a failed write.
+acted. A reply without the expected shape is a failed write. The set_mode and
+stop replies share one shape (an object of strings), so their check cannot tell
+those two routes apart; a move UUID is read only from a move reply.
