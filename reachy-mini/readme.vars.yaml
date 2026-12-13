@@ -23,16 +23,22 @@ example: |
   #   writesEnabled: true
   #   allowedWrites: [setMotorMode:enabled, move:wake_up, move:goto_sleep,
   #                   setMotorMode:disabled, moveStop]
-  # Each run passes the same entry as its approval. Motors first: a move is
-  # refused while the motors are off.
+  # Each run passes the same entry as its approval. Watch the robot.
+  # 1. Motors first (a move is refused while the motors are off):
   #   swamp model method run robot setMotorMode --input mode=enabled \
   #     --input approved=setMotorMode:enabled
+  # 2. Wake up:
   #   swamp model method run robot move --input action=wake_up \
   #     --input approved=move:wake_up
+  # 3. Wait at least 60 s (one move per 60 s) and until the wake motion has
+  #    ended, then go to sleep:
   #   swamp model method run robot move --input action=goto_sleep \
   #     --input approved=move:goto_sleep
+  # 4. Wait until the sleep motion has ended (the daemon turns the motors off
+  #    at its end), then send the off switch and check status reads disabled:
   #   swamp model method run robot setMotorMode --input mode=disabled \
   #     --input approved=setMotorMode:disabled
+  #   swamp model method run robot status
 caveats: >-
   `baseUrl` must name the robot by numeric IP address: a loopback, private
   (RFC 1918), CGNAT (shared address space) or IPv6 unique-local address.
@@ -77,7 +83,12 @@ security: >-
   are off and then does nothing, because `wake_up` does not turn them on.
   `setMotorMode` with `mode=disabled` is the off switch: it skips the rate
   limit and the running-move check (it keeps the gate, the approval, the
-  daemon-state check, the action record and the mode confirmation). The
+  daemon-state check, the action record and the mode confirmation). Because
+  it skips the running-move check, sending it during a move (for example
+  during `goto_sleep`) cuts torque mid-motion; that is its purpose in an
+  emergency, not a normal step. `confirmedMotorMode` is read after the
+  request and only reports what the daemon says; software cannot guarantee
+  that torque is off. For a real emergency, switch the robot off. The
   rate limit fails closed: if the last action record cannot be read or has
   no valid start time, the write is refused. `moveStop` has a lighter gate
   (no rate limit, no daemon-state check), so a stop is not held back by

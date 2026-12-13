@@ -905,3 +905,49 @@ Deno.test("the off switch still needs the gate and approval", async () => {
     equal([calls, writes], [[], []]);
   }
 });
+
+Deno.test("setMotorMode enabled still refuses while a move is running", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["setMotorMode:enabled"],
+  });
+  let calls: Call[] = [];
+  await rejects(
+    withDaemon(
+      { ...idle, "GET /api/move/running": [{ uuid: uuidA }] },
+      () =>
+        model.methods.setMotorMode.execute(
+          { mode: "enabled", approved: "setMotorMode:enabled" },
+          ctx,
+        ),
+    ).catch((e) => {
+      calls = (e as { calls?: Call[] }).calls ?? [];
+      throw e;
+    }),
+    /A move is running/,
+  );
+  equal([onlyGets(calls), writes], [true, []]);
+});
+
+Deno.test("the off switch keeps the daemon-state check: a stopped daemon refuses", async () => {
+  const { ctx, writes } = context({
+    writesEnabled: true,
+    allowedWrites: ["setMotorMode:disabled"],
+  });
+  let calls: Call[] = [];
+  await rejects(
+    withDaemon(
+      { ...idle, "GET /api/daemon/status": { ...daemon, state: "stopped" } },
+      () =>
+        model.methods.setMotorMode.execute(
+          { mode: "disabled", approved: "setMotorMode:disabled" },
+          ctx,
+        ),
+    ).catch((e) => {
+      calls = (e as { calls?: Call[] }).calls ?? [];
+      throw e;
+    }),
+    /Daemon is not running/,
+  );
+  equal([onlyGets(calls), writes], [true, []]);
+});

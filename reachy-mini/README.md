@@ -93,16 +93,22 @@ globalArguments:
 #   writesEnabled: true
 #   allowedWrites: [setMotorMode:enabled, move:wake_up, move:goto_sleep,
 #                   setMotorMode:disabled, moveStop]
-# Each run passes the same entry as its approval. Motors first: a move is
-# refused while the motors are off.
+# Each run passes the same entry as its approval. Watch the robot.
+# 1. Motors first (a move is refused while the motors are off):
 #   swamp model method run robot setMotorMode --input mode=enabled \
 #     --input approved=setMotorMode:enabled
+# 2. Wake up:
 #   swamp model method run robot move --input action=wake_up \
 #     --input approved=move:wake_up
+# 3. Wait at least 60 s (one move per 60 s) and until the wake motion has
+#    ended, then go to sleep:
 #   swamp model method run robot move --input action=goto_sleep \
 #     --input approved=move:goto_sleep
+# 4. Wait until the sleep motion has ended (the daemon turns the motors off
+#    at its end), then send the off switch and check status reads disabled:
 #   swamp model method run robot setMotorMode --input mode=disabled \
 #     --input approved=setMotorMode:disabled
+#   swamp model method run robot status
 ```
 
 ## Caveats
@@ -149,35 +155,39 @@ most once per 60 seconds. `move` also refuses unless the motor status reads
 move while the motors are off and then does nothing, because `wake_up` does not
 turn them on. `setMotorMode` with `mode=disabled` is the off switch: it skips
 the rate limit and the running-move check (it keeps the gate, the approval, the
-daemon-state check, the action record and the mode confirmation). The rate limit
-fails closed: if the last action record cannot be read or has no valid start
-time, the write is refused. `moveStop` has a lighter gate (no rate limit, no
-daemon-state check), so a stop is not held back by them; it still needs the
-gate, a successful read of the running moves and a stored pending record. It
-stops only the moves the daemon lists as running, never a move named in an
-argument. Recorded-move names are checked against a narrow pattern and must
-match an allowlist entry. Every write stores an `action` record (`pending`
-before the request, then `sent`, `failed` or `cancelled`) with HTTP status codes
-only, never response bodies. A reply that does not have the expected shape (a
-move UUID, or an object of strings) makes the write `failed`, not `sent`.
-`requestSent` is `false` only when it is proven that no request was sent
-(cancelled before the POST, or nothing to stop), `true` when the daemon answered
-(so it got the request), and `null` when it is unknown: a pending record is
-`null`, and so is a write whose connection failed or timed out. If a run dies
-after its request, the stored record still says unknown. A `failed` record with
-`requestSent` `true` or `null` means the robot may have acted, so read `status`.
-The set_mode and stop replies share one shape, so their reply check cannot tell
-those two routes apart; a move UUID is read only from a move reply. A run
-cancelled before its request is sent sends nothing (its pending record becomes
-`cancelled`). A request already sent is not abandoned; it finishes within its
-5-second timeout. **Known limit: `sent` means accepted, not completed.** The
-daemon runs each move as a background task and answers at once with a move UUID;
-it reports completion or failure only to WebSocket listeners, and no route
-reports the state of one UUID. So a `move` record with `outcome: sent` means the
-daemon accepted the move, not that the robot finished it. Read `status`, or
-watch the robot. A `free` app lock or an idle daemon does not prove it is safe
-to move the robot: keep people and objects clear, as you would for any direct
-command.
+daemon-state check, the action record and the mode confirmation). Because it
+skips the running-move check, sending it during a move (for example during
+`goto_sleep`) cuts torque mid-motion; that is its purpose in an emergency, not a
+normal step. `confirmedMotorMode` is read after the request and only reports
+what the daemon says; software cannot guarantee that torque is off. For a real
+emergency, switch the robot off. The rate limit fails closed: if the last action
+record cannot be read or has no valid start time, the write is refused.
+`moveStop` has a lighter gate (no rate limit, no daemon-state check), so a stop
+is not held back by them; it still needs the gate, a successful read of the
+running moves and a stored pending record. It stops only the moves the daemon
+lists as running, never a move named in an argument. Recorded-move names are
+checked against a narrow pattern and must match an allowlist entry. Every write
+stores an `action` record (`pending` before the request, then `sent`, `failed`
+or `cancelled`) with HTTP status codes only, never response bodies. A reply that
+does not have the expected shape (a move UUID, or an object of strings) makes
+the write `failed`, not `sent`. `requestSent` is `false` only when it is proven
+that no request was sent (cancelled before the POST, or nothing to stop), `true`
+when the daemon answered (so it got the request), and `null` when it is unknown:
+a pending record is `null`, and so is a write whose connection failed or timed
+out. If a run dies after its request, the stored record still says unknown. A
+`failed` record with `requestSent` `true` or `null` means the robot may have
+acted, so read `status`. The set_mode and stop replies share one shape, so their
+reply check cannot tell those two routes apart; a move UUID is read only from a
+move reply. A run cancelled before its request is sent sends nothing (its
+pending record becomes `cancelled`). A request already sent is not abandoned; it
+finishes within its 5-second timeout. **Known limit: `sent` means accepted, not
+completed.** The daemon runs each move as a background task and answers at once
+with a move UUID; it reports completion or failure only to WebSocket listeners,
+and no route reports the state of one UUID. So a `move` record with
+`outcome: sent` means the daemon accepted the move, not that the robot finished
+it. Read `status`, or watch the robot. A `free` app lock or an idle daemon does
+not prove it is safe to move the robot: keep people and objects clear, as you
+would for any direct command.
 
 **Plain HTTP is an explicit opt-in.** The Reachy Mini daemon serves plain HTTP
 only and has no authentication. A plain `http://` `baseUrl` to a host that is
