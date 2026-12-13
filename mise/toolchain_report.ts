@@ -417,8 +417,8 @@ function isFilePath(p: string): boolean {
 
 /**
  * Lexical normalization: collapse repeated separators and resolve `.` and
- * `..`, so that /home//<name>/x and /home/x/../<name> match the home
- * patterns. A Windows path keeps its first separator style.
+ * `..`, so that a doubled separator or a `..` segment cannot hide the home
+ * directory from the home patterns. A Windows path keeps its first separator style.
  */
 export function normalizePath(p: string): string {
   const win = /^[A-Za-z]:[\\/]/.test(p);
