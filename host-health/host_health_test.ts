@@ -55,47 +55,60 @@ Deno.test("workspace entries must be one safe path segment", () => {
 
 Deno.test("each check writes its own record, named after the check", async () => {
   const dir = await Deno.realPath(await Deno.makeTempDir());
-  await Deno.writeTextFile(`${dir}/.swamp.yaml`, "x: 1\n");
-  const { written, c } = ctx({ hostLabel: "example-host" }, dir);
-  // memory and disk need --allow-sys, which CI does not grant; their rules are
-  // tested above. The record naming is shared by all three (save()).
-  for (const m of ["workspace"] as const) {
-    await model.methods[m].execute({} as Record<string, never>, c);
+  try {
+    await Deno.writeTextFile(`${dir}/.swamp.yaml`, "x: 1\n");
+    const { written, c } = ctx({ hostLabel: "example-host" }, dir);
+    // memory and disk need --allow-sys, which CI does not grant; their rules
+    // are tested above. The record naming is shared by all three (save()).
+    for (const m of ["workspace"] as const) {
+      await model.methods[m].execute({} as Record<string, never>, c);
+    }
+    assertEquals(written.map((w) => [w.spec, w.name]), [
+      ["summary", "workspace"],
+    ]);
+    for (const w of written) {
+      const s = SummarySchema.parse(w.data);
+      assertEquals(s.host, "example-host");
+    }
+    assertEquals(SummarySchema.parse(written[0].data).healthy, true);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
   }
-  assertEquals(written.map((w) => [w.spec, w.name]), [
-    ["summary", "workspace"],
-  ]);
-  for (const w of written) {
-    const s = SummarySchema.parse(w.data);
-    assertEquals(s.host, "example-host");
-  }
-  assertEquals(SummarySchema.parse(written[0].data).healthy, true);
 });
 
 Deno.test("workspace: a missing entry and a symlink are unhealthy", async () => {
   const dir = await Deno.realPath(await Deno.makeTempDir());
-  await Deno.symlink("/", `${dir}/link`);
-  const { written, c } = ctx({
-    hostLabel: "example-host",
-    workspaceEntries: [
-      { name: "absent", kind: "file" },
-      { name: "link", kind: "directory" },
-    ],
-  }, dir);
-  await model.methods.workspace.execute({} as Record<string, never>, c);
-  const s = SummarySchema.parse(written[0].data);
-  assertEquals(s.healthy, false);
-  assertEquals(s.facts, { expected: 2, present: 0, missing: 1, invalid: 1 });
+  try {
+    await Deno.symlink("/", `${dir}/link`);
+    const { written, c } = ctx({
+      hostLabel: "example-host",
+      workspaceEntries: [
+        { name: "absent", kind: "file" },
+        { name: "link", kind: "directory" },
+      ],
+    }, dir);
+    await model.methods.workspace.execute({} as Record<string, never>, c);
+    const s = SummarySchema.parse(written[0].data);
+    assertEquals(s.healthy, false);
+    assertEquals(s.facts, { expected: 2, present: 0, missing: 1, invalid: 1 });
+  } finally {
+    // Removes the symlink itself, never its target.
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("logs name the check and result, never the host or path", async () => {
   const dir = await Deno.makeTempDir();
-  const { c, logs } = ctx({ hostLabel: "example-host" }, dir);
-  await model.methods.workspace.execute({} as Record<string, never>, c);
-  const text = logs.join("\n");
-  assertEquals(text.includes("workspace"), true);
-  assertEquals(text.includes("example-host"), false);
-  assertEquals(text.includes(dir), false);
+  try {
+    const { c, logs } = ctx({ hostLabel: "example-host" }, dir);
+    await model.methods.workspace.execute({} as Record<string, never>, c);
+    const text = logs.join("\n");
+    assertEquals(text.includes("workspace"), true);
+    assertEquals(text.includes("example-host"), false);
+    assertEquals(text.includes(dir), false);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("memory: a reading below the floor is unhealthy; a failed read names no detail", async () => {

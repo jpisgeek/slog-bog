@@ -572,3 +572,31 @@ Deno.test("after a clock step back the projection anchors on the current version
   ).checks[1];
   assert(short.projection !== null, "2 hours of range is enough");
 });
+
+Deno.test("a check whose method failed this run is not reported as healthy now", () => {
+  const failed = { ...RUN, methodName: "disk", executionStatus: "failed" };
+  const out = buildHistory(FALLING, DEFAULTS, failed, {});
+  const d = out.checks[1];
+  assertEquals([d.failedThisRun, d.current!.healthy], [true, true]);
+  assertEquals(out.healthy, null);
+  const md = renderHistory(out);
+  assertStringIncludes(md, "Healthy now: unknown");
+  assertStringIncludes(md, "(method failed this run)");
+  assert(out.warnings.some((w) => w.includes("disk method failed this run")));
+  // Another known unhealthy check still makes the host unhealthy.
+  const mixed = buildHistory(
+    [...FALLING, workspace(1, 1)],
+    DEFAULTS,
+    failed,
+    {},
+  );
+  assertEquals(mixed.healthy, false);
+  // A failed method that is not a check name marks no check.
+  const other = buildHistory(FALLING, DEFAULTS, {
+    ...RUN,
+    methodName: "other",
+    executionStatus: "failed",
+  }, {});
+  assertEquals(other.checks[1].failedThisRun, false);
+  assertEquals(other.healthy, true);
+});

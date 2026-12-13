@@ -135,6 +135,9 @@ const CheckResult = z.object({
   currentIsLatest: z.boolean().describe(
     "false when the latest stored version could not be read or did not parse, so current is an older sample.",
   ),
+  failedThisRun: z.boolean().describe(
+    "true when this check's method ran and failed, so its latest record predates the run and health now is unknown.",
+  ),
   span: z.object({
     from: z.string().nullable(),
     to: z.string().nullable(),
@@ -194,7 +197,7 @@ export const OutputSchema = z.object({
   ),
   warnings: z.array(z.string()),
   healthy: z.boolean().nullable().describe(
-    "true when every recorded check is healthy in its latest version; false when one is not; null when none is recorded or a latest version could not be read.",
+    "true when every stored check is healthy in its latest version; false when a known check is not; null when none is stored, a latest version could not be read, or a check's method failed this run.",
   ),
   hosts: z.array(z.string()).describe(
     "Distinct recorded hosts; empty unless host=show. More than one means the label changed.",
@@ -535,6 +538,8 @@ export function buildHistory(
       currentIsLatest: reads[check] === undefined
         ? series.length > 0
         : last?.version === reads[check]!.latestVersion,
+      failedThisRun: run.executionStatus === "failed" &&
+        run.methodName === check,
       span: {
         from: fromAt,
         to: toAt,
@@ -555,7 +560,7 @@ export function buildHistory(
   // A check is known when its latest stored version was read. An older
   // sample never stands in for "now".
   const stored = out.checks.filter((c) => c.stored);
-  const known = stored.filter((c) => c.currentIsLatest);
+  const known = stored.filter((c) => c.currentIsLatest && !c.failedThisRun);
   out.healthy = known.some((c) => !c.current!.healthy)
     ? false
     : stored.length && known.length === stored.length
@@ -569,6 +574,10 @@ export function buildHistory(
     } else if (!c.recorded) {
       out.warnings.push(
         `A ${c.check} record is stored, but no version in the window could be read.`,
+      );
+    } else if (c.failedThisRun) {
+      out.warnings.push(
+        `The ${c.check} method failed this run; its latest record predates the run and health now is unknown.`,
       );
     } else if (!c.currentIsLatest) {
       out.warnings.push(
@@ -694,7 +703,11 @@ export function renderHistory(out: Output): string {
         c.check,
         c.current
           ? yesNo(c.current.healthy) +
-            (c.currentIsLatest ? "" : " (older sample)")
+            (c.failedThisRun
+              ? " (method failed this run)"
+              : c.currentIsLatest
+              ? ""
+              : " (older sample)")
           : c.stored
           ? "stored, unreadable"
           : "not recorded",
