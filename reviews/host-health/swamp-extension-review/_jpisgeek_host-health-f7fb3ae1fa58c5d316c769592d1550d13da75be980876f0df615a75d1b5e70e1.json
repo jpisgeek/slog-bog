@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/host-health",
+  "version": "2026.12.13.1",
+  "reviewedAt": "2026-12-13T04:46:24Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "No credentials are required. The report hides host and definition names by default. README documents the accepted hostname storage behavior."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "All three methods use structured entry and result logs. Logs omit host names, paths and observation facts."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "R1\u2013R3 findings are fixed. history_report.ts:545\u2013575 handles failed checks with or without prior records. host_health.ts:170\u2013179 distinguishes memory and uptime failures before writing."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "history_report_test.ts:576\u2013615 covers both failed-check regressions. host_health_test.ts:140\u2013153 verifies the uptime-specific error and zero writes. Tests also cover thresholds, unreadable records, projections and redaction. Reviewed statically without executing tests."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Each successful observation writes one version under a stable name. Failed probes produce no partial observation. The report distinguishes missing, unreadable and failed checks."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "na",
+      "note": "The extension makes no external HTTP or provider API calls."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "R1 and R2 cleanup findings are fixed. All three temporary directory tests use finally, with realPath inside try. History reads are bounded and check cancellation."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "The manifest, README, license, examples and test fixtures contain no private infrastructure identifiers. The README explains how hostLabel prevents hostname storage."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Mechanical verification passed. All three writers populate exactly five summary fields: checkedAt, host, check, healthy and facts. Strict schemas validate observations and settings. No placeholder fields or silent method truncation found."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "The summary spec declares a seven-day lifetime and garbageCollection of 48. The report limits its window to 48 versions per check and discloses omitted Markdown rows."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The model observes host conditions and manages no external resource lifecycle."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "na",
+      "note": "The methods perform read-only host observations and make no external mutations."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "Mechanical verification passed. Memory, disk and workspace share the summary spec and write distinct instance names through save(). All use the same validated record shape."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "Model methods require no stored-state reads. The report uses its supplied dataRepository, filters active summary resources and validates stored content against SummarySchema."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "The manifest and model agree on 2026.12.13.1. The matching no-op upgrade preserves existing arguments. This static verdict covers only commit a47b67aacc98512e7daeb61178d11cf3854ba61e. No runtime, smoke, dry-run or publication checks were performed. This is not shipping approval."
+    }
+  ]
+}
