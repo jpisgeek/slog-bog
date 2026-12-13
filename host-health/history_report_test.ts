@@ -1,0 +1,399 @@
+import {
+  assert,
+  assertAlmostEquals,
+  assertEquals,
+  assertStringIncludes,
+} from "jsr:@std/assert@1.0.19";
+import { z } from "npm:zod@4";
+import {
+  buildHistory,
+  cell,
+  type HistoryContext,
+  humanBytes,
+  humanSeconds,
+  OptionsSchema,
+  OutputSchema,
+  parseOptions,
+  renderHistory,
+  report,
+  slope,
+  type StoredVersion,
+  unitOf,
+} from "./history_report.ts";
+import { model } from "./host_health.ts";
+
+const RUN = {
+  modelType: "@jpisgeek/host-health",
+  modelName: "health",
+  methodName: "disk",
+  executionStatus: "succeeded",
+  generatedAt: "2026-12-13T00:00:00.000Z",
+};
+const GiB = 1024 ** 3;
+const HOUR = 3_600_000;
+const T0 = Date.parse("2026-12-12T00:00:00.000Z");
+
+function disk(i: number, availableGiB: number, healthy = true): StoredVersion {
+  return {
+    check: "disk",
+    version: i,
+    createdAt: new Date(T0 + i * HOUR).toISOString(),
+    content: {
+      checkedAt: new Date(T0 + i * HOUR).toISOString(),
+      host: "example-host",
+      check: "disk",
+      healthy,
+      facts: { totalBytes: 100 * GiB, availableBytes: availableGiB * GiB },
+    },
+  };
+}
+
+function memory(i: number): StoredVersion {
+  return {
+    check: "memory",
+    version: i,
+    createdAt: null,
+    content: {
+      checkedAt: new Date(T0 + i * HOUR).toISOString(),
+      host: "example-host",
+      check: "memory",
+      healthy: true,
+      facts: {
+        totalBytes: 16 * GiB,
+        availableBytes: 8 * GiB,
+        uptimeSeconds: 3600 * i,
+      },
+    },
+  };
+}
+
+function workspace(i: number, missing: number): StoredVersion {
+  return {
+    check: "workspace",
+    version: i,
+    createdAt: null,
+    content: {
+      checkedAt: new Date(T0 + i * HOUR).toISOString(),
+      host: "example-host",
+      check: "workspace",
+      healthy: missing === 0,
+      facts: { expected: 2, present: 2 - missing, missing, invalid: 0 },
+    },
+  };
+}
+
+const DEFAULTS = parseOptions({}).options;
+// Disk falls 1 GiB an hour from 50 GiB; threshold 10 GiB (the default).
+const FALLING = [1, 2, 3, 4, 5].map((i) => disk(i, 51 - i));
+
+Deno.test("output parses against the published output schema", () => {
+  const out = buildHistory(
+    [...FALLING, memory(1), memory(2), workspace(1, 0)],
+    DEFAULTS,
+    RUN,
+    {},
+  );
+  OutputSchema.parse(out);
+  assertEquals(out.schema, "@jpisgeek/host-health/history");
+  assertEquals(out.schemaVersion, 1);
+  assertEquals(out.checks.map((c) => c.check), ["memory", "disk", "workspace"]);
+  assertEquals(out.healthy, true);
+});
+
+Deno.test("trends carry units, change and change per day", () => {
+  const out = buildHistory(FALLING, DEFAULTS, RUN, {});
+  const d = out.checks.find((c) => c.check === "disk")!;
+  assertEquals(d.samples, 5);
+  assertEquals(d.span.seconds, 4 * 3600);
+  const avail = d.trends.find((t) => t.fact === "availableBytes")!;
+  assertEquals(avail.unit, "bytes");
+  assertEquals(avail.first, 50 * GiB);
+  assertEquals(avail.latest, 46 * GiB);
+  assertEquals(avail.min, 46 * GiB);
+  assertEquals(avail.change, -4 * GiB);
+  assertAlmostEquals(avail.changePerDay!, -24 * GiB, 1);
+  const frac = d.trends.find((t) => t.fact === "availableFraction")!;
+  assertEquals([frac.unit, frac.derived], ["fraction", true]);
+  assertAlmostEquals(frac.latest, 0.46, 1e-9);
+});
+
+Deno.test("projection reaches the configured threshold on a falling series", () => {
+  const out = buildHistory(FALLING, DEFAULTS, RUN, {});
+  const p = out.checks.find((c) => c.check === "disk")!.projection!;
+  assertEquals(p.thresholdBytes, 10 * GiB);
+  assertAlmostEquals(p.bytesPerDay, -24 * GiB, 1);
+  // 46 GiB left above 10 GiB at 1 GiB/hour = 36 hours = 1.5 days.
+  assertAlmostEquals(p.daysToThreshold!, 1.5, 1e-9);
+  assertEquals(
+    p.reachesThresholdAt,
+    new Date(T0 + 5 * HOUR + 36 * HOUR).toISOString(),
+  );
+  assert(out.warnings.some((w) => w.includes("under 7 days")));
+  const custom = buildHistory(FALLING, DEFAULTS, RUN, {
+    diskMinAvailableBytes: 40 * GiB,
+  });
+  assertAlmostEquals(
+    custom.checks.find((c) => c.check === "disk")!.projection!
+      .daysToThreshold!,
+    0.25,
+    1e-9,
+  );
+});
+
+Deno.test("a rising or flat series has no threshold date; few samples, no projection", () => {
+  const rising = [1, 2, 3].map((i) => disk(i, 40 + i));
+  const p = buildHistory(rising, DEFAULTS, RUN, {}).checks[1].projection!;
+  assertEquals([p.reachesThresholdAt, p.daysToThreshold], [null, null]);
+  assert(p.bytesPerDay > 0);
+  const two = buildHistory(FALLING.slice(0, 2), DEFAULTS, RUN, {});
+  assertEquals(two.checks[1].projection, null);
+  const ws = buildHistory([workspace(1, 0)], DEFAULTS, RUN, {});
+  assertEquals(ws.checks[2].projection, null, "workspace has no bytes");
+});
+
+Deno.test("healthy share and last times count every sample", () => {
+  const series = [disk(1, 50), disk(2, 5, false), disk(3, 50)];
+  const d = buildHistory(series, DEFAULTS, RUN, {}).checks[1];
+  assertEquals([d.healthyCount, d.unhealthyCount], [2, 1]);
+  assertAlmostEquals(d.healthyShare!, 2 / 3, 1e-12);
+  assertEquals(d.lastUnhealthyAt, new Date(T0 + 2 * HOUR).toISOString());
+  assertEquals(d.lastHealthyAt, new Date(T0 + 3 * HOUR).toISOString());
+  assertEquals(d.current!.healthy, true);
+});
+
+Deno.test("unhealthy now, unrecorded checks and missing versions are warnings, not errors", () => {
+  const out = buildHistory(
+    [workspace(1, 1)],
+    DEFAULTS,
+    RUN,
+    {},
+    [],
+    { workspace: 3 },
+  );
+  assertEquals(out.healthy, false);
+  assertEquals(out.checks[0].recorded, false);
+  assertEquals(out.checks[0].current, null);
+  assertEquals(out.checks[2].missingVersions, 3);
+  assert(out.warnings.some((w) => w.includes("No memory record")));
+  assert(out.warnings.some((w) => w.includes("workspace is unhealthy now")));
+  const none = buildHistory([], DEFAULTS, RUN, {});
+  assertEquals(none.healthy, null);
+  OutputSchema.parse(none);
+});
+
+Deno.test("the host is hidden unless asked for", () => {
+  const hidden = buildHistory(FALLING, DEFAULTS, RUN, {});
+  const text = JSON.stringify(hidden) + renderHistory(hidden);
+  assert(!text.includes("example-host"));
+  assertEquals(hidden.hosts, []);
+  const shown = buildHistory(
+    FALLING,
+    parseOptions({ "host-health.report.host": "show" }).options,
+    RUN,
+    {},
+  );
+  assertEquals(shown.hosts, ["example-host"]);
+  assertEquals(shown.checks[1].current!.host, "example-host");
+  assertStringIncludes(renderHistory(shown), "example-host");
+});
+
+Deno.test("invalid stored versions are counted, never quoted", () => {
+  const out = buildHistory(
+    [...FALLING, {
+      check: "disk",
+      version: 9,
+      createdAt: null,
+      content: { token: "hunter2" },
+    }, {
+      check: "disk",
+      version: 10,
+      createdAt: null,
+      content: { ...(disk(10, 1).content as object), check: "memory" },
+    }],
+    DEFAULTS,
+    RUN,
+    {},
+  );
+  assertEquals(out.checks[1].samples, 5);
+  assert(out.warnings.some((w) => w.includes("2 stored version(s)")));
+  assert(!JSON.stringify(out).includes("hunter2"));
+});
+
+Deno.test("bad options warn and fall back; inherited names are unknown", () => {
+  const { options, warnings } = parseOptions({
+    "host-health.report.window": "99",
+    "host-health.report.host": "maybe",
+    "host-health.report.sections": "series,nope",
+    "host-health.report.constructor": "x",
+  });
+  assertEquals(options.window, 48);
+  assertEquals(options.host, "hide");
+  assertEquals(options.sections, "current,trend,series");
+  assertEquals(warnings.length, 4);
+  const ok = parseOptions({
+    "host-health.report.window": "6",
+    "host-health.report.sections": "trend",
+  });
+  assertEquals([ok.options.window, ok.options.sections], [6, "trend"]);
+  assertEquals(ok.warnings, []);
+});
+
+Deno.test("thresholds come from the model's global arguments", () => {
+  const out = buildHistory(FALLING, DEFAULTS, RUN, {
+    memoryMinAvailableBytes: 1,
+  });
+  assertEquals(out.thresholds, {
+    memoryMinAvailableBytes: 1,
+    diskMinAvailableBytes: 10 * GiB,
+    diskMinAvailableFraction: 0.05,
+  });
+  const bad = buildHistory(FALLING, DEFAULTS, RUN, { nope: true });
+  assertEquals(bad.thresholds, null);
+  assertEquals(bad.checks[1].projection, null);
+  assert(bad.warnings.some((w) => w.includes("do not parse")));
+});
+
+Deno.test("another model type gives an inapplicable report", () => {
+  const out = buildHistory([], DEFAULTS, { ...RUN, modelType: "x/y" }, {});
+  assertEquals(out.applicable, false);
+  OutputSchema.parse(out);
+});
+
+Deno.test("markdown: sections, humane units, row cap, escaping", () => {
+  const out = buildHistory(
+    [...FALLING, memory(1)],
+    parseOptions({ "host-health.report.maxRows": "2" }).options,
+    RUN,
+    {},
+  );
+  const md = renderHistory(out);
+  for (
+    const h of [
+      "## Current",
+      "## Trend",
+      "## Series: disk",
+      "## Series: memory",
+    ]
+  ) assertStringIncludes(md, h);
+  assertStringIncludes(md, "46.00 GiB");
+  assertStringIncludes(md, "3 older row(s) in the JSON output");
+  assertEquals(out.checks[1].series.length, 5, "JSON keeps every sample");
+  assertEquals(humanBytes(512), "512 B");
+  assertEquals(humanBytes(-1.5 * GiB), "−1.50 GiB");
+  assertEquals(humanSeconds(90061), "1d 1h");
+  assertEquals(unitOf("uptimeSeconds"), "seconds");
+  assertEquals(unitOf("missing"), "count");
+  assertEquals(cell("a|b [x](y)"), "a\\|b \\[x\\](y)");
+  const only = renderHistory(
+    buildHistory(
+      FALLING,
+      parseOptions({ "host-health.report.sections": "trend" }).options,
+      RUN,
+      {},
+    ),
+  );
+  assert(!only.includes("## Current"));
+  assertStringIncludes(only, "## Trend");
+});
+
+Deno.test("slope is least squares and null without spread", () => {
+  assertEquals(slope([[0, 0], [1, 2], [2, 4]]), 2);
+  assertEquals(slope([[1, 5], [1, 7]]), null);
+  assertEquals(slope([[1, 5]]), null);
+});
+
+Deno.test("execute reads up to window versions per check, newest first", async () => {
+  const enc = new TextEncoder();
+  const store = new Map<string, Uint8Array>();
+  for (const v of FALLING) {
+    store.set(`disk@${v.version}`, enc.encode(JSON.stringify(v.content)));
+  }
+  store.set("memory@1", enc.encode(JSON.stringify(memory(1).content)));
+  const reads: string[] = [];
+  const ctx: HistoryContext = {
+    modelType: { toString: () => "@jpisgeek/host-health" },
+    modelId: "id",
+    definition: {
+      name: "health",
+      tags: { "host-health.report.window": "3" },
+    },
+    globalArgs: {},
+    methodName: "disk",
+    executionStatus: "succeeded",
+    dataRepository: {
+      findAllForModel: () =>
+        Promise.resolve<
+          Awaited<
+            ReturnType<HistoryContext["dataRepository"]["findAllForModel"]>
+          >
+        >([
+          {
+            name: "disk",
+            version: 5,
+            tags: { type: "resource", specName: "summary" },
+          },
+          {
+            name: "memory",
+            version: 2,
+            tags: { type: "resource", specName: "summary" },
+          },
+          { name: "report-x", version: 1, tags: { type: "report" } },
+        ]),
+      findByName: (_t, _i, name, version) =>
+        Promise.resolve({
+          createdAt: new Date(T0 + (version ?? 0) * HOUR + (name.length)),
+        }),
+      getContent: (_t, _i, name, version) => {
+        reads.push(`${name}@${version}`);
+        if (name === "memory" && version === 2) {
+          return Promise.reject(new Error("collected"));
+        }
+        return Promise.resolve(store.get(`${name}@${version}`) ?? null);
+      },
+    },
+  };
+  const result = await report.execute(ctx);
+  OutputSchema.parse(result.json);
+  assertEquals(reads, ["memory@2", "memory@1", "disk@5", "disk@4", "disk@3"]);
+  const d = result.json.checks.find((c) => c.check === "disk")!;
+  assertEquals(d.series.map((s) => s.version), [3, 4, 5]);
+  assert(d.series[0].createdAt);
+  const m = result.json.checks.find((c) => c.check === "memory")!;
+  assertEquals([m.samples, m.missingVersions], [1, 1]);
+  assertEquals(result.json.checks[2].recorded, false);
+  assertStringIncludes(result.markdown, "# Host health history");
+});
+
+Deno.test("the model lists the report as a type default and versions agree", async () => {
+  assertEquals(
+    (model as unknown as { reports: string[] }).reports,
+    [report.name],
+  );
+  const manifest = await Deno.readTextFile(
+    new URL("./manifest.yaml", import.meta.url),
+  );
+  assertStringIncludes(manifest, "- history_report.ts");
+  assertStringIncludes(manifest, `version: ${model.version}`);
+  for (const schema of [OptionsSchema, OutputSchema]) {
+    const json = z.toJSONSchema(schema, { io: "input" });
+    assertEquals((json as { type?: string }).type, "object");
+  }
+});
+
+Deno.test("no rate or projection over a span under an hour", () => {
+  const quick = [1, 2, 3].map((i) => ({
+    ...disk(i, 50 - i),
+    content: {
+      ...(disk(i, 50 - i).content as Record<string, unknown>),
+      checkedAt: new Date(T0 + i * 1000).toISOString(),
+    },
+  }));
+  const d = buildHistory(quick, DEFAULTS, RUN, {}).checks[1];
+  assertEquals(d.projection, null);
+  assertEquals(
+    d.trends.find((t) => t.fact === "availableBytes")!.changePerDay,
+    null,
+  );
+  const md = renderHistory(buildHistory(quick, DEFAULTS, RUN, {}));
+  assert(!md.includes("-0.0%"));
+});

@@ -122,7 +122,9 @@ async function save(ctx: Context, value: Omit<Summary, "host">) {
 /** The @jpisgeek/host-health model type. */
 export const model = {
   type: "@jpisgeek/host-health",
-  version: "2026.12.12.1",
+  version: "2026.12.13.1",
+  /** Model-scope report that runs after each method; skip with --skip-report. */
+  reports: ["@jpisgeek/host-health/history"],
   description:
     "Bounded health observations of the executing host: memory, the repository volume's free space, and expected top-level repository entries. No network probes, file contents or directory scans.",
   globalArguments: GlobalArgsSchema,
@@ -134,6 +136,14 @@ export const model = {
     {
       toVersion: "2026.12.12.1",
       description: "No-op: method arguments accept global arguments",
+      upgradeAttributes: (
+        old: Record<string, unknown>,
+      ): Record<string, unknown> => old,
+    },
+    {
+      toVersion: "2026.12.13.1",
+      description:
+        "No-op: adds the @jpisgeek/host-health/history report as a type default",
       upgradeAttributes: (
         old: Record<string, unknown>,
       ): Record<string, unknown> => old,

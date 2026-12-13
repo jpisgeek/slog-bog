@@ -1,0 +1,824 @@
+/**
+ * `@jpisgeek/host-health/history` — host health now and over the retained window.
+ *
+ * `@jpisgeek/host-health` writes one `summary` record per check (`memory`,
+ * `disk`, `workspace`) and keeps up to 48 versions of each for 7 days. This
+ * model-scope report reads the latest version of each check and up to
+ * `window` earlier versions, and shows for each check:
+ *
+ * - the current state and every fact, with units,
+ * - the trend of every numeric fact: first, latest, minimum, maximum, mean and
+ *   change over the window,
+ * - the healthy share and the last healthy and unhealthy times,
+ * - for disk and memory, the available fraction and a linear projection of
+ *   when available bytes reach the configured threshold,
+ * - the full series, oldest first.
+ *
+ * Options come from definition tags with the prefix `host-health.report.` (see
+ * {@link OptionsSchema}). A bad value gives a warning and the default; it never
+ * fails the report. The JSON output follows {@link OutputSchema}; the markdown
+ * can be capped, the JSON never is. The host name is hidden unless asked for.
+ *
+ * Cost: local datastore reads only, at most 3 × `window` records.
+ *
+ * @module
+ */
+import { z } from "npm:zod@4";
+import { GlobalArgsSchema } from "./host_health.ts";
+
+/** Registered report name. */
+export const REPORT_NAME = "@jpisgeek/host-health/history";
+
+/** Major version of the JSON output. A field is never removed or retyped within one. */
+export const SCHEMA_VERSION = 1;
+
+/** Definition tag prefix that carries the report options. */
+export const OPTION_PREFIX = "host-health.report.";
+
+/** The checks, in output order. */
+export const CHECKS = ["memory", "disk", "workspace"] as const;
+
+/** The markdown sections, in output order. */
+export const SECTIONS = ["current", "trend", "series"] as const;
+
+/** Report options, read from definition tags `host-health.report.<option>`. */
+export const OptionsSchema = z.object({
+  window: z.coerce.number().int().min(1).max(48).default(48).describe(
+    "Versions to read per check, latest first. The model keeps at most 48 for 7 days.",
+  ),
+  host: z.enum(["hide", "show"]).default("hide").describe(
+    "The recorded host name. hide sets it to null in the JSON and the markdown.",
+  ),
+  maxRows: z.coerce.number().int().min(1).max(1000).default(48).describe(
+    "Row cap for each markdown series table. The JSON is never truncated.",
+  ),
+  sections: z.string().default(SECTIONS.join(",")).describe(
+    "Comma list of markdown sections: current, trend, series. The JSON always holds every section.",
+  ),
+});
+
+/** Parsed report options. */
+export type Options = z.infer<typeof OptionsSchema>;
+
+const Unit = z.enum(["bytes", "seconds", "count", "fraction"]);
+
+const Sample = z.object({
+  version: z.number().int().describe("Stored record version."),
+  createdAt: z.string().nullable().describe(
+    "When this version was written (ISO 8601 UTC).",
+  ),
+  checkedAt: z.string().describe("When the check ran (ISO 8601 UTC)."),
+  host: z.string().nullable().describe("Recorded host; null unless host=show."),
+  healthy: z.boolean(),
+  facts: z.record(z.string(), z.union([z.number(), z.boolean()])).describe(
+    "Every fact the check recorded, as stored.",
+  ),
+  availableFraction: z.number().nullable().describe(
+    "Derived: availableBytes / totalBytes for memory and disk; else null.",
+  ),
+});
+
+const FactTrend = z.object({
+  fact: z.string().describe("Fact name, or availableFraction (derived)."),
+  unit: Unit,
+  derived: z.boolean().describe("true when the report computed the value."),
+  samples: z.number().int(),
+  first: z.number(),
+  latest: z.number(),
+  min: z.number(),
+  max: z.number(),
+  mean: z.number(),
+  change: z.number().describe("latest − first."),
+  changePerDay: z.number().nullable().describe(
+    "change divided by the window span in days; null for a span under MIN_SPAN_SECONDS.",
+  ),
+});
+
+const Projection = z.object({
+  fact: z.literal("availableBytes"),
+  thresholdBytes: z.number().describe(
+    "The model's memoryMinAvailableBytes or diskMinAvailableBytes.",
+  ),
+  bytesPerDay: z.number().describe(
+    "Linear least-squares slope over the window.",
+  ),
+  reachesThresholdAt: z.string().nullable().describe(
+    "When availableBytes reaches the threshold at this slope (ISO 8601 UTC); null when it is not falling.",
+  ),
+  daysToThreshold: z.number().nullable(),
+  method: z.literal("linear-least-squares"),
+});
+
+const CheckResult = z.object({
+  check: z.enum(CHECKS),
+  recorded: z.boolean().describe(
+    "false when no record of this check is stored.",
+  ),
+  samples: z.number().int(),
+  missingVersions: z.number().int().describe(
+    "Versions in the window that are gone (lifetime or garbage collection).",
+  ),
+  span: z.object({
+    from: z.string().nullable(),
+    to: z.string().nullable(),
+    seconds: z.number().nullable(),
+  }).describe("checkedAt of the oldest and newest sample."),
+  current: Sample.nullable().describe("The latest sample."),
+  healthyCount: z.number().int(),
+  unhealthyCount: z.number().int(),
+  healthyShare: z.number().nullable().describe(
+    "healthyCount / samples, 0 to 1; null with no samples.",
+  ),
+  lastHealthyAt: z.string().nullable(),
+  lastUnhealthyAt: z.string().nullable(),
+  trends: z.array(FactTrend).describe("One entry per numeric fact."),
+  projection: Projection.nullable().describe(
+    "memory and disk only; null with fewer than 3 samples or a span under MIN_SPAN_SECONDS.",
+  ),
+  series: z.array(Sample).describe("Every sample read, oldest first."),
+});
+
+/** The JSON output, schema version 1. */
+export const OutputSchema = z.object({
+  schema: z.literal(REPORT_NAME).describe("Report name."),
+  schemaVersion: z.literal(SCHEMA_VERSION).describe(
+    "Major version of this JSON shape.",
+  ),
+  generatedAt: z.string().describe("When the report ran (ISO 8601 UTC)."),
+  applicable: z.boolean().describe(
+    "false when the report ran on a model that is not @jpisgeek/host-health.",
+  ),
+  source: z.object({
+    modelType: z.string(),
+    modelName: z.string().nullable(),
+    methodName: z.string().nullable(),
+    executionStatus: z.string().nullable(),
+  }),
+  options: z.object({
+    window: z.number().int(),
+    host: z.string(),
+    maxRows: z.number().int(),
+    sections: z.array(z.string()),
+  }).describe("Options in effect, after defaults."),
+  thresholds: z.object({
+    memoryMinAvailableBytes: z.number(),
+    diskMinAvailableBytes: z.number(),
+    diskMinAvailableFraction: z.number(),
+  }).nullable().describe(
+    "The model's thresholds, as configured; null when they do not parse.",
+  ),
+  warnings: z.array(z.string()),
+  healthy: z.boolean().nullable().describe(
+    "true when every recorded check is healthy now; null when none is recorded.",
+  ),
+  hosts: z.array(z.string()).describe(
+    "Distinct recorded hosts; empty unless host=show. More than one means the label changed.",
+  ),
+  checks: z.array(CheckResult),
+});
+
+/** The JSON output. */
+export type Output = z.infer<typeof OutputSchema>;
+type SampleT = z.infer<typeof Sample>;
+type CheckT = z.infer<typeof CheckResult>;
+type Thresholds = NonNullable<Output["thresholds"]>;
+
+/** One stored record version, as the report reads it. */
+export interface StoredVersion {
+  /** Check name (the record name). */
+  check: string;
+  /** Stored record version. */
+  version: number;
+  /** When this version was written. */
+  createdAt: string | null;
+  /** Parsed JSON content, or undefined when it did not parse. */
+  content: unknown;
+}
+
+/** Facts about the run that triggered the report. */
+export interface RunFacts {
+  /** The model type of the instance. */
+  modelType: string;
+  /** Definition name. */
+  modelName: string | null;
+  /** Method that ran. */
+  methodName: string | null;
+  /** succeeded or failed. */
+  executionStatus: string | null;
+  /** Report time, ISO 8601 UTC. */
+  generatedAt: string;
+}
+
+type OptionKey = keyof Options;
+
+function safe(s: string): string {
+  return s.replace(/[^A-Za-z0-9._-]/g, "?").slice(0, 64);
+}
+
+/**
+ * Read options from definition tags. An unknown `host-health.report.*` key or
+ * a bad value adds a warning and keeps the default.
+ */
+export function parseOptions(
+  tags: Record<string, string> | undefined,
+): { options: Options; warnings: string[] } {
+  const warnings: string[] = [];
+  const shape = OptionsSchema.shape;
+  const raw: Partial<Record<OptionKey, unknown>> = {};
+  for (const [key, value] of Object.entries(tags ?? {})) {
+    if (!key.startsWith(OPTION_PREFIX)) continue;
+    const opt = key.slice(OPTION_PREFIX.length) as OptionKey;
+    if (!Object.hasOwn(shape, opt)) {
+      warnings.push(
+        `Unknown option tag ${OPTION_PREFIX}${safe(opt)}; ignored.`,
+      );
+      continue;
+    }
+    const parsed = shape[opt].safeParse(value);
+    if (!parsed.success) {
+      warnings.push(
+        `Option ${OPTION_PREFIX}${opt} has an invalid value; using the default.`,
+      );
+      continue;
+    }
+    raw[opt] = parsed.data;
+  }
+  const options = OptionsSchema.parse(raw);
+  const wanted = options.sections.split(",").map((s) => s.trim()).filter(
+    Boolean,
+  );
+  const bad = wanted.filter((s) =>
+    !(SECTIONS as readonly string[]).includes(s)
+  );
+  if (bad.length || wanted.length === 0) {
+    warnings.push(
+      `Option ${OPTION_PREFIX}sections names an unknown section; using every section.`,
+    );
+    options.sections = SECTIONS.join(",");
+  } else {
+    options.sections = [...new Set(wanted)].join(",");
+  }
+  return { options, warnings };
+}
+
+/** The unit of a fact, from its name. */
+export function unitOf(fact: string): z.infer<typeof Unit> {
+  if (fact.endsWith("Bytes")) return "bytes";
+  if (fact.endsWith("Seconds")) return "seconds";
+  if (fact.endsWith("Fraction")) return "fraction";
+  return "count";
+}
+
+const RecordIn = z.object({
+  checkedAt: z.string(),
+  host: z.string(),
+  check: z.enum(CHECKS),
+  healthy: z.boolean(),
+  facts: z.record(z.string(), z.union([z.number(), z.boolean()])),
+});
+
+function fractionOf(facts: SampleT["facts"]): number | null {
+  const a = facts.availableBytes, t = facts.totalBytes;
+  return typeof a === "number" && typeof t === "number" && t > 0 ? a / t : null;
+}
+
+const ms = (iso: string) => Date.parse(iso);
+
+/** Least-squares slope of y over x. null with fewer than 2 distinct x. */
+export function slope(points: Array<[number, number]>): number | null {
+  const n = points.length;
+  if (n < 2) return null;
+  const mx = points.reduce((s, p) => s + p[0], 0) / n;
+  const my = points.reduce((s, p) => s + p[1], 0) / n;
+  let num = 0, den = 0;
+  for (const [x, y] of points) {
+    num += (x - mx) * (y - my);
+    den += (x - mx) ** 2;
+  }
+  return den === 0 ? null : num / den;
+}
+
+const DAY = 86_400_000;
+
+/** Shortest window, in seconds, over which a rate or projection is given. */
+export const MIN_SPAN_SECONDS = 3600;
+
+function trendsOf(series: SampleT[], spanMs: number | null): CheckT["trends"] {
+  const names = new Set<string>();
+  for (const s of series) {
+    for (const [k, v] of Object.entries(s.facts)) {
+      if (typeof v === "number") names.add(k);
+    }
+  }
+  const all: Array<[string, boolean, number[]]> = [...names].sort().map((
+    k,
+  ) => [
+    k,
+    false,
+    series.map((s) => s.facts[k]).filter((v): v is number =>
+      typeof v === "number" && Number.isFinite(v)
+    ),
+  ]);
+  const fr = series.map((s) => s.availableFraction).filter((v): v is number =>
+    v !== null
+  );
+  if (fr.length) all.push(["availableFraction", true, fr]);
+  return all.filter(([, , v]) => v.length > 0).map(([fact, derived, v]) => {
+    const change = v[v.length - 1] - v[0];
+    return {
+      fact,
+      unit: unitOf(fact),
+      derived,
+      samples: v.length,
+      first: v[0],
+      latest: v[v.length - 1],
+      min: Math.min(...v),
+      max: Math.max(...v),
+      mean: v.reduce((a, b) => a + b, 0) / v.length,
+      change,
+      changePerDay: spanMs !== null && spanMs >= MIN_SPAN_SECONDS * 1000
+        ? change / (spanMs / DAY)
+        : null,
+    };
+  });
+}
+
+function projectionOf(
+  check: string,
+  series: SampleT[],
+  thresholds: Thresholds | null,
+): CheckT["projection"] {
+  if (!thresholds || (check !== "memory" && check !== "disk")) return null;
+  const pts: Array<[number, number]> = series.flatMap((s) => {
+    const a = s.facts.availableBytes;
+    return typeof a === "number"
+      ? [[ms(s.checkedAt), a] as [number, number]]
+      : [];
+  });
+  if (pts.length < 3) return null;
+  if (pts[pts.length - 1][0] - pts[0][0] < MIN_SPAN_SECONDS * 1000) {
+    return null;
+  }
+  const k = slope(pts);
+  if (k === null) return null;
+  const threshold = check === "memory"
+    ? thresholds.memoryMinAvailableBytes
+    : thresholds.diskMinAvailableBytes;
+  const bytesPerDay = k * DAY;
+  const [lastX, lastY] = pts[pts.length - 1];
+  let at: string | null = null, days: number | null = null;
+  if (k < 0) {
+    const t = lastX + (threshold - lastY) / k;
+    days = Math.max(0, (t - lastX) / DAY);
+    at = new Date(Math.max(t, lastX)).toISOString();
+  }
+  return {
+    fact: "availableBytes",
+    thresholdBytes: threshold,
+    bytesPerDay,
+    reachesThresholdAt: at,
+    daysToThreshold: days,
+    method: "linear-least-squares",
+  };
+}
+
+/** Build the report output from stored versions. Pure: no I/O, no clock. */
+export function buildHistory(
+  versions: StoredVersion[],
+  options: Options,
+  run: RunFacts,
+  globalArgs: unknown,
+  warnings: string[] = [],
+  missing: Partial<Record<string, number>> = {},
+): Output {
+  const parsedArgs = GlobalArgsSchema.safeParse(globalArgs ?? {});
+  const thresholds = parsedArgs.success
+    ? {
+      memoryMinAvailableBytes: parsedArgs.data.memoryMinAvailableBytes,
+      diskMinAvailableBytes: parsedArgs.data.diskMinAvailableBytes,
+      diskMinAvailableFraction: parsedArgs.data.diskMinAvailableFraction,
+    }
+    : null;
+  const out: Output = {
+    schema: REPORT_NAME,
+    schemaVersion: SCHEMA_VERSION,
+    generatedAt: run.generatedAt,
+    applicable: run.modelType === "@jpisgeek/host-health",
+    source: {
+      modelType: run.modelType,
+      modelName: run.modelName,
+      methodName: run.methodName,
+      executionStatus: run.executionStatus,
+    },
+    options: { ...options, sections: options.sections.split(",") },
+    thresholds,
+    warnings: [...warnings],
+    healthy: null,
+    hosts: [],
+    checks: [],
+  };
+  if (!out.applicable) {
+    out.warnings.push(
+      "This report reads @jpisgeek/host-health records; the model is another type.",
+    );
+    return out;
+  }
+  if (!thresholds) {
+    out.warnings.push(
+      "The model's thresholds do not parse; no projection is made.",
+    );
+  }
+  if (run.executionStatus === "failed") {
+    out.warnings.push(
+      "The method failed. Samples come from earlier runs; read their times.",
+    );
+  }
+  let invalid = 0;
+  const hosts = new Set<string>();
+  for (const check of CHECKS) {
+    const series: SampleT[] = [];
+    for (const v of versions.filter((x) => x.check === check)) {
+      const p = RecordIn.safeParse(v.content);
+      if (!p.success || p.data.check !== check) {
+        invalid++;
+        continue;
+      }
+      if (options.host === "show") hosts.add(p.data.host);
+      series.push({
+        version: v.version,
+        createdAt: v.createdAt,
+        checkedAt: p.data.checkedAt,
+        host: options.host === "show" ? p.data.host : null,
+        healthy: p.data.healthy,
+        facts: p.data.facts,
+        availableFraction: fractionOf(p.data.facts),
+      });
+    }
+    series.sort((a, b) =>
+      ms(a.checkedAt) - ms(b.checkedAt) || a.version - b.version
+    );
+    const first = series[0], last = series[series.length - 1];
+    const spanMs = first && last
+      ? ms(last.checkedAt) - ms(first.checkedAt)
+      : null;
+    const healthy = series.filter((s) => s.healthy);
+    const unhealthy = series.filter((s) => !s.healthy);
+    out.checks.push({
+      check,
+      recorded: series.length > 0,
+      samples: series.length,
+      missingVersions: missing[check] ?? 0,
+      span: {
+        from: first?.checkedAt ?? null,
+        to: last?.checkedAt ?? null,
+        seconds: spanMs === null ? null : spanMs / 1000,
+      },
+      current: last ?? null,
+      healthyCount: healthy.length,
+      unhealthyCount: unhealthy.length,
+      healthyShare: series.length ? healthy.length / series.length : null,
+      lastHealthyAt: healthy.at(-1)?.checkedAt ?? null,
+      lastUnhealthyAt: unhealthy.at(-1)?.checkedAt ?? null,
+      trends: trendsOf(series, spanMs),
+      projection: projectionOf(check, series, thresholds),
+      series,
+    });
+  }
+  out.hosts = [...hosts].sort();
+  const recorded = out.checks.filter((c) => c.recorded);
+  out.healthy = recorded.length
+    ? recorded.every((c) => c.current!.healthy)
+    : null;
+  for (const c of out.checks) {
+    if (!c.recorded) {
+      out.warnings.push(
+        `No ${c.check} record is stored. Run the ${c.check} method to record one.`,
+      );
+    } else if (!c.current!.healthy) {
+      out.warnings.push(`${c.check} is unhealthy now.`);
+    }
+    if (c.projection?.daysToThreshold !== null && c.projection !== null) {
+      if (c.projection.daysToThreshold! < 7) {
+        out.warnings.push(
+          `${c.check} available bytes reach the threshold in under 7 days at the current slope.`,
+        );
+      }
+    }
+  }
+  if (out.hosts.length > 1) {
+    out.warnings.push(
+      "More than one host name is recorded; the series mixes hosts.",
+    );
+  }
+  if (invalid) {
+    out.warnings.push(
+      `${invalid} stored version(s) did not parse and are left out.`,
+    );
+  }
+  return out;
+}
+
+/** Bytes in binary units for people; the JSON keeps raw integers. */
+export function humanBytes(n: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+  let v = Math.abs(n), i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${n < 0 ? "−" : ""}${i === 0 ? v : v.toFixed(2)} ${units[i]}`;
+}
+
+/** Seconds as d h m for people. */
+export function humanSeconds(n: number): string {
+  const s = Math.round(Math.abs(n));
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const txt = d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
+  return n < 0 ? `−${txt}` : txt;
+}
+
+function fmt(v: number, unit: string): string {
+  if (Object.is(v, -0) || Math.abs(v) < 1e-12) v = 0;
+  if (unit === "bytes") return humanBytes(v);
+  if (unit === "seconds") return humanSeconds(v);
+  if (unit === "fraction") {
+    const pct = (v * 100).toFixed(1);
+    return `${pct === "-0.0" ? "0.0" : pct}%`;
+  }
+  return Number.isInteger(v) ? String(v) : v.toFixed(2);
+}
+
+/** Escape a value for a markdown table cell. */
+export function cell(v: unknown): string {
+  if (v === null || v === undefined) return "—";
+  return String(v).replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(
+    /[\r\n]+/g,
+    " ",
+  ).replace(/</g, "&lt;").replace(/[`\[\]]/g, (m) => `\\${m}`);
+}
+
+function table(header: string[], rows: unknown[][], maxRows: number): string {
+  if (rows.length === 0) return "_none_\n";
+  const shown = rows.slice(-maxRows);
+  const lines = [
+    `| ${header.map(cell).join(" | ")} |`,
+    `| ${header.map(() => "---").join(" | ")} |`,
+    ...shown.map((r) => `| ${r.map(cell).join(" | ")} |`),
+  ];
+  if (rows.length > shown.length) {
+    lines.push(
+      "",
+      `_${rows.length - shown.length} older row(s) in the JSON output._`,
+    );
+  }
+  return lines.join("\n") + "\n";
+}
+
+const yesNo = (b: boolean | null) => b === null ? "unknown" : b ? "yes" : "no";
+
+/** Render the output as markdown. */
+export function renderHistory(out: Output): string {
+  const s = new Set(out.options.sections);
+  const parts: string[] = ["# Host health history\n"];
+  parts.push(
+    `Generated ${out.generatedAt}` +
+      (out.source.modelName ? ` for \`${cell(out.source.modelName)}\`` : "") +
+      (out.hosts.length ? ` (host ${out.hosts.map(cell).join(", ")})` : "") +
+      `. Healthy now: ${yesNo(out.healthy)}.\n`,
+  );
+  if (out.warnings.length) {
+    parts.push(out.warnings.map((w) => `> ${cell(w)}`).join("\n>\n") + "\n");
+  }
+  if (!out.applicable) return parts.join("\n");
+
+  if (s.has("current")) {
+    parts.push("## Current\n");
+    parts.push(table(
+      [
+        "check",
+        "healthy",
+        "checked at",
+        "facts",
+        "healthy share",
+        "last unhealthy",
+      ],
+      out.checks.map((c) => [
+        c.check,
+        c.current ? yesNo(c.current.healthy) : "not recorded",
+        c.current?.checkedAt ?? null,
+        c.current
+          ? Object.entries(c.current.facts).map(([k, v]) =>
+            `${k} ${typeof v === "number" ? fmt(v, unitOf(k)) : v}`
+          ).join(", ")
+          : null,
+        c.healthyShare === null
+          ? null
+          : `${(c.healthyShare * 100).toFixed(0)}% of ${c.samples}`,
+        c.lastUnhealthyAt,
+      ]),
+      100,
+    ));
+  }
+  if (s.has("trend")) {
+    parts.push("## Trend\n");
+    const rows = out.checks.flatMap((c) =>
+      c.trends.map((t) => [
+        c.check,
+        t.derived ? `${t.fact} (derived)` : t.fact,
+        fmt(t.first, t.unit),
+        fmt(t.latest, t.unit),
+        fmt(t.min, t.unit),
+        fmt(t.max, t.unit),
+        fmt(t.change, t.unit),
+        t.changePerDay === null ? null : `${fmt(t.changePerDay, t.unit)}/day`,
+      ])
+    );
+    parts.push(table(
+      ["check", "fact", "first", "latest", "min", "max", "change", "per day"],
+      rows,
+      1000,
+    ));
+    const proj = out.checks.filter((c) => c.projection);
+    if (proj.length) {
+      parts.push(table(
+        ["check", "threshold", "slope", "reaches threshold", "days"],
+        proj.map((c) => {
+          const p = c.projection!;
+          return [
+            c.check,
+            humanBytes(p.thresholdBytes),
+            `${humanBytes(p.bytesPerDay)}/day`,
+            p.reachesThresholdAt ?? "not falling",
+            p.daysToThreshold === null ? null : p.daysToThreshold.toFixed(1),
+          ];
+        }),
+        100,
+      ));
+      parts.push("Projection: linear least squares over the window.\n");
+    }
+  }
+  if (s.has("series")) {
+    for (const c of out.checks) {
+      if (!c.recorded) continue;
+      parts.push(`## Series: ${c.check}\n`);
+      const facts = [
+        ...new Set(c.series.flatMap((x) => Object.keys(x.facts))),
+      ].sort();
+      parts.push(table(
+        ["checked at", "version", "healthy", ...facts],
+        c.series.map((x) => [
+          x.checkedAt,
+          x.version,
+          yesNo(x.healthy),
+          ...facts.map((f) => {
+            const v = x.facts[f];
+            return typeof v === "number" ? fmt(v, unitOf(f)) : v;
+          }),
+        ]),
+        out.options.maxRows,
+      ));
+    }
+  }
+  return parts.join("\n");
+}
+
+/** The parts of the swamp report context this report reads. */
+export interface HistoryContext {
+  /** The model type of the instance. */
+  modelType: unknown;
+  /** The model instance id. */
+  modelId: string;
+  /** The definition the method ran on. */
+  definition?: { name?: string; tags?: Record<string, string> };
+  /** The model's global arguments (thresholds). */
+  globalArgs?: Record<string, unknown>;
+  /** Method that ran. */
+  methodName?: string;
+  /** succeeded or failed. */
+  executionStatus?: string;
+  /** Cancellation signal. */
+  signal?: AbortSignal;
+  /** Read access to stored data. */
+  dataRepository: {
+    findAllForModel(
+      type: unknown,
+      modelId: string,
+    ): Promise<
+      Array<{
+        name: string;
+        version: number;
+        lifecycle?: string;
+        tags?: Record<string, string>;
+      }>
+    >;
+    findByName?(
+      type: unknown,
+      modelId: string,
+      dataName: string,
+      version?: number,
+    ): Promise<{ createdAt?: string | Date } | null>;
+    getContent(
+      type: unknown,
+      modelId: string,
+      dataName: string,
+      version?: number,
+    ): Promise<Uint8Array | null>;
+  };
+}
+
+/** Read the latest `window` versions of each check record. */
+export async function loadVersions(
+  ctx: HistoryContext,
+  window: number,
+): Promise<{ versions: StoredVersion[]; missing: Record<string, number> }> {
+  const all = await ctx.dataRepository.findAllForModel(
+    ctx.modelType,
+    ctx.modelId,
+  );
+  const versions: StoredVersion[] = [];
+  const missing: Record<string, number> = {};
+  const decoder = new TextDecoder();
+  for (const check of CHECKS) {
+    const head = all.find((d) =>
+      d.name === check && (d.lifecycle ?? "active") === "active" &&
+      d.tags?.type === "resource" && d.tags?.specName === "summary"
+    );
+    if (!head || !Number.isSafeInteger(head.version) || head.version < 1) {
+      continue;
+    }
+    missing[check] = 0;
+    for (
+      let v = head.version;
+      v >= Math.max(1, head.version - window + 1);
+      v--
+    ) {
+      ctx.signal?.throwIfAborted();
+      let bytes: Uint8Array | null = null;
+      try {
+        bytes = await ctx.dataRepository.getContent(
+          ctx.modelType,
+          ctx.modelId,
+          check,
+          v,
+        );
+      } catch {
+        bytes = null;
+      }
+      if (!bytes) {
+        missing[check]++;
+        continue;
+      }
+      let content: unknown = undefined;
+      try {
+        content = JSON.parse(decoder.decode(bytes));
+      } catch { /* reported as invalid */ }
+      let createdAt: string | null = null;
+      try {
+        const meta = await ctx.dataRepository.findByName?.(
+          ctx.modelType,
+          ctx.modelId,
+          check,
+          v,
+        );
+        const c = meta?.createdAt;
+        createdAt = c instanceof Date ? c.toISOString() : c ?? null;
+      } catch { /* metadata is optional */ }
+      versions.push({ check, version: v, createdAt, content });
+    }
+  }
+  return { versions, missing };
+}
+
+/** The `@jpisgeek/host-health/history` report. */
+export const report = {
+  name: REPORT_NAME,
+  description:
+    "Host health now and over the retained window: every fact with units, trends, healthy share, a linear projection to the disk and memory thresholds, and the full series. Options: definition tags host-health.report.*.",
+  scope: "model" as const,
+  labels: ["health", "history", "host"],
+  execute: async (
+    ctx: HistoryContext,
+  ): Promise<{ markdown: string; json: Output }> => {
+    const { options, warnings } = parseOptions(ctx.definition?.tags);
+    const modelType = String(ctx.modelType);
+    const { versions, missing } = modelType === "@jpisgeek/host-health"
+      ? await loadVersions(ctx, options.window)
+      : { versions: [], missing: {} };
+    const json = buildHistory(
+      versions,
+      options,
+      {
+        modelType,
+        modelName: ctx.definition?.name ?? null,
+        methodName: ctx.methodName ?? null,
+        executionStatus: ctx.executionStatus ?? null,
+        generatedAt: new Date().toISOString(),
+      },
+      ctx.globalArgs,
+      warnings,
+      missing,
+    );
+    return { markdown: renderHistory(json), json };
+  },
+};
