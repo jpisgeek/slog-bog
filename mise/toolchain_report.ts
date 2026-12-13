@@ -60,7 +60,7 @@ export const DRIFT_ORDER = [
 /** Report options, read from definition tags `mise.report.<option>`. */
 export const OptionsSchema = z.object({
   paths: z.enum(["home", "full", "omit"]).default("home").describe(
-    "Path fields (dir, installPath, file sourcePath, config path): home normalizes the path and replaces the account home directory (macOS, Linux, Windows) with ~, full keeps paths as stored, omit sets them to null.",
+    "Path fields (dir, installPath, sourcePath, config path): home normalizes an absolute path and replaces the account home directory (macOS, Linux, Windows) with ~; full keeps paths as stored; omit sets every path field to null (relative paths too) and keeps only a sourcePath that is a registry source or URL.",
   ),
   errorDetail: z.enum(["hide", "show"]).default("hide").describe(
     "Host error excerpts stored when the model's errorDetail option is on. hide sets them to null.",
@@ -108,7 +108,7 @@ const HostRow = z.object({
   ),
   transport: z.string().describe("local or ssh; anything else is <withheld>."),
   error: z.string().nullable().describe(
-    "Closed-set error code. A stored value that is not a lowercase dash-joined code is <withheld>.",
+    "Closed-set error code (ERROR_CODES). Any other stored value is <withheld>.",
   ),
   errorDetail: z.string().nullable().describe(
     "Host error excerpt. null unless the model stored one and errorDetail=show.",
@@ -403,7 +403,7 @@ function safe(s: string): string {
 }
 
 const HOME_PATTERNS: RegExp[] = [
-  /^\/Users\/[^/]+(?=\/|$)/,
+  /^\/users\/[^/]+(?=\/|$)/i,
   /^\/home\/[^/]+(?=\/|$)/,
   /^\/var\/home\/[^/]+(?=\/|$)/,
   /^\/root(?=\/|$)/,
@@ -440,9 +440,10 @@ export function shapePath(
   mode: Options["paths"],
 ): string | null {
   if (p === null || p === undefined) return null;
-  if (!isFilePath(p)) return p;
   if (mode === "full") return p;
+  // omit drops every value of a path field, relative paths included.
   if (mode === "omit") return null;
+  if (!isFilePath(p)) return p;
   p = normalizePath(p);
   for (const re of HOME_PATTERNS) {
     if (re.test(p)) return p.replace(re, "~");
@@ -451,11 +452,19 @@ export function shapePath(
 }
 
 /** sourcePath is a file path for a config source and a URL or name for a registry. */
+/** A registry source or URL (`aqua:…`, `https://…`), not a file path. */
+function isRegistrySource(p: string): boolean {
+  return /^[a-z][a-z0-9+.-]+:/i.test(p);
+}
+
 function shapeSource(
   p: string | null | undefined,
   mode: Options["paths"],
 ): string | null {
-  return p === null || p === undefined ? null : shapePath(p, mode);
+  if (p === null || p === undefined) return null;
+  // With omit, only a registry source or URL survives; any path goes.
+  if (mode === "omit") return isRegistrySource(p) ? p : null;
+  return shapePath(p, mode);
 }
 
 /**
@@ -474,10 +483,25 @@ export function shapeName(
   return digest ? `${safe(specName)}-…-${digest}` : "<withheld>";
 }
 
-/** A closed-set code: lowercase words joined by dashes. Anything else is withheld. */
-const CODE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+/**
+ * The error codes `@jpisgeek/mise` writes: its RemoteErrorCode values plus
+ * the two it sets directly. Anything else is withheld.
+ */
+export const ERROR_CODES = new Set([
+  "binary-missing",
+  "transport-missing",
+  "permission-denied",
+  "host-key-unknown",
+  "connection-failed",
+  "config-error",
+  "timed-out",
+  "nonzero-exit",
+  "unclassified",
+  "unparseable-output",
+  "partially-measured",
+]);
 const code = (v: string | null): string | null =>
-  v === null ? null : v.length <= 64 && CODE.test(v) ? v : "<withheld>";
+  v === null ? null : ERROR_CODES.has(v) ? v : "<withheld>";
 const FAILURE_KINDS = new Set(["notfound", "failed", "unparseable"]);
 const SUBCOMMANDS = new Set(["config", "outdated", "trust", "version"]);
 const TRANSPORTS = new Set(["local", "ssh"]);

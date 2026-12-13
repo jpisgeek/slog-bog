@@ -7,6 +7,7 @@ import { z } from "npm:zod@4";
 import {
   buildToolchain,
   cell,
+  ERROR_CODES,
   normalizePath,
   OptionsSchema,
   OutputSchema,
@@ -258,9 +259,9 @@ Deno.test("paths default to home-relative; full and omit are honored", () => {
   assertEquals(shapePath("/Users/demo/x", "full"), "/Users/demo/x");
   assertEquals(shapePath("/Users/demo/x", "omit"), null);
   assertEquals(
-    shapePath("https://github.com/example/tool", "omit"),
+    shapePath("https://github.com/example/tool", "home"),
     "https://github.com/example/tool",
-    "a URL source is not a path",
+    "a URL is not a file path",
   );
   const out = buildToolchain(fleet(), DEFAULTS, RUN);
   const json = JSON.stringify(out);
@@ -712,4 +713,88 @@ Deno.test("closed-set node fields withhold anything outside the set", () => {
   );
   const b = out.hosts.find((h) => h.name === "beta")!;
   assertEquals([b.error, b.failureKind], ["timed-out", "failed"]);
+});
+
+Deno.test("omit drops relative paths; only a registry source or URL survives", () => {
+  const out = buildToolchain(
+    [
+      rec("node", node("alpha", { dir: "projects/private" })),
+      rec(
+        "tool",
+        tool("alpha", "node", "22.0.0", {
+          installPath: "relative/install",
+          sourcePath: "projects/private/mise.toml",
+        }),
+      ),
+      rec(
+        "tool",
+        tool("alpha", "go", "1.0.0", {
+          sourcePath: "aqua:golang/go",
+        }),
+      ),
+      rec(
+        "tool",
+        tool("alpha", "ruby", "3.3.0", {
+          sourcePath: "https://example.com/ruby",
+        }),
+      ),
+      rec("config", {
+        node: "alpha",
+        stale: false,
+        degraded: false,
+        path: "projects/private/mise.toml",
+        trusted: true,
+        toolsDeclared: [],
+        toolsInEffect: [],
+        toolsNotInEffect: [],
+      }),
+    ],
+    parseOptions({ "mise.report.paths": "omit" }).options,
+    RUN,
+  );
+  const text = JSON.stringify(out) + renderToolchain(out);
+  assert(!text.includes("projects/private"), "no relative path survives");
+  assert(!text.includes("relative/install"));
+  const src = Object.fromEntries(out.tools.map((t) => [t.tool, t.sourcePath]));
+  assertEquals(src, {
+    go: "aqua:golang/go",
+    node: null,
+    ruby: "https://example.com/ruby",
+  });
+  // C: is a drive, not a registry scheme.
+  const win = buildToolchain(
+    [rec("tool", tool("alpha", "x", "1", { sourcePath: "C:\\p\\mise.toml" }))],
+    parseOptions({ "mise.report.paths": "omit" }).options,
+    RUN,
+  );
+  assertEquals(win.tools[0].sourcePath, null);
+});
+
+Deno.test("macOS home is masked whatever the case of Users", () => {
+  assertEquals(shapePath("/users/demo/project", "home"), "~/project");
+  assertEquals(shapePath("/USERS/demo", "home"), "~");
+});
+
+Deno.test("error codes outside the model's closed set are withheld", () => {
+  const out = buildToolchain(
+    [
+      rec("node", node("alpha", { measured: false, error: "account-demo" })),
+      rec("node", node("beta", { measured: false, error: "timed-out" })),
+    ],
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(out.hosts.map((h) => h.error), ["<withheld>", "timed-out"]);
+  assert(!renderToolchain(out).includes("account-demo"));
+});
+
+Deno.test("ERROR_CODES matches the codes mise.ts can write", async () => {
+  const src = await Deno.readTextFile(new URL("./mise.ts", import.meta.url));
+  const block = /export type RemoteErrorCode =([^;]+);/.exec(src)![1];
+  const codes = new Set([...block.matchAll(/"([a-z-]+)"/g)].map((m) => m[1]));
+  for (const extra of ["unparseable-output", "partially-measured"]) {
+    assert(src.includes(`"${extra}"`), extra);
+    codes.add(extra);
+  }
+  assertEquals([...ERROR_CODES].sort(), [...codes].sort());
 });
