@@ -646,8 +646,23 @@ export function buildToolchain(
     );
   }
 
-  // Screen before anything reads a record: an unscreened record is invalid
-  // and only its (shortened) name is reported.
+  // Record times come from datastore metadata, not record content, so every
+  // record read counts, screened out or not. Only ISO 8601 passes, and times
+  // compare as instants: text order is wrong for mixed fractional precision.
+  const isoTime = (v: unknown): string | null =>
+    typeof v === "string" && z.iso.datetime().safeParse(v).success ? v : null;
+  let newestMs = -Infinity;
+  for (const r of records) {
+    const t = isoTime(r.createdAt);
+    const ms = t === null ? NaN : Date.parse(t);
+    if (Number.isFinite(ms) && ms > newestMs) {
+      newestMs = ms;
+      out.newestRecordAt = new Date(ms).toISOString();
+    }
+  }
+
+  // Screen before anything reads a record content: an unscreened record is
+  // invalid and only its (shortened) name is reported.
   const usable: StoredRecord[] = [];
   for (const r of records) {
     if (screened(r.content) && screened(r.dataName)) usable.push(r);
@@ -692,19 +707,11 @@ export function buildToolchain(
     return !stale && host !== undefined && row !== undefined && row !== host;
   };
   for (const r of usable) {
-    // Record times come from datastore metadata; only ISO 8601 passes.
-    const createdAt = typeof r.createdAt === "string" &&
-        z.iso.datetime().safeParse(r.createdAt).success
-      ? r.createdAt
-      : null;
     const record = {
       dataName: shapeName(r.dataName, r.specName, options.paths, true),
       version: r.version,
-      createdAt,
+      createdAt: isoTime(r.createdAt),
     };
-    if (
-      createdAt && (!out.newestRecordAt || createdAt > out.newestRecordAt)
-    ) out.newestRecordAt = createdAt;
     const invalid = () =>
       out.invalidRecords.push({
         dataName: shapeName(r.dataName, r.specName, options.paths, false),

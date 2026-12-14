@@ -854,3 +854,34 @@ Deno.test("record times that are not ISO 8601 become null", () => {
   assertEquals(out.hosts[0].record.createdAt, null);
   assertEquals(out.newestRecordAt, null);
 });
+
+Deno.test("newest record time compares instants across fractional precision", () => {
+  const out = buildToolchain(
+    [
+      { ...rec("node", node("alpha")), createdAt: "2026-01-01T12:00:00Z" },
+      {
+        ...rec("tool", tool("alpha", "node", "22.0.0")),
+        createdAt: "2026-01-01T12:00:00.500Z",
+      },
+    ],
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(out.newestRecordAt, "2026-01-01T12:00:00.500Z");
+});
+
+Deno.test("newest record time counts a record that screening rejects", () => {
+  const out = buildToolchain(
+    [
+      { ...rec("node", node("alpha")), createdAt: "2026-01-01T12:00:00Z" },
+      {
+        ...rec("tool", tool("alpha", "evil\u001b[31m", "1.0.0")),
+        createdAt: "2026-01-02T08:00:00Z",
+      },
+    ],
+    DEFAULTS,
+    RUN,
+  );
+  assertEquals(out.invalidRecords.length, 1);
+  assertEquals(out.newestRecordAt, "2026-01-02T08:00:00.000Z");
+});
