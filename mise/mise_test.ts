@@ -43,6 +43,7 @@ import {
   SUB_OUTDATED,
   SUB_TRUST,
   SUB_VERSION,
+  toolIsOutdated,
 } from "./mise.ts";
 
 const okNode = { name: "workstation" };
@@ -3703,5 +3704,72 @@ Deno.test("duplicate trust paths never publish a last-wins trusted state", async
     } finally {
       await m.cleanup();
     }
+  }
+});
+
+Deno.test("toolIsOutdated: a listing alone is not behind when latest equals resolved", () => {
+  assertEquals(toolIsOutdated(false, null, "22.0.0"), false);
+  assertEquals(toolIsOutdated(true, "24.1.0", "22.23.2"), true);
+  assertEquals(toolIsOutdated(true, "1.23.12", "1.23.12"), false);
+  // Either version unknown: the listing decides, as before.
+  assertEquals(toolIsOutdated(true, null, "22.23.2"), true);
+  assertEquals(toolIsOutdated(true, "24.1.0", null), true);
+});
+
+Deno.test("a missing tool that resolves to latest is notinstalled only", async () => {
+  // Real-host regression (mise 2026.12.6): `mise outdated` lists tools that
+  // are not installed, with latest equal to the version the config resolves
+  // to. Those rows read as "behind latest" and counted in summary.outdated.
+  const m = await fakeMiseSuite({
+    ls: JSON.stringify({
+      go: [{
+        version: "1.23.12",
+        requested_version: "1.23",
+        source: { type: "mise.toml", path: "/srv/project/mise.toml" },
+        installed: false,
+        active: true,
+      }],
+      python: [{
+        version: "3.11.18",
+        requested_version: "3.11",
+        source: { type: "mise.toml", path: "/srv/project/mise.toml" },
+        installed: false,
+        active: true,
+      }],
+      node: [{
+        version: "22.0.0",
+        requested_version: "22",
+        install_path: "<home>/.local/share/mise/installs/node/22.0.0",
+        source: { type: "mise.toml", path: "/srv/project/mise.toml" },
+        installed: true,
+        active: true,
+      }],
+    }),
+    config:
+      '[{"path":"/srv/project/mise.toml","tools":["go","python","node"]}]',
+    outdated: JSON.stringify({
+      go: { latest: "1.23.12" },
+      python: { latest: "3.11.18" },
+      node: { latest: "22.23.2" },
+    }),
+  });
+  try {
+    const c = mockCtx({ nodes: [{ name: "workstation", misePath: m.path }] });
+    await model.methods.discover.execute({}, c.ctx);
+    const tools = c.written.filter((w) => w.spec === "tool").map((w) => w.data);
+    const by = (t: string) => tools.find((x) => x.tool === t)!;
+    for (const t of ["go", "python"]) {
+      assertEquals(by(t).outdated, false, t);
+      assertEquals(by(t).latestVersion, null, t);
+      assertEquals(by(t).drift, ["notinstalled"], t);
+    }
+    assertEquals(by("node").outdated, true);
+    assertEquals(by("node").latestVersion, "22.23.2");
+    assertEquals(by("node").drift, ["outdated"]);
+    const summary = c.written.find((w) => w.spec === "summary")!.data;
+    assertEquals(summary.outdated, 1);
+    assertEquals(summary.notinstalled, 2);
+  } finally {
+    await m.cleanup();
   }
 });

@@ -527,11 +527,30 @@ export function classifyTool(
   return drift;
 }
 
+/**
+ * Whether a tool is behind latest. `mise outdated` also lists tools that are
+ * not installed, with the version mise would install as latest. Such a tool is
+ * not behind when that version is the one the config resolves to: it is
+ * missing, and `notinstalled` says so. So a listing alone is not enough. A
+ * tool is outdated only when mise lists it and its latest version differs
+ * from the resolved version. When either version is unknown, the listing
+ * decides.
+ */
+export function toolIsOutdated(
+  listed: boolean,
+  latest: string | null,
+  resolved: string | null,
+): boolean {
+  if (!listed) return false;
+  if (latest === null || resolved === null) return true;
+  return latest !== resolved;
+}
+
 /** The read-only invocations this model ever makes. */
 export const SUB_LS = ["ls", "--current", "--json"];
 /** Which config files are in scope and what each declares, so a piece of drift can be traced back to the file that caused it. */
 export const SUB_CONFIG = ["config", "ls", "--json"];
-/** Installed tools mise considers behind latest, the source for the "outdated" drift flag. */
+/** Tools mise considers behind latest, the source for the "outdated" drift flag. It also lists missing tools; see toolIsOutdated. */
 export const SUB_OUTDATED = ["outdated", "--json"];
 /**
  * The version mise reported, or null if it did not report one.
@@ -1958,7 +1977,11 @@ export const model = {
                 const isOutdated = outdated === null ||
                     drops.unmeasuredTools?.has(r.tool)
                   ? null
-                  : Object.hasOwn(outdated, r.tool);
+                  : toolIsOutdated(
+                    Object.hasOwn(outdated, r.tool),
+                    Object.hasOwn(outdated, r.tool) ? outdated[r.tool] : null,
+                    r.resolvedVersion,
+                  );
                 const drift = classifyTool(r, {
                   outdated: isOutdated,
                   expectFail,
