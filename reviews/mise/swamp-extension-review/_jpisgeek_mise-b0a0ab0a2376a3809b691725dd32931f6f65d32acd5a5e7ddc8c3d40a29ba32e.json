@@ -39,7 +39,7 @@
       "note": "mise.ts:149-154,175-220,872-876 bounds streams, stops child processes, awaits termination and clears timers."
     },
     {
-      "id": "published-surface- hygiene",
+      "id": "published-surface-hygiene",
       "verdict": "pass",
       "note": "manifest.yaml:17-27 limits published files. README.md:257 and mise_test.ts:3624 use example hosts. README.md:286-288 omits the unknown-version fallback at mise.ts:545. This documentation clarification is deferrable."
     },
@@ -59,17 +59,17 @@
       "note": "mise.ts:1781-1794 exposes read-only discovery. It manages no external resource lifecycle."
     },
     {
-      "id": "preflight- checks",
+      "id": "preflight-checks",
       "verdict": "na",
       "note": "mise.ts:1783-1811 defines discovery without host mutations and validates arguments and targets before probing."
     },
     {
-      "id": "instance- names",
+      "id": "instance-names",
       "verdict": "pass",
       "note": "mise.ts:1540-1563 combines spec prefixes with hashed length-prefixed identities. Lines 1273-1277 reject duplicate config paths."
     },
     {
-      "id": "data- access",
+      "id": "data-access",
       "verdict": "pass",
       "note": "mise.ts:2188-2216 enumerates inventory metadata and reads retained state through ctx.readResource. toolchain_report.ts:1203-1223 limits report reads to active inventory resources."
     },
