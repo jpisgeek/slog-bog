@@ -28,7 +28,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { safeRemoteString } from "./mise.ts";
+import { safeRemoteString, UNSAFE_TEXT_RE } from "./screen.ts";
 
 /** Registered report name. */
 export const REPORT_NAME = "@jpisgeek/mise/toolchain";
@@ -553,9 +553,6 @@ const ConfigIn = z.strictObject({
   toolsNotInEffect: z.array(z.string()),
 });
 
-/** Control, format, surrogate and line/paragraph separator characters. */
-const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
-
 /**
  * Screen every string in stored content the way the model screens what it
  * writes: no control characters, and nothing credential-shaped (the model's
@@ -564,7 +561,7 @@ const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
  */
 export function screened(content: unknown): boolean {
   if (typeof content === "string") {
-    return !UNSAFE_TEXT.test(content) && safeRemoteString(content) !== null;
+    return !UNSAFE_TEXT_RE.test(content) && safeRemoteString(content) !== null;
   }
   if (Array.isArray(content)) return content.every(screened);
   if (content && typeof content === "object") {
