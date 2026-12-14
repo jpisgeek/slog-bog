@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/mise",
+  "version": "2026.12.13.1",
+  "reviewedAt": "2026-12-14T15:47:33Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "screen.ts:203-218 screens remote strings. mise.ts:843-846 limits host error detail to explicit opt-in."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "mise.ts:1813-1815,1856-1859,2450-2454 uses structured progress, warning and completion messages."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "mise.ts:835-870 distinguishes timeouts, missing transport and command failures. Lines 1977-1984 preserve unknown probe results."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "mise_test.ts:3710-3775 covers version equality, missing versions, missing tools and fleet totals. Lead reports 203 passing tests. No independent rerun or live probes."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "mise.ts:2145-2153,2241-2244,2402-2436 protects incomplete readings, checks cancellation and limits pruning to full sweeps."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "na",
+      "note": "mise.ts:550-554,796-816 invokes local or SSH commands without an HTTP API. Lines 1153-1196 validate command response shapes."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "mise.ts:149-154,175-220,872-876 bounds streams, stops child processes, awaits termination and clears timers."
+    },
+    {
+      "id": "published-surface- hygiene",
+      "verdict": "pass",
+      "note": "manifest.yaml:17-27 limits published files. README.md:257 and mise_test.ts:3624 use example hosts. README.md:286-288 omits the unknown-version fallback at mise.ts:545. This documentation clarification is deferrable."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "mise.ts:297,375,434,1797 validates strict arguments. Resource schemas at lines 1372- 1506 match the writes at lines 2249-2419."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "mise.ts:1755-1778 specifies infinite lifetime and bounded version retention for all four resource specs."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "mise.ts:1781-1794 exposes read-only discovery. It manages no external resource lifecycle."
+    },
+    {
+      "id": "preflight- checks",
+      "verdict": "na",
+      "note": "mise.ts:1783-1811 defines discovery without host mutations and validates arguments and targets before probing."
+    },
+    {
+      "id": "instance- names",
+      "verdict": "pass",
+      "note": "mise.ts:1540-1563 combines spec prefixes with hashed length-prefixed identities. Lines 1273-1277 reject duplicate config paths."
+    },
+    {
+      "id": "data- access",
+      "verdict": "pass",
+      "note": "mise.ts:2188-2216 enumerates inventory metadata and reads retained state through ctx.readResource. toolchain_report.ts:1203-1223 limits report reads to active inventory resources."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "manifest.yaml:3 and mise.ts:1679,1735-1744 agree on 2026.12.13.1 and include an identity migration. Static review covers a0f3eaa7989f939554e64b1720e623a94f1b995a only. Lead supplied README and gate 6 results. No shipping approval. hc send to t1sd failed because the sandbox denied the core start lock."
+    }
+  ]
+}
