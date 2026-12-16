@@ -718,6 +718,33 @@ async function readMotorMode(ctx: WriteContext): Promise<string> {
   return enumOr(MotorMode, outcome.body.mode, "unknown");
 }
 
+/**
+ * Refuse unless no app and no remote session holds the robot. An unreadable,
+ * malformed or unknown lock state refuses (fail closed). The off switches
+ * (moveStop, setMotorMode disabled) do not call this.
+ */
+async function requireFreeLock(ctx: WriteContext): Promise<void> {
+  let reply: { httpStatus: number; body: unknown };
+  try {
+    reply = await readRoute(
+      ctx.globalArgs.baseUrl,
+      StatusRoutes.appLock,
+      ctx.signal,
+    );
+  } catch (error) {
+    if (error instanceof CancelledError) throw error;
+    throw new GateError("App lock status is unavailable");
+  }
+  const outcome = validate("appLock", reply.httpStatus, reply.body);
+  if (!outcome.ok) throw new GateError("App lock status reply is malformed");
+  const state = enumOr(LockState, outcome.body.state, "unknown");
+  if (state !== "free") {
+    throw new GateError(
+      `The robot is in use (lock ${state}); stop the app or session first`,
+    );
+  }
+}
+
 async function readRunning(ctx: WriteContext) {
   const { body } = await readRoute(
     ctx.globalArgs.baseUrl,
@@ -818,6 +845,7 @@ async function gatedWrite(
   if (daemonState !== "running") {
     throw new GateError(`Daemon is not running (state ${daemonState})`);
   }
+  if (!opts.offSwitch) await requireFreeLock(ctx);
   // A move sent while the motors are off is accepted by the daemon and does
   // nothing (wake_up does not enable them). Refuse it, also when the motor
   // status cannot be read or is malformed.
@@ -1306,6 +1334,7 @@ async function express(
   if (daemonState !== "running") {
     throw new GateError(`Daemon is not running (state ${daemonState})`);
   }
+  await requireFreeLock(wctx);
   const mode = await readMotorMode(wctx);
   if (mode !== "enabled") {
     throw new GateError(
@@ -1561,6 +1590,7 @@ async function speak(
   if (state !== "running") {
     throw new GateError(`Daemon is not running (state ${state})`);
   }
+  await requireFreeLock(ctx as unknown as WriteContext);
   const media = await readRoute(baseUrl, MediaRoutes.status, ctx.signal);
   const mediaState = MediaStatus.safeParse(media.body);
   if (

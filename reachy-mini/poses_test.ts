@@ -10,6 +10,8 @@ import {
 } from "./poses.ts";
 
 const base = "http://127.0.0.1:8000/";
+// The app-lock reply when nothing holds the robot.
+const freeLock = { state: "free", holder_name: null };
 const daemon = JSON.parse(
   await Deno.readTextFile(
     new URL("./fixtures/daemon-status.json", import.meta.url),
@@ -65,6 +67,7 @@ async function withDaemon<T>(
     calls.push(call);
     const all: Record<string, Response> = {
       "GET /api/daemon/status": Response.json(daemon),
+      "GET /api/daemon/robot-app-lock-status": Response.json(freeLock),
       "GET /api/motors/status": Response.json({ mode: "enabled" }),
       "GET /api/move/running": Response.json([]),
       "POST /api/move/goto": Response.json({ uuid: U1 }),

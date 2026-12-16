@@ -14,6 +14,8 @@ import {
 
 const base = "http://127.0.0.1:8000/";
 const fixtureDir = new URL("./fixtures/", import.meta.url);
+// The app-lock reply when nothing holds the robot.
+const freeLock = { state: "free", holder_name: null };
 const daemon = JSON.parse(
   await Deno.readTextFile(new URL("daemon-status.json", fixtureDir)),
 );
@@ -76,6 +78,7 @@ async function withDaemon<T>(
     // with the recorded fixture unless a test overrides it.
     const all: Record<string, Reply | unknown> = {
       "GET /api/daemon/status": daemon,
+      "GET /api/daemon/robot-app-lock-status": freeLock,
       ...replies,
     };
     const reply = all[`${call.method} ${call.path}`];
@@ -99,6 +102,7 @@ async function withDaemon<T>(
 
 const idle = {
   "GET /api/daemon/status": daemon,
+  "GET /api/daemon/robot-app-lock-status": freeLock,
   "GET /api/move/running": [],
   "GET /api/motors/status": { mode: "enabled" },
 };
@@ -223,11 +227,12 @@ Deno.test("move wake_up: preconditions read, pending then sent record, one POST"
     ));
   equal(calls.map((c) => `${c.method} ${c.path}`), [
     "GET /api/daemon/status",
+    "GET /api/daemon/robot-app-lock-status",
     "GET /api/motors/status",
     "GET /api/move/running",
     "POST /api/move/play/wake_up",
   ]);
-  equal(calls[3].body, undefined);
+  equal(calls[4].body, undefined);
   equal(writes.map((w) => [w.spec, w.name, w.data.outcome]), [
     ["action", "action-move", "pending"],
     ["action", "action-move", "sent"],
@@ -1237,4 +1242,79 @@ Deno.test("expectedHardwareId is marked sensitive", () => {
   };
   equal(schema.properties.expectedHardwareId.sensitive, true);
   equal(schema.properties.baseUrl.sensitive, undefined);
+});
+
+// App-lock cases that must refuse: a held lock, a future state, a reply meant
+// for another route, and an unavailable route.
+const LockPath = "GET /api/daemon/robot-app-lock-status";
+const heldLocks: [string, Reply | unknown][] = [
+  ["local_app", { state: "local_app", holder_name: "some_app" }],
+  ["remote_session", { state: "remote_session", holder_name: null }],
+  ["future state", { state: "paused", holder_name: null }],
+  ["malformed", { mode: "enabled" }],
+  ["unavailable", () => new Response("boom", { status: 500 })],
+];
+type AnyExecute = { execute: (a: unknown, c: unknown) => Promise<unknown> };
+
+Deno.test("move, look, antennas and setMotorMode enabled refuse unless the app lock is free: no POST, no record", async () => {
+  const methods = model.methods as unknown as Record<string, AnyExecute>;
+  for (const [label, lock] of heldLocks) {
+    for (
+      const [method, args, key] of [
+        ["move", { action: "wake_up" }, "move:wake_up"],
+        ["look", { direction: "left" }, "look:left"],
+        ["antennas", { pose: "half" }, "antennas:half"],
+        ["setMotorMode", { mode: "enabled" }, "setMotorMode:enabled"],
+      ] as const
+    ) {
+      const { ctx, writes } = context({
+        writesEnabled: true,
+        allowedWrites: [key],
+      });
+      let calls: Call[] = [];
+      await rejects(
+        withDaemon(
+          { ...idle, [LockPath]: lock },
+          () => methods[method].execute({ ...args, approved: key }, ctx),
+        ).catch((error) => {
+          calls = (error as { calls: Call[] }).calls;
+          throw error;
+        }),
+        (e: Error) =>
+          e instanceof GateError &&
+          /in use|App lock status/.test(e.message),
+        `${method} ${label}`,
+      );
+      equal(onlyGets(calls), true, `${method} ${label}`);
+      equal(calls.some((c) => `GET ${c.path}` === LockPath), true);
+      equal(writes, [], `${method} ${label}`);
+    }
+  }
+});
+
+Deno.test("the off switches (moveStop, setMotorMode disabled) work while an app holds the lock", async () => {
+  const held = { state: "local_app", holder_name: "some_app" };
+  const stop = context({ writesEnabled: true, allowedWrites: ["moveStop"] });
+  const { calls: stopCalls } = await withDaemon(
+    { ...idle, [LockPath]: held },
+    () => model.methods.moveStop.execute({ approved: "moveStop" }, stop.ctx),
+  );
+  equal(stop.writes.at(-1)?.data.outcome, "nothing-to-stop");
+  equal(stopCalls.some((c) => `GET ${c.path}` === LockPath), false);
+  const off = context({
+    writesEnabled: true,
+    allowedWrites: ["setMotorMode:disabled"],
+  });
+  const { calls: offCalls } = await withDaemon({
+    ...idle,
+    [LockPath]: held,
+    "POST /api/motors/set_mode/disabled": { uuid: uuidA },
+    "GET /api/motors/status": { mode: "disabled" },
+  }, () =>
+    model.methods.setMotorMode.execute(
+      { mode: "disabled", approved: "setMotorMode:disabled" },
+      off.ctx,
+    ));
+  equal(off.writes.at(-1)?.data.outcome, "sent");
+  equal(offCalls.some((c) => `GET ${c.path}` === LockPath), false);
 });

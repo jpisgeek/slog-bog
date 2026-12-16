@@ -66,7 +66,8 @@ restart. Each write is checked inside the method, before any request:
 - an exact `allowedWrites` entry for the method and target;
 - a per-run `approved` input equal to that entry;
 - live preconditions (daemon running; no running move for `move` and
-  `setMotorMode`; motors `enabled` for `move`);
+  `setMotorMode`; motors `enabled` for `move`; the app lock `free` for every
+  write except `moveStop` and `setMotorMode mode=disabled`);
 - one write per method per 60 seconds.
 
 `move` refuses unless the motor status reads `enabled`: in daemon 1.16.0
@@ -146,6 +147,11 @@ recorded moves (`expressions.ts`).
   good_morning → welcoming1, agent_needs_you → come1, agent_finished → yes1.
 
 ## Look and antennas
+
+The app-lock precondition was added after the 2026-12-16 live run, when an app
+started on the robot right after a write sequence: a write must not drive the
+robot while an app or a remote session holds it. An unreadable lock or an
+unknown lock state refuses.
 
 Built in 2026.12.12.5. `look` and `antennas` send one `POST /api/move/goto`
 each, to a fixed preset in `poses.ts`, through the shared gated write (gate,

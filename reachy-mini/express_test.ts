@@ -20,6 +20,8 @@ import {
 
 const base = "http://127.0.0.1:8000/";
 const hardwareId = "SYNTHETIC-HWID-0000";
+// The app-lock reply when nothing holds the robot.
+const freeLock = { state: "free", holder_name: null };
 const daemon = JSON.parse(
   await Deno.readTextFile(
     new URL("./fixtures/daemon-status.json", import.meta.url),
@@ -107,6 +109,7 @@ async function withDaemon<T>(
     }
     const all: Record<string, Reply> = {
       "GET /api/daemon/status": Response.json(daemon),
+      "GET /api/daemon/robot-app-lock-status": Response.json(freeLock),
       "GET /api/motors/status": Response.json({ mode: "enabled" }),
       "POST /api/move/goto": Response.json({ uuid: U1 }),
       "POST /api/media/wobbling/disable": Response.json({ status: "ok" }),
@@ -522,4 +525,33 @@ Deno.test("express: a running-moves read that hangs is cut off at the deadline",
   equal(took < ExpressLimits.gotoWaitMs + 1000, true, `took ${took} ms`);
   equal(writesOf(r.calls).map((x: Call) => x.path), ["/api/move/goto"]);
   equal(c.writes.at(-1)!.data.outcome, "goto-not-finished");
+});
+
+Deno.test("express refuses unless the app lock is free: no write request, no record", async () => {
+  for (
+    const lock of [
+      Response.json({ state: "local_app", holder_name: "some_app" }),
+      Response.json({ state: "remote_session", holder_name: null }),
+      Response.json({ state: "paused", holder_name: null }),
+      Response.json({ mode: "enabled" }),
+      new Response("boom", { status: 500 }),
+    ]
+  ) {
+    reset();
+    const { ctx, writes } = context();
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon(
+        { "GET /api/daemon/robot-app-lock-status": lock },
+        () => express(ctx, approve),
+      ).catch((error) => {
+        calls = (error as { calls: Call[] }).calls;
+        throw error;
+      }),
+      (e: Error) =>
+        e instanceof GateError && /in use|App lock status/.test(e.message),
+    );
+    equal(writesOf(calls), []);
+    equal(writes, []);
+  }
 });
