@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/reachy-mini",
+  "version": "2026.12.12.6",
+  "reviewedAt": "2026-12-17T13:21:07Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "error-handling",
+      "verdict": "issue",
+      "note": "reachy_mini.ts:postRoute \u2014 a sent write continues after caller cancellation; see finding 3."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "na",
+      "note": "Tests are outside the supplied published files."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "issue",
+      "note": "reachy_mini.ts:speak \u2014 a ledger write failure after upload can leave an unowned file; see finding 5."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "issue",
+      "note": "reachy_mini.ts:Replies \u2014 partial reply checks intentionally leave some response content unchecked; see finding 2."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "issue",
+      "note": "speech.ts:synthesizeSay \u2014 temporary-folder cleanup errors are ignored; see finding 4."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "issue",
+      "note": "reachy_mini.ts:Replies \u2014 backend_status permits unchecked content; see finding 2."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The extension does not present a CRUD resource API."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": ""
+    }
+  ]
+}
