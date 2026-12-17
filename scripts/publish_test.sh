@@ -168,6 +168,9 @@ cat > "$base/pubtest/pubtest_test.ts" <<'EOF'
 import { model } from "./pubtest.ts";
 Deno.test("fixture model has one method", () => {
   if (Object.keys(model.methods).length !== 1) throw new Error("methods");
+  // STUB_EDIT_IN_TEST: a test that changes a published file, then passes.
+  const f = Deno.env.get("STUB_EDIT_IN_TEST");
+  if (f) Deno.writeTextFileSync(f, "// changed\n", { append: true });
 });
 EOF
 cat > "$base/pubtest/readme.vars.yaml" <<'EOF'
@@ -186,7 +189,13 @@ cp "$root/LICENSE" "$base/pubapp/LICENSE"
 sed -e 's/pubtest/pubapp/g' -e '/^models:/,/^  - pubapp.ts$/d' -e 's/^workflows: \[\]/apps:\n  - pubapp\nworkflows: []/' \
   -e '/pubapp_test.ts/d' -e 's/^  - LICENSE$/  - LICENSE\n  - pubapp_test.ts/' \
   "$base/pubtest/manifest.yaml" > "$base/pubapp/manifest.yaml"
-printf 'Deno.test("fixture app", () => {});\n' > "$base/pubapp/pubapp_test.ts"
+cat > "$base/pubapp/pubapp_test.ts" <<'EOF'
+Deno.test("fixture app", () => {
+  // STUB_EDIT_IN_TEST: a test that changes a published file, then passes.
+  const f = Deno.env.get("STUB_EDIT_IN_TEST");
+  if (f) Deno.writeTextFileSync(f, "# changed\n", { append: true });
+});
+EOF
 sed 's/pubtest/pubapp/g' "$base/pubtest/readme.vars.yaml" > "$base/pubapp/readme.vars.yaml"
 printf 'name: "@t/pubapp"\ntitle: "Pubapp"\nentry: dist/index.html\nbridge: 1\nplatform: "1.7"\ncapabilities: []\nrun: []\nmethods: []\n' \
   > "$base/pubapp/pubapp/app.yaml"
@@ -207,7 +216,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE
+  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST
   ext=pubtest
 }
 # run_publish <answer> <args...>: sets rc and out.
@@ -396,6 +405,19 @@ export STUB_EDIT_ON_GITLEAKS=1 STUB_EDIT_FILE=pubapp/pubapp/src/App.tsx
 run_publish "" --review-only
 check "the review reads the bytes gitleaks scanned (an app source file outside the hash)" \
   eval '[ $rc -eq 0 ] && grep -q -F "source as scanned" "$STUB_STATE/prompt.txt" && ! grep -q -F "// changed" "$STUB_STATE/prompt.txt"'
+
+new_case
+export STUB_EDIT_IN_TEST=pubtest/pubtest.ts
+run_publish "" --review-only
+check "a published file changed by a gate 2 test refuses before the review" \
+  eval '[ $rc -ne 0 ] && has "content hash changed before the review" && [ "$(codex_calls)" = 0 ] && [ -z "$(verdict_file)" ]'
+
+new_case
+ext=pubapp
+export STUB_EDIT_IN_TEST=pubapp/pubapp/app.yaml
+run_publish "" --review-only
+check "an app input changed by a gate 2 test refuses before the scans" \
+  eval '[ $rc -ne 0 ] && has "a published file changed during gate 2" && [ "$(codex_calls)" = 0 ] && ! grep -q . "$STUB_STATE/gitleaks.log" 2>/dev/null'
 
 new_case
 run_publish no

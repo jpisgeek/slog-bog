@@ -109,6 +109,17 @@ if [ ${#apps[@]} -gt 0 ]; then
   command -v bun >/dev/null || { echo "bun not found (an app needs it)" >&2; exit 1; }
 fi
 
+# The hash comes before the gate 2 tests, so a test that changes a published
+# file is caught. An app's dist/ is rebuilt in gate 2, so for an app the inputs
+# without dist/ are hashed now and the full payload after the build.
+if [ ${#apps[@]} -eq 0 ]; then
+  hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
+    { echo "cannot compute the content hash of $manifest" >&2; exit 1; }
+else
+  inputs_hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest" --no-dist)" ||
+    { echo "cannot compute the input hash of $manifest" >&2; exit 1; }
+fi
+
 step "1/8 swamp extension fmt --check"
 swamp extension fmt "$manifest" --check
 
@@ -140,11 +151,18 @@ for a in ${apps[@]+"${apps[@]}"}; do
     { echo "REFUSING: rebuilt $a/dist differs from the committed dist/." >&2; exit 1; }
 done
 
-# The hash comes after the gate 2 app build (it needs dist/) and before the
-# gate 5 scans: the scans and the review then see bytes at least as new as it,
-# and the check before the model call refuses any change.
-hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
-  { echo "cannot compute the content hash of $manifest" >&2; exit 1; }
+# For an app: the inputs must be unchanged by gate 2, then the full hash (with
+# the rebuilt dist/) is taken before the gate 5 scans. Every extension: the
+# scans and the review see bytes at least as new as the hash, and the check
+# before the model call refuses any change.
+if [ ${#apps[@]} -gt 0 ]; then
+  inputs_now="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest" --no-dist)" ||
+    { echo "cannot recompute the input hash of $manifest" >&2; exit 1; }
+  [ "$inputs_now" = "$inputs_hash" ] ||
+    { echo "REFUSING: a published file changed during gate 2. Rerun." >&2; exit 1; }
+  hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
+    { echo "cannot compute the content hash of $manifest" >&2; exit 1; }
+fi
 
 step "3/8 swamp extension quality"
 swamp extension quality "$manifest"

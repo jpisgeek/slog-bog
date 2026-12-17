@@ -17,6 +17,8 @@
 //   UTF-8). Gate 5 scans the text part; gate 6 sends the text part and
 //   an inventory of the binary part, never binary bytes.
 // --apps prints the app folders the manifest lists (one per line).
+// --no-dist leaves each app's dist/ out (publish.sh hashes an app's inputs
+//   with it before gate 2 tests, when dist/ may not be built yet).
 //
 // Every mode fails (exit 1) when a published file is missing, so a list that
 // cannot be made stops the release.
@@ -52,6 +54,7 @@ const list = args.includes("--list");
 const listText = args.includes("--list-text");
 const listBinary = args.includes("--list-binary");
 const listApps = args.includes("--apps");
+const noDist = args.includes("--no-dist");
 const manifestPath = args.find((a) => !a.startsWith("--"));
 if (!manifestPath) {
   console.error("usage: content-hash.ts <manifest.yaml> [--list]");
@@ -146,6 +149,7 @@ for (const d of appDirs) {
   for (const f of ["app.yaml", "package.json", "bun.lock"]) {
     files.add(normalize(join(d, f)));
   }
+  if (noDist) continue;
   let dist: string[] = [];
   try {
     dist = await walk(join(d, "dist"));
