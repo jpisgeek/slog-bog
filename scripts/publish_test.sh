@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+# publish_test.sh — tests for publish.sh with stub swamp, codex and gitleaks on
+# PATH. The stubs log their arguments and never contact a registry or a model.
+# Each case runs publish.sh on a small fixture extension in a temp git repo.
+#
+# Usage: scripts/publish_test.sh
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/.." && pwd)"
+if ! command -v deno >/dev/null 2>&1; then
+  if [ -x "$HOME/.swamp/deno/deno" ]; then PATH="$HOME/.swamp/deno:$PATH"; export PATH
+  else echo "deno not found" >&2; exit 1; fi
+fi
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# --- stubs -------------------------------------------------------------------
+mkdir -p "$work/bin"
+cat > "$work/bin/swamp" <<'STUB'
+#!/usr/bin/env bash
+# Stub swamp. Emulates the push dry run's review warnings from the report file.
+set -euo pipefail
+echo "$*" >> "$STUB_STATE/swamp.log"
+[ "$1 $2" = "extension push" ] || exit 0
+case " $* " in *" --dry-run "*) ;; *) echo "$*" > "$STUB_STATE/push.args"; exit 0 ;; esac
+n=$(( $(cat "$STUB_STATE/dry.count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_STATE/dry.count"
+exec python3 - "$n" <<'PY'
+import json, os, sys
+n = sys.argv[1]
+env = os.environ.get
+path = os.path.join(env("SWAMP_EXTENSION_REVIEW_DIR"), "swamp-extension-review", "_t_pubtest-STUBHASH.json")
+ids = ["credentials-secrets", "error-handling", "schema-strictness"]
+review = []
+if not os.path.exists(path):
+    review.append({"ruleId": "adversarial-review-report", "file": path, "message": "No adversarial review recorded",
+                   "skeleton": {"extension": "@t/pubtest", "version": "2026.1.1.1", "reviewedAt": "<ISO-8601 timestamp>",
+                                "dimensions": [{"id": i, "verdict": "pending", "note": ""} for i in ids]}})
+else:
+    for d in json.load(open(path))["dimensions"]:
+        if d["verdict"] == "issue":
+            review.append({"ruleId": "adversarial-review-dimension-issue", "file": path, "message": d["id"] + ": " + d["note"]})
+r = {"status": "dry_run", "warnings": {"review": review} if review else {},
+     "registryChecks": [{"name": "authentication", "status": "passed"}],
+     "unresolvedWarnings": [{"ruleId": w["ruleId"], "file": w["file"]} for w in review]}
+if env("STUB_DRY_ON", n) == n:
+    for key, value in json.loads(env("STUB_DRY_MERGE", "{}")).items():
+        if key == "warnings":
+            for k, v in value.items():
+                r["warnings"].setdefault(k, []).extend(v)
+        else:
+            r[key] = value
+print(json.dumps(r))
+PY
+STUB
+cat > "$work/bin/codex" <<'STUB'
+#!/usr/bin/env bash
+# Stub codex exec: writes a verdict (and a filled skeleton) to the -o file.
+set -euo pipefail
+echo call >> "$STUB_STATE/codex.calls"
+out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
+cat > "$out.prompt"
+exec python3 - "$out" <<'PY'
+import json, os, re, sys
+prompt = open(sys.argv[1] + ".prompt").read()
+os.remove(sys.argv[1] + ".prompt")
+env = os.environ.get
+text = "# Secrets & Security Review\nverdict: %s\n\n## Findings\nnone\n" % env("STUB_VERDICT", "PASS")
+m = re.search(r"=== ADVERSARIAL SKELETON ===\n(.*?)\n=== END ADVERSARIAL SKELETON ===", prompt, re.S)
+if m:
+    rep = json.loads(m.group(1))
+    for d in rep["dimensions"]:
+        d["verdict"] = "pass"
+    mode = env("STUB_REPORT", "pass")
+    if mode == "issue":
+        rep["dimensions"][1].update(verdict="issue", note="x.ts:1 a low item")
+    elif mode == "pending":
+        rep["dimensions"][0]["verdict"] = "pending"
+    elif mode == "missing-id":
+        rep["dimensions"].pop()
+    text += "\n## Adversarial report\n```json\n" + json.dumps(rep, indent=2) + "\n```\n"
+open(sys.argv[1], "w").write(text)
+PY
+STUB
+cat > "$work/bin/gitleaks" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$STUB_STATE/gitleaks.log"
+[ "${STUB_LEAK:-0}" = "1" ] && { echo "leak found"; exit 1; }
+exit 0
+STUB
+chmod +x "$work/bin/"*
+
+# --- fixture repo ------------------------------------------------------------
+base="$work/base"
+mkdir -p "$base/pubtest"
+cp -R "$root/scripts" "$root/review" "$root/templates" "$base/"
+printf '# fixture\n\n<!-- extensions:start -->\n<!-- extensions:end -->\n' > "$base/README.md"
+cp "$root/LICENSE" "$base/LICENSE"; cp "$root/LICENSE" "$base/pubtest/LICENSE"
+cat > "$base/pubtest/manifest.yaml" <<'EOF'
+manifestVersion: 1
+name: "@t/pubtest"
+version: 2026.1.1.1
+license: MIT
+description: Fixture for the publish.sh tests.
+repository: https://example.com/pubtest
+paths:
+  base: manifest
+models:
+  - pubtest.ts
+workflows: []
+vaults: []
+drivers: []
+datastores: []
+reports: []
+additionalFiles:
+  - README.md
+  - readme.vars.yaml
+  - LICENSE
+  - pubtest_test.ts
+dependencies: []
+EOF
+cat > "$base/pubtest/pubtest.ts" <<'EOF'
+/** Fixture model for the publish.sh tests. */
+import { z } from "npm:zod@4";
+
+/** No global arguments. */
+export const GlobalArgsSchema = z.object({});
+/** One read-only method. */
+export const model = {
+  type: "@t/pubtest",
+  version: "2026.1.1.1",
+  globalArguments: GlobalArgsSchema,
+  resources: {
+    echo: {
+      description: "Echo",
+      schema: z.object({ ok: z.boolean() }),
+      lifetime: "1d" as const,
+      garbageCollection: 1,
+    },
+  },
+  methods: {
+    ping: {
+      description: "Return ok",
+      arguments: z.object({}),
+      execute: () => ({ dataHandles: [] }),
+    },
+  },
+};
+EOF
+cat > "$base/pubtest/pubtest_test.ts" <<'EOF'
+import { model } from "./pubtest.ts";
+Deno.test("fixture model has one method", () => {
+  if (Object.keys(model.methods).length !== 1) throw new Error("methods");
+});
+EOF
+cat > "$base/pubtest/readme.vars.yaml" <<'EOF'
+package: "@t/pubtest"
+purpose: Fixture for the publish.sh tests.
+example: |
+  type: "@t/pubtest"
+  name: pubtest
+security: |
+  **Threat model.** One operator on a home network.
+EOF
+( cd "$base"
+  deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null
+  git init -q && git add -A && git -c user.name=t -c user.email=t@example.com commit -q -m fixture )
+
+# --- harness -----------------------------------------------------------------
+pass=0; fail=0
+# new_case: a fresh copy of the fixture repo and stub state.
+new_case() {
+  case_dir="$work/case$((pass + fail))"
+  rm -rf "$case_dir"; cp -R "$base" "$case_dir"
+  export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
+  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE
+}
+# run_publish <answer> <args...>: sets rc and out.
+run_publish() {
+  local answer="$1"; shift
+  set +e
+  out="$(cd "$case_dir" && printf '%s\n' "$answer" |
+    PATH="$work/bin:$PATH" scripts/publish.sh pubtest "$@" 2>&1)"
+  rc=$?
+  set -e
+}
+codex_calls() { if [ -f "$STUB_STATE/codex.calls" ]; then wc -l < "$STUB_STATE/codex.calls" | tr -d ' '; else echo 0; fi; }
+dry_runs() { cat "$STUB_STATE/dry.count" 2>/dev/null || echo 0; }
+check() { # check <description> <condition...>
+  local what="$1"; shift
+  if "$@"; then pass=$((pass + 1)); echo "ok   $what"
+  else fail=$((fail + 1)); echo "FAIL $what (rc=$rc)"; printf '%s\n' "$out" | tail -15 | sed 's/^/     /'; fi
+}
+has() { printf '%s\n' "$out" | grep -q -F -- "$1"; }
+pushed() { [ -f "$STUB_STATE/push.args" ]; }
+report() { ls "$case_dir"/reviews/pubtest/swamp-extension-review/*.json >/dev/null 2>&1; }
+verdict_file() { ls "$case_dir"/reviews/pubtest/*.md 2>/dev/null | head -1; }
+
+# --- cases -------------------------------------------------------------------
+new_case
+run_publish JP-GO
+check "PASS reaches JP-GO and pushes interactively (no --yes, no --json)" \
+  eval '[ $rc -eq 0 ] && pushed && ! grep -q -E -- "--yes|--json" "$STUB_STATE/push.args" && [ "$(codex_calls)" = 1 ] && report && [ "$(dry_runs)" = 2 ]'
+
+new_case
+export STUB_REPORT=issue
+run_publish "" --review-only
+check "--review-only writes a verdict and a report with an issue" \
+  eval '[ $rc -eq 0 ] && report && [ -n "$(verdict_file)" ] && ! pushed'
+run_publish JP-GO --skip-review
+check "retry reuses the cached verdict and the report with issues; no model call" \
+  eval '[ $rc -eq 0 ] && pushed && [ "$(codex_calls)" = 1 ] && has "review issues" && has "error-handling"'
+
+new_case
+( # At the prompt: once dry run 2 has run, change a file, then answer JP-GO.
+  for _ in $(seq 300); do
+    [ "$(cat "$STUB_STATE/dry.count" 2>/dev/null || echo 0)" = 2 ] && break; sleep 0.2
+  done
+  echo "// changed" >> "$case_dir/pubtest/pubtest.ts"
+  echo JP-GO
+) > "$work/answer.fifo.txt" &
+feeder=$!
+set +e
+out="$(cd "$case_dir" && { while kill -0 "$feeder" 2>/dev/null; do sleep 0.2; done; cat "$work/answer.fifo.txt"; } |
+  PATH="$work/bin:$PATH" scripts/publish.sh pubtest 2>&1)"; rc=$?
+set -e
+check "a file changed at the JP-GO prompt refuses after JP-GO" \
+  eval '[ $rc -ne 0 ] && has "content hash changed since the review" && ! pushed'
+
+new_case
+export STUB_DRY_ON=1 STUB_DRY_MERGE='{"warnings":{"safety":[{"ruleId":"deno-command"}]}}'
+run_publish JP-GO
+check "a safety warning refuses in dry run 1, before any model call" \
+  eval '[ $rc -ne 0 ] && has "REFUSING: resolve the warnings" && [ "$(codex_calls)" = 0 ]'
+
+new_case
+export STUB_DRY_ON=2 STUB_DRY_MERGE='{"warnings":{"review":[{"ruleId":"adversarial-review-report"}]}}'
+run_publish JP-GO
+check "adversarial-review-report refuses in dry run 2" \
+  eval '[ $rc -ne 0 ] && has "warning review: adversarial-review-report" && ! pushed'
+
+new_case
+export STUB_DRY_ON=1 STUB_DRY_MERGE='{"registryChecks":[{"name":"authentication","status":"not-run"}]}'
+run_publish JP-GO
+check "a not-run registry check refuses" eval '[ $rc -ne 0 ] && has "is not-run" && [ "$(codex_calls)" = 0 ]'
+
+new_case
+export STUB_DRY_ON=2 STUB_DRY_MERGE='{"registryChecks":[{"name":"version-exists","status":"failed"}]}'
+run_publish JP-GO
+check "a failed registry check refuses in dry run 2" eval '[ $rc -ne 0 ] && has "is failed" && ! pushed'
+
+new_case
+export STUB_DRY_ON=1 STUB_DRY_MERGE='{"registryChecks":[]}'
+run_publish JP-GO
+check "an empty registryChecks list refuses" eval '[ $rc -ne 0 ] && has "registryChecks is missing or empty"'
+
+new_case
+export STUB_DRY_ON=1 STUB_DRY_MERGE='{"warnings":{"dependencyTrust":[{"cause":"not-audited"}]}}'
+run_publish JP-GO
+check "a not-audited dependency refuses" eval '[ $rc -ne 0 ] && has "dependencyTrust: not-audited"'
+
+new_case
+export STUB_DRY_ON=2 STUB_DRY_MERGE='{"acceptedWarnings":[{"ruleId":"deno-command"}]}'
+run_publish JP-GO
+check "acceptedWarnings refuses" eval '[ $rc -ne 0 ] && has "acceptedWarnings is not empty" && ! pushed'
+
+new_case
+hash="$(cd "$case_dir" && deno run -q --allow-read --allow-run scripts/content-hash.ts pubtest/manifest.yaml)"
+mkdir -p "$case_dir/reviews/pubtest"
+printf 'verdict: PASS\n' > "$case_dir/reviews/pubtest/$hash.md"
+run_publish JP-GO
+check "a cached PASS without its report refuses; no model call" \
+  eval '[ $rc -ne 0 ] && has "Delete the verdict to review again" && [ "$(codex_calls)" = 0 ]'
+run_publish JP-GO --skip-review
+check "the same with --skip-review" \
+  eval '[ $rc -ne 0 ] && has "Delete the verdict to review again" && [ "$(codex_calls)" = 0 ]'
+
+new_case
+export STUB_VERDICT=FAIL
+run_publish JP-GO
+check "a FAIL verdict exits at the review" eval '[ $rc -ne 0 ] && has "review did not PASS" && [ "$(dry_runs)" = 1 ]'
+run_publish JP-GO
+check "a FAIL verdict is never rerun" eval '[ $rc -ne 0 ] && has "review did not PASS" && [ "$(codex_calls)" = 1 ]'
+
+new_case
+export STUB_REPORT=pending
+run_publish JP-GO
+check "a report with pending refuses; no verdict is kept" \
+  eval '[ $rc -ne 0 ] && has "verdict '"'"'pending'"'"'" && [ -z "$(verdict_file)" ] && ! report'
+
+new_case
+export STUB_REPORT=missing-id
+run_publish JP-GO
+check "a report with a missing id refuses" eval '[ $rc -ne 0 ] && has "dimensions differ from the skeleton" && [ -z "$(verdict_file)" ]'
+
+new_case
+export STUB_LEAK=1
+run_publish JP-GO
+check "a gitleaks hit refuses for an extension without apps" \
+  eval '[ $rc -ne 0 ] && has "gitleaks found something" && [ "$(dry_runs)" = 0 ]'
+
+new_case
+run_publish JP-GO --skip-review
+check "--skip-review without a verdict exits 1" eval '[ $rc -eq 1 ] && has "no verdict exists" && [ "$(codex_calls)" = 0 ]'
+
+new_case
+sed -i.bak '/Threat model/d' "$case_dir/pubtest/README.md"; rm -f "$case_dir/pubtest/README.md.bak"
+sed -i.bak '/Threat model/d' "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_dir/pubtest/readme.vars.yaml.bak"
+( cd "$case_dir" && deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null )
+run_publish JP-GO
+check "a README without a Threat model refuses before the review" \
+  eval '[ $rc -ne 0 ] && has "has no Threat model section" && [ "$(codex_calls)" = 0 ]'
+
+new_case
+run_publish no
+check "an answer other than JP-GO aborts without a push" eval '[ $rc -ne 0 ] && has "aborted." && ! pushed'
+
+echo
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]

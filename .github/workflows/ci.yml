@@ -122,6 +122,9 @@ jobs:
           deno cache scripts/content-hash.ts
           python3 -m unittest discover -s tests -p committed_reviews_test.py
 
+      - name: publish.sh behaviour (stub swamp, codex and gitleaks; no registry, no model)
+        run: scripts/publish_test.sh
+
       - name: every extension has tests
         run: |
           missing=""
