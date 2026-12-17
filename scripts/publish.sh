@@ -25,10 +25,20 @@
 #   2 deno fmt --check + deno test (sibling *_test.ts)
 #   3 swamp extension quality
 #   4 gen-readme.ts --check           README equals the generated one
-#   5 scan-identifiers.sh             generic rules + private denylist
-#   6 security review                 codex pass → reviews/<name>/<hash>.md, must be PASS
-#   7 swamp extension push --dry-run  (built-in adversarial review forced fresh)
-#   8 STOP for operator approval, then push
+#   5 scan-identifiers.sh, gitleaks   generic rules + private denylist; credentials
+#   7 swamp extension push --dry-run  run 1, before the review (warnings rule)
+#   6 security review                 codex pass → reviews/<name>/<hash>.md, must be
+#                                     PASS; the same call fills Swamp's adversarial
+#                                     report (reviews/<name>/swamp-extension-review/)
+#   7 swamp extension push --dry-run  run 2, after the review
+#   8 STOP for operator approval, recheck the hash, then an interactive push
+#
+# Warnings rule (both dry runs): refuse unless status is dry_run, registryChecks
+# is a non-empty list of passed checks, and every warning and unresolved warning
+# is allowed. Run 1 allows adversarial-review-report (no report yet) and
+# adversarial-review-dimension-issue (a completed report with issues). Run 2
+# allows only adversarial-review-dimension-issue. Swamp's own push prompt then
+# asks the operator to confirm those issues; its summary records the waiver.
 #
 # An extension that lists `apps:` gets more (the plain path is unchanged):
 #   2 deno fmt and deno test leave the app folders out; in each app folder:
@@ -38,32 +48,17 @@
 #     included, plus the payload's text files) with --require-denylist; then
 #     gitleaks on those files and the payload; then app-binaries.ts (each
 #     binary must come from a locked dependency)
-#   6 the prompt gets the text files and the binary inventory, never binary
-#     bytes; the verdict is still keyed to the full content hash
+#   6 the prompt gets the text files as gitleaks scanned them and the binary
+#     inventory, never binary bytes; the verdict is still keyed to the full
+#     content hash
 set -euo pipefail
 
 # ---------------------------------------------------------------------------
-# PUBLISHING: REOPENED 2026-09-10 (supersedes the 2026-09-01 retirement).
-#
-# Why it was retired (2026-09-01): most of what had been published was
-# agent-driven exploration nobody actually ran, wrapped in gates heavier than
-# the work they guarded, so the repo was frozen to reference-only.
-#
-# Why it is open again (2026-09-10, Jason's decision): the repo now grows
-# extensions built against real backends — caddy manages live systemd Caddy
-# routes with drift checks and rollback; others wrap real fleet services.
-# Freezing the whole repo to stop the exploration junk was too blunt. The
-# retirement's real lesson — do not ship things nobody verified — is carried
-# not by a blanket wall but by the per-extension gates below, and by gate 6 in
-# particular: NOTHING publishes without a FRESH security verdict bound to its
-# exact current bytes (reviews/<name>/<contenthash>.md, verdict: PASS). Stale
-# verdicts (the reviewer or the bytes changed) and self-authored verdicts do
-# not admit a push. Validity is enforced per extension, at publish time, on the
-# real bytes — which is stricter than an all-or-nothing freeze ever was.
-#
-# The kill-switch is retained, inverted: publishing is open by default; set
-# SLOG_BOG_PUBLISH_STOPPED=1 to re-close the repo instantly if that is ever
-# the right call again.
+# Kill-switch: publishing is open by default. Set SLOG_BOG_PUBLISH_STOPPED=1 to
+# re-close the repo instantly if that is ever the right call again. NOTHING
+# publishes without a security verdict bound to its exact current bytes
+# (reviews/<name>/<contenthash>.md, verdict: PASS). History of the 2026-09-01
+# retirement and the 2026-09-10 reopening: docs/publishing.md.
 # ---------------------------------------------------------------------------
 if [ "${SLOG_BOG_PUBLISH_STOPPED:-}" = "1" ]; then
   echo "publish.sh: publishing is manually re-closed (SLOG_BOG_PUBLISH_STOPPED=1). Unset it to reopen." >&2
@@ -79,7 +74,7 @@ if ! command -v deno >/dev/null 2>&1; then
 fi
 
 name="${1:-}"; shift || true
-[ -n "$name" ] || { sed -n '2,25p' "$0"; exit 2; }
+[ -n "$name" ] || { sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2; }
 review_only=0; skip_review=0; channel=""; allow_untested=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -114,6 +109,17 @@ if [ ${#apps[@]} -gt 0 ]; then
   command -v bun >/dev/null || { echo "bun not found (an app needs it)" >&2; exit 1; }
 fi
 
+# The hash comes before the gate 2 tests, so a test that changes a published
+# file is caught. An app's dist/ is rebuilt in gate 2, so for an app the inputs
+# without dist/ are hashed now and the full payload after the build.
+if [ ${#apps[@]} -eq 0 ]; then
+  hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
+    { echo "cannot compute the content hash of $manifest" >&2; exit 1; }
+else
+  inputs_hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest" --no-dist)" ||
+    { echo "cannot compute the input hash of $manifest" >&2; exit 1; }
+fi
+
 step "1/8 swamp extension fmt --check"
 swamp extension fmt "$manifest" --check
 
@@ -145,13 +151,26 @@ for a in ${apps[@]+"${apps[@]}"}; do
     { echo "REFUSING: rebuilt $a/dist differs from the committed dist/." >&2; exit 1; }
 done
 
+# For an app: the inputs must be unchanged by gate 2, then the full hash (with
+# the rebuilt dist/) is taken before the gate 5 scans. Every extension: the
+# scans and the review see bytes at least as new as the hash, and the check
+# before the model call refuses any change.
+if [ ${#apps[@]} -gt 0 ]; then
+  inputs_now="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest" --no-dist)" ||
+    { echo "cannot recompute the input hash of $manifest" >&2; exit 1; }
+  [ "$inputs_now" = "$inputs_hash" ] ||
+    { echo "REFUSING: a published file changed during gate 2. Rerun." >&2; exit 1; }
+  hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
+    { echo "cannot compute the content hash of $manifest" >&2; exit 1; }
+fi
+
 step "3/8 swamp extension quality"
 swamp extension quality "$manifest"
 
 step "4/8 README is generated and current"
 deno run --allow-read --allow-run --allow-env scripts/gen-readme.ts --check "$name"
 
-step "5/8 identifier scan"
+step "5/8 identifier scan and gitleaks"
 published_out="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest" --list)" ||
   { echo "cannot list the published files of $manifest" >&2; exit 1; }
 published=()
@@ -162,6 +181,7 @@ if [ ${#apps[@]} -eq 0 ]; then
   fi
   scripts/scan-identifiers.sh "${published[@]}"
   review_files=("${published[@]}")
+  inventory=()
   binaries=""
 else
   inventory_out="$(scripts/app-inventory.sh "$name")" ||
@@ -170,71 +190,189 @@ else
   while IFS= read -r f; do [ -n "$f" ] && inventory+=("$f"); done <<< "$inventory_out"
   [ ${#inventory[@]} -gt 0 ] || { echo "empty app inventory" >&2; exit 1; }
   scripts/scan-identifiers.sh --require-denylist "${inventory[@]}"
-  # Credentials: gitleaks on the public source and the whole payload, before
-  # gate 6 sends any content off this machine. A copy keeps node_modules and
-  # other ignored files out.
-  command -v gitleaks >/dev/null || { echo "gitleaks not found (an app needs it)" >&2; exit 1; }
-  leakdir="$(mktemp -d)"
-  for f in "${inventory[@]}" "${published[@]}"; do
-    mkdir -p "$leakdir/$(dirname "$f")"; cp "$f" "$leakdir/$f"
-  done
-  gitleaks dir --no-banner --redact "$leakdir" || { rm -rf "$leakdir"; echo "gitleaks found something" >&2; exit 1; }
-  rm -rf "$leakdir"
   # Binaries are not text-scanned and not sent to the reviewer: each must be
   # byte-identical to a file in a locked runtime dependency.
   binaries="$(deno run -q --allow-read --allow-run --allow-net=registry.npmjs.org scripts/app-binaries.ts "$manifest")"
   printf '%s\n' "$binaries"
   review_files=("${inventory[@]}")
 fi
+# Credentials, for every extension: gitleaks on the public source (and an app's
+# whole payload) before gate 6 sends any content off this machine. A copy keeps
+# node_modules and other ignored files out. The review prompt reads this same
+# copy, so the reviewer gets exactly the bytes gitleaks scanned.
+command -v gitleaks >/dev/null || { echo "gitleaks not found" >&2; exit 1; }
+leakdir="$(mktemp -d)"
+trap 'rm -rf "$leakdir"' EXIT
+for f in ${inventory[@]+"${inventory[@]}"} "${published[@]}"; do
+  mkdir -p "$leakdir/$(dirname "$f")"; cp "$f" "$leakdir/$f"
+done
+gitleaks dir --no-banner --redact "$leakdir" || { echo "gitleaks found something" >&2; exit 1; }
 
-step "6/8 secrets & security review ($model)"
-hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")"
 verdict="reviews/$name/$hash.md"
 mkdir -p "reviews/$name"
-# A verdict is keyed on the content hash, so an unchanged extension keeps the
-# verdict it already has. That is deliberate policy, not merely a saved API
-# call. The security reviewer changed from claude-fable-5 to
-# gpt-daybreak-blue-latest on 2026-08-28, and the ruling was that existing
-# verdicts stand for the versions they were bound to: those exact bytes were
-# reviewed by what was the gate of record at the time, and re-reviewing
-# already-published code changes nothing about what is already public.
-# On 2026-12-14 OpenAI told headless CLI users to stop using the
-# gpt-daybreak-*-latest aliases. The gate now names a specific Daybreak
-# model (gpt-6-sol) and passes -c daybreak=true. The same ruling applies
-# to existing verdicts.
-#
-# Any NEW content hash gets the new reviewer. Change one byte of a published
-# extension and it is reviewed afresh -- that is the property that matters,
-# and it is why the cache is keyed on content rather than on version.
+# Swamp keeps its adversarial report beside the verdicts, so it is committed
+# with them and a retry finds it. Its file name uses Swamp's own content hash.
+export SWAMP_EXTENSION_REVIEW_DIR="$root/reviews/$name"
+
+# The warnings rule. Arguments: the review ruleIds this dry run allows.
+warnings_rule='
+import json, sys
+allowed = set(sys.argv[1:])
+r = json.load(sys.stdin)
+bad = []
+if r.get("status") != "dry_run":
+    bad.append("status is %r, not dry_run" % r.get("status"))
+checks = r.get("registryChecks")
+if not isinstance(checks, list) or not checks:
+    bad.append("registryChecks is missing or empty")
+else:
+    bad += ["registry check %s is %s" % (c.get("name") or c.get("id"), c.get("status"))
+            for c in checks if c.get("status") != "passed"]
+for key, items in (r.get("warnings") or {}).items():
+    for w in (items if isinstance(items, list) else [items] if items else []):
+        rule = w.get("ruleId") if isinstance(w, dict) else None
+        if key != "review" or rule not in allowed:
+            bad.append("warning %s: %s" % (key, rule or (w.get("cause") if isinstance(w, dict) else w)))
+for w in r.get("unresolvedWarnings") or []:
+    if not isinstance(w, dict) or w.get("ruleId") not in allowed:
+        bad.append("unresolved warning: %s" % (w.get("ruleId") if isinstance(w, dict) else w))
+if r.get("acceptedWarnings"):
+    bad.append("acceptedWarnings is not empty")
+for b in bad:
+    print("  " + b, file=sys.stderr)
+sys.exit(1 if bad else 0)
+'
+# dry_run <allowed ruleId>...: one push dry run, then the warnings rule.
+dry_run() {
+  local cmd=(swamp extension push "$manifest" --dry-run --json)
+  [ -n "$channel" ] && cmd+=(--channel "$channel")
+  dry_result="$("${cmd[@]}")" || { echo "dry run failed — not pushing." >&2; exit 1; }
+  printf '%s\n' "$dry_result"
+  printf '%s\n' "$dry_result" | python3 -c "$warnings_rule" "$@" ||
+    { echo "REFUSING: resolve the warnings or registry checks listed above, then rerun." >&2; exit 1; }
+}
+
+step "7/8 swamp extension push --dry-run (run 1, before the review)"
+# Comments that accept a safety finding change the hash, so they must land
+# before the review, not after it.
+dry_run adversarial-review-report adversarial-review-dimension-issue
+# A missing, stale or incomplete adversarial report names its path and carries
+# a fill-in skeleton. The review below fills it.
+skeleton="$(mktemp)"
+report_path="$(printf '%s\n' "$dry_result" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+for w in (r.get("warnings") or {}).get("review") or []:
+    if w.get("ruleId") == "adversarial-review-report":
+        if not w.get("file") or not isinstance(w.get("skeleton"), dict):
+            sys.exit("the dry run asks for an adversarial report but gives no path or skeleton")
+        json.dump(w["skeleton"], open(sys.argv[1], "w"))
+        print(w["file"])
+        break
+' "$skeleton")" || { rm -f "$skeleton"; exit 1; }
+
+step "6/8 secrets & security review ($model)"
+# The review's stop rule judges findings against the extension's threat model.
+grep -q -E '^(#+[[:space:]]+Threat model[[:space:]]*$|\*\*Threat model\.?\*\*[[:space:]]+[^[:space:]])' "$name/README.md" ||
+  { rm -f "$skeleton"; echo "REFUSING: $name/README.md has no Threat model section." >&2; exit 1; }
+# One review per content hash. An unchanged extension keeps its verdict, and a
+# FAIL verdict is never rerun. Why existing verdicts stand after a reviewer
+# change: docs/publishing.md.
 if [ -f "$verdict" ]; then
   echo "verdict already on file for ${hash:0:12}…: $verdict"
+  if [ -n "$report_path" ] && grep -q -E '^verdict:[[:space:]]*PASS[[:space:]]*$' "$verdict"; then
+    rm -f "$skeleton"
+    echo "REFUSING: this PASS verdict has no adversarial report for the current code." >&2
+    echo "Delete the verdict to review again: rm $verdict" >&2
+    exit 1
+  fi
 elif [ "$skip_review" -eq 1 ]; then
+  rm -f "$skeleton"
   echo "--skip-review given but no verdict exists for ${hash:0:12}…" >&2; exit 1
 else
-  command -v codex >/dev/null || { echo "codex CLI not found" >&2; exit 1; }
+  command -v codex >/dev/null || { rm -f "$skeleton"; echo "codex CLI not found" >&2; exit 1; }
   prompt="$(mktemp)"
   {
     cat review/secrets-security-pass.md
     printf '\n\n# INPUT\nextension: %s\nversion: %s\ncontent-hash: %s\ndate: %s\n\n' \
       "$name" "$version" "$hash" "$(date +%F)"
     for f in "${review_files[@]}"; do
-      printf '=== FILE: %s ===\n' "$f"; cat "$f"; printf '\n=== END FILE ===\n\n'
+      printf '=== FILE: %s ===\n' "$f"; cat "$leakdir/$f"; printf '\n=== END FILE ===\n\n'
     done
     if [ -n "$binaries" ]; then
       printf '=== BINARY INVENTORY (bytes not sent; each is byte-identical to the named file of a dependency at its bun.lock version; all are in the content hash) ===\n%s\n=== END BINARY INVENTORY ===\n\n' "$binaries"
     fi
+    if [ -n "$report_path" ]; then
+      printf '=== ADVERSARIAL SKELETON ===\n'; cat "$skeleton"; printf '\n=== END ADVERSARIAL SKELETON ===\n'
+    fi
   } > "$prompt"
-  # -o writes ONLY the model's final message. Without it the whole transcript
-  # -- hook lines, token counts, ANSI -- lands in the committed verdict, and
-  # the PASS grep below would be matching against decoration rather than a
-  # verdict. --cd is required because codex exec refuses to run outside a
-  # trusted git directory.
+  # The verdict is filed under $hash, so the prompt must hold exactly those
+  # bytes: a file that changed since the hash refuses before the model call.
+  hash_prompt="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
+    { rm -f "$prompt" "$skeleton"; echo "cannot recompute the content hash" >&2; exit 1; }
+  [ "$hash_prompt" = "$hash" ] || {
+    rm -f "$prompt" "$skeleton"
+    echo "REFUSING: content hash changed before the review (${hash:0:12}… → ${hash_prompt:0:12}…). Rerun." >&2
+    exit 1
+  }
+  # -o writes ONLY the model's final message, so the verdict file holds no
+  # transcript decoration. --cd: codex exec runs only in a trusted git dir.
   codex exec --model "$model" -c daybreak=true --cd "$root" -o "$verdict.tmp" - < "$prompt" >/dev/null
   rm -f "$prompt"
-  [ -s "$verdict.tmp" ] || { echo "review produced no output" >&2; rm -f "$verdict.tmp"; exit 1; }
+  [ -s "$verdict.tmp" ] || { rm -f "$verdict.tmp" "$skeleton"; echo "review produced no output" >&2; exit 1; }
+  if [ -n "$report_path" ]; then
+    mkdir -p "$(dirname "$report_path")"
+    # The report is the last ```json block of the review. It must match the
+    # skeleton: same extension and version, every dimension, no pending.
+    python3 -c '
+import datetime, json, re, sys
+review, skeleton, dest = sys.argv[1:4]
+def fail(m):
+    sys.exit("REFUSING: the review gave no usable adversarial report: " + m)
+blocks = re.findall(r"```json[ \t]*\n(.*?)\n```", open(review).read(), re.S)
+if not blocks:
+    fail("no json block")
+try:
+    rep = json.loads(blocks[-1])
+except ValueError as e:
+    fail("invalid JSON (%s)" % e)
+skel = json.load(open(skeleton))
+if not isinstance(rep, dict) or not isinstance(rep.get("dimensions"), list):
+    fail("no dimensions list")
+if rep.get("extension") != skel["extension"] or rep.get("version") != skel["version"]:
+    fail("wrong extension or version")
+got = {}
+for d in rep["dimensions"]:
+    if not isinstance(d, dict):
+        fail("a dimension is not an object")
+    v = {"n/a": "na"}.get(d.get("verdict"), d.get("verdict"))
+    note = d.get("note") or ""
+    if v not in ("pass", "issue", "na"):
+        fail("dimension %s has verdict %r" % (d.get("id"), d.get("verdict")))
+    if v == "issue" and not note.strip():
+        fail("dimension %s is an issue with no note" % d.get("id"))
+    if d.get("id") in got:
+        fail("dimension %s appears twice" % d.get("id"))
+    got[d.get("id")] = (v, note)
+want = [d["id"] for d in skel["dimensions"]]
+if set(got) != set(want):
+    fail("dimensions differ from the skeleton (missing %s, extra %s)"
+         % (sorted(set(want) - set(got)), sorted(set(got) - set(want), key=str)))
+out = {"extension": skel["extension"], "version": skel["version"],
+       "reviewedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+       "dimensions": [{"id": i, "verdict": got[i][0], "note": got[i][1]} for i in want]}
+with open(dest, "w") as f:
+    json.dump(out, f, indent=2)
+    f.write("\n")
+' "$verdict.tmp" "$skeleton" "$report_path.part" ||
+      { rm -f "$verdict.tmp" "$report_path.part" "$skeleton"; exit 1; }
+    mv "$report_path.part" "$report_path"
+    echo "wrote $report_path"
+  fi
   mv "$verdict.tmp" "$verdict"
   echo "wrote $verdict"
 fi
+rm -f "$skeleton"
 if grep -q -E '^verdict:[[:space:]]*PASS[[:space:]]*$' "$verdict"; then
   echo "review: PASS"
 else
@@ -244,29 +382,8 @@ else
 fi
 [ "$review_only" -eq 1 ] && { echo "--review-only: stopping after the review."; exit 0; }
 
-step "7/8 swamp extension push --dry-run"
-# The independent security verdict and Swamp's dimensional review are
-# separate evidence. Do not use --yes to waive a missing, stale, incomplete,
-# or issue-bearing dimensional report just because the security review passed.
-dry=(swamp extension push "$manifest" --dry-run --json)
-[ -n "$channel" ] && dry+=(--channel "$channel")
-dry_result="$("${dry[@]}")" || { echo "dry-run failed — not pushing." >&2; exit 1; }
-printf '%s\n' "$dry_result"
-if ! printf '%s\n' "$dry_result" | python3 -c '
-import json, sys
-result = json.load(sys.stdin)
-warnings = result.get("warnings", {})
-checks = result.get("registryChecks", [])
-if (result.get("status") != "dry_run" or not checks
-    or any(check.get("status") != "passed" for check in checks)
-    or warnings.get("review") or warnings.get("safety")
-    or any(w.get("cause") == "not-audited" for w in warnings.get("dependencyTrust", []))
-    or result.get("unresolvedWarnings") or result.get("acceptedWarnings")):
-    sys.exit(1)
-'; then
-  echo "REFUSING: resolve the review, safety, dependency audit, or registry checks shown above, then rerun." >&2
-  exit 1
-fi
+step "7/8 swamp extension push --dry-run (run 2, after the review)"
+dry_run adversarial-review-dimension-issue
 
 step "8/8 operator approval"
 echo "About to publish:"
@@ -275,6 +392,15 @@ echo "  hash      : $hash"
 echo "  verdict   : $verdict (PASS)"
 echo "  channel   : ${channel:-stable}"
 echo "  files     :"; printf '    %s\n' "${published[@]}"
+issues="$(printf '%s\n' "$dry_result" | python3 -c '
+import json, sys
+for w in (json.load(sys.stdin).get("warnings") or {}).get("review") or []:
+    print("    " + (w.get("message") or w.get("ruleId") or "").replace("\n", " "))
+')"
+if [ -n "$issues" ]; then
+  echo "  review issues (follow-ups; Swamp asks you to confirm them at the push):"
+  printf '%s\n' "$issues"
+fi
 echo
 # New packages inherit collective visibility; existing packages preserve their
 # visibility. A private release is not a staging gate for a public release.
@@ -284,17 +410,18 @@ echo "  reversal  : yank/deprecate only (the artifact was still public)."
 echo
 read -r -p "Type JP-GO to push, anything else to abort: " answer
 [ "$answer" = "JP-GO" ] || { echo "aborted."; exit 1; }
-# The PASS covers one content hash. Recheck it now, just before push: a file
-# that changed after the review must not ship under the old verdict.
+# The PASS covers one content hash. Recheck it right after JP-GO: a file that
+# changed after the review, or while the operator decided, must not ship.
 hash_now="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
   { echo "cannot recompute the content hash — not pushing." >&2; exit 1; }
 [ "$hash_now" = "$hash" ] || {
   echo "content hash changed since the review (${hash:0:12}… → ${hash_now:0:12}…) — not pushing." >&2
   exit 1
 }
-# --json never prompts and does not waive newly appearing warnings with --yes.
-# The operator gate remains the JP-GO line above.
-push=(swamp extension push "$manifest" --json)
+# Interactive push: no --json and no --yes. Swamp asks the operator to confirm
+# any remaining review issues, and its summary records what was accepted. A
+# warning that appears only now is never waived by a flag.
+push=(swamp extension push "$manifest")
 [ -n "$channel" ] && push+=(--channel "$channel")
 "${push[@]}"
 echo

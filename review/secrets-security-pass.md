@@ -148,9 +148,28 @@ tells the user so. Flag any write that could include a secret.
 Severity is a separate judgement from whether you found something. Get the
 finding right first, then ask what kind of finding it is.
 
-**block** is for a defect: the code does something its author did not intend,
-or would not defend if it were pointed at. Fixing it costs nothing but the
-fix.
+### Stop rule
+
+Judge each finding against the threat model in the extension's README (a
+"Threat model" section). The threat model can narrow what blocks, but it can
+never narrow this fixed baseline. These ALWAYS block:
+
+- anything in section 1 (secrets, operator identifiers, private paths);
+- a `MECHANICAL:` failure (see "Adversarial report" below);
+- incomplete input;
+- a finding that lets someone other than the operator run code or read
+  secrets.
+
+Outside the baseline, **block** only a concrete failure or exploit inside the
+threat model at medium severity or higher: name the input or state, and the
+wrong result. Everything else is **follow-up** (a real but low item, or one
+outside the threat model) or **operator-decision** (below). A follow-up does
+not fail the review; the operator tracks it as a task. Report every finding
+you see. The stop rule decides its severity, not whether you report it.
+
+**block** is for a defect that meets the stop rule: the code does something
+its author did not intend, or would not defend if it were pointed at. Fixing
+it costs nothing but the fix.
 
 **operator-decision** is for a trade-off: the code does exactly what its
 author meant it to do, and your fix would require giving up a feature or
@@ -175,9 +194,11 @@ that blocks on settled policy trains people to override the gate, which is
 worse than having no gate.
 
 Two limits on this. It never applies to a defect the author documented but
-plainly did not intend, and it never applies to section 1: a real credential
-or a piece of the operator's infrastructure on the published surface is a
-block whatever the surrounding comment says.
+plainly did not intend, and it never applies to the fixed baseline in "Stop
+rule" above: a real credential or a piece of the operator's infrastructure on
+the published surface, a `MECHANICAL:` failure, incomplete input, or a way for
+someone other than the operator to run code or read secrets is a block
+whatever the surrounding comment says.
 
 ## Output. Write exactly this, nothing else
 
@@ -195,9 +216,9 @@ verdict: PASS | FAIL | FAIL (incomplete input)   <- this exact line, plain
 |---|----------|-----------|------|----------|-----|
 | 1 | block    | ...       | ...  | `quoted` | ... |
 
-severity: block (must fix before publish) · fix (should fix; not a publish
-blocker on its own) · note (informational) · operator-decision (trade-off the
-operator must rule on)
+severity: block (meets the stop rule; must fix before publish) · follow-up
+(real but low, or outside the threat model; not a publish blocker) · note
+(informational) · operator-decision (trade-off the operator must rule on)
 a documented, deliberate design choice whose only fix is to give up the
 feature is operator-decision, not block. See "Assigning severity" above.
 verdict is FAIL if any finding is block, or if input was incomplete.
@@ -209,6 +230,28 @@ One line per section 1–7 stating what you looked at and found nothing, or
 ## Data written by this extension
 Bullet list of resource kinds and any personal/sensitive fields.
 ```
+
+## Adversarial report (only when the input has an ADVERSARIAL SKELETON)
+
+Swamp's push asks for its own adversarial review of the same code. Fill it in
+this same review; do not run a second one.
+
+1. First run the 4 mechanical checks, for every `writeResource` call and every
+   resource spec: (1) schema-write conformance: the data written has exactly
+   the spec's schema fields, none a placeholder; (2) truncation honesty: a
+   method that paginates or caps results writes a `truncated` field that is
+   true when it capped; (3) instance-name consistency: methods that write the
+   same spec write the same shape, and names do not collide; (4) schema field
+   coverage: every schema field is written somewhere, and nothing else is.
+   A failure is a block finding whose `what` starts with `MECHANICAL:`.
+2. Give every dimension of the skeleton a verdict: `pass`, `issue` (with a
+   `note` that names file:line and the problem) or `na` (does not apply).
+   Report every issue honestly, including follow-ups. An `issue` does not by
+   itself fail the review; the stop rule decides the verdict.
+3. Append the filled skeleton as the LAST block of your output, after "Data
+   written by this extension": a heading `## Adversarial report`, then one
+   fenced ```json block. Keep `extension`, `version` and every dimension `id`
+   exactly as given. Use only `pass`, `issue` or `na`; never `pending`.
 
 The verdict file is bound to the content hash above. Any change to any
 published file (source, README, manifest, version) invalidates it and
