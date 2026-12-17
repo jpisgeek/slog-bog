@@ -1102,3 +1102,40 @@ Deno.test("speak refuses unless the app lock is free: no synthesis, no upload, n
     equal(writes, []);
   }
 });
+
+Deno.test("speak stops with lock-held when an app takes the robot during the run", async () => {
+  for (
+    const [freeReads, sent, said] of [
+      // Held after synthesis: no delete, no upload.
+      [1, [], 1],
+      // Held before wobble: uploaded, not played.
+      [2, ["/api/media/sounds/upload"], 1],
+      // Held before play: wobble off, no play.
+      [3, ["/api/media/sounds/upload", "/api/media/wobbling/disable"], 1],
+    ] as const
+  ) {
+    const sayCalls = fakeSay();
+    speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+    const { ctx, writes } = context();
+    let reads = 0;
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon({
+        "GET /api/daemon/robot-app-lock-status": () =>
+          Response.json(
+            reads++ < freeReads
+              ? freeLock
+              : { state: "local_app", holder_name: "some_app" },
+          ),
+      }, () => speak(ctx, approve)).catch((error) => {
+        calls = (error as { calls: Call[] }).calls;
+        throw error;
+      }),
+      /taken during this run \(lock local_app\); not playing/,
+    );
+    equal(sayCalls.length, said);
+    equal(writesOf(calls).map((c) => c.path), [...sent]);
+    const last = writes.filter((w) => w.spec === "speech").at(-1)!.data;
+    equal(last.outcome, "lock-held");
+  }
+});

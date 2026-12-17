@@ -79,6 +79,17 @@ Known limit: a `move` record with `outcome: sent` means the daemon accepted the
 move (it answers at once with a task UUID); completion is reported only over the
 daemon's WebSocket.
 
+The app-lock precondition was added after the 2026-12-16 live run, when an app
+started on the robot right after a write sequence. A write checks
+`GET /api/daemon/robot-app-lock-status` before its first request and refuses
+unless it reads `free`; an unreadable reply or an unknown state also refuses.
+`express` and `speak` send several requests, so they read the lock again before
+each later robot write (express: wobble and play; speak: delete and upload,
+wobble, play) and stop with outcome `lock-held`. This narrows the window but
+does not close it: the daemon has no compare-and-set, so a lock taken between
+the read and the next request is not seen. The two off switches never read the
+lock, so a stop is never held back by an app.
+
 The rate limit fails closed (an unreadable store or an invalid last record
 refuses). `moveStop` has a lighter gate: no rate limit and no daemon-state
 check, but it still needs the gate, a successful read of the running moves and a
@@ -147,11 +158,6 @@ recorded moves (`expressions.ts`).
   good_morning → welcoming1, agent_needs_you → come1, agent_finished → yes1.
 
 ## Look and antennas
-
-The app-lock precondition was added after the 2026-12-16 live run, when an app
-started on the robot right after a write sequence: a write must not drive the
-robot while an app or a remote session holds it. An unreadable lock or an
-unknown lock state refuses.
 
 Built in 2026.12.12.5. `look` and `antennas` send one `POST /api/move/goto`
 each, to a fixed preset in `poses.ts`, through the shared gated write (gate,

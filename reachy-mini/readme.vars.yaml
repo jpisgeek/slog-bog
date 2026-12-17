@@ -239,7 +239,15 @@ security: >-
   request and only reports what the daemon says; software cannot guarantee
   that torque is off. For a real emergency, switch the robot off. The
   rate limit fails closed: if the last action record cannot be read or has
-  no valid start time, the write is refused. `moveStop` has a lighter gate
+  no valid start time, the write is refused. Every write except the two
+  off switches (`moveStop` and `setMotorMode mode=disabled`) also refuses
+  unless `GET /api/daemon/robot-app-lock-status` reads `free`: while an app
+  or a remote session holds the robot, or when the lock cannot be read or
+  has an unknown state, it sends nothing and stores nothing. `express` and
+  `speak` read the lock again before each later robot write (wobble and
+  play; for `speak` also upload) and stop with `lock-held` if it is no
+  longer free. A lock taken between that read and the next request is not
+  seen: the check narrows the window, it does not close it. `moveStop` has a lighter gate
   (no rate limit, no daemon-state check), so a stop is not held back by
   them; it still needs the gate, a successful read of the running moves and
   a stored pending record. It stops only the moves the daemon lists as

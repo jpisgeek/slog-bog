@@ -3,6 +3,7 @@
 import { deepStrictEqual as equal, rejects } from "node:assert/strict";
 import { z } from "npm:zod@4";
 import {
+  CancelledError,
   checkGate,
   GateError,
   MinWriteIntervalSeconds,
@@ -1295,11 +1296,19 @@ Deno.test("move, look, antennas and setMotorMode enabled refuse unless the app l
 Deno.test("the off switches (moveStop, setMotorMode disabled) work while an app holds the lock", async () => {
   const held = { state: "local_app", holder_name: "some_app" };
   const stop = context({ writesEnabled: true, allowedWrites: ["moveStop"] });
-  const { calls: stopCalls } = await withDaemon(
-    { ...idle, [LockPath]: held },
-    () => model.methods.moveStop.execute({ approved: "moveStop" }, stop.ctx),
+  const { calls: stopCalls } = await withDaemon({
+    ...idle,
+    [LockPath]: held,
+    "GET /api/move/running": [{ uuid: uuidA }],
+    "POST /api/move/stop": { status: "stopped" },
+  }, () => model.methods.moveStop.execute({ approved: "moveStop" }, stop.ctx));
+  equal(stop.writes.at(-1)?.data.outcome, "sent");
+  equal(
+    stopCalls.filter((c) => c.method === "POST").map((c) =>
+      JSON.parse(c.body ?? "null")
+    ),
+    [{ uuid: uuidA }],
   );
-  equal(stop.writes.at(-1)?.data.outcome, "nothing-to-stop");
   equal(stopCalls.some((c) => `GET ${c.path}` === LockPath), false);
   const off = context({
     writesEnabled: true,
@@ -1317,4 +1326,32 @@ Deno.test("the off switches (moveStop, setMotorMode disabled) work while an app 
     ));
   equal(off.writes.at(-1)?.data.outcome, "sent");
   equal(offCalls.some((c) => `GET ${c.path}` === LockPath), false);
+});
+
+Deno.test("a cancellation during the app-lock read is a cancellation: no POST, no record", async () => {
+  const controller = new AbortController();
+  const { ctx, writes } = context(
+    { writesEnabled: true, allowedWrites: ["move:wake_up"] },
+    {},
+    controller.signal,
+  );
+  let calls: Call[] = [];
+  await rejects(
+    withDaemon({
+      ...idle,
+      [LockPath]: () => {
+        controller.abort();
+        throw new DOMException("aborted", "AbortError");
+      },
+    }, () =>
+      model.methods.move.execute(
+        { action: "wake_up", approved: "move:wake_up" },
+        ctx,
+      )).catch((e) => {
+        calls = (e as { calls?: Call[] }).calls ?? [];
+        throw e;
+      }),
+    CancelledError,
+  );
+  equal([onlyGets(calls), writes], [true, []]);
 });

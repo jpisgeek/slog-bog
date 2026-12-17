@@ -724,6 +724,16 @@ async function readMotorMode(ctx: WriteContext): Promise<string> {
  * (moveStop, setMotorMode disabled) do not call this.
  */
 async function requireFreeLock(ctx: WriteContext): Promise<void> {
+  const state = await readLockState(ctx);
+  if (state !== "free") {
+    throw new GateError(
+      `The robot is in use (lock ${state}); stop the app or session first`,
+    );
+  }
+}
+
+/** The app-lock state; unreadable or malformed throws a GateError. */
+async function readLockState(ctx: WriteContext): Promise<string> {
   let reply: { httpStatus: number; body: unknown };
   try {
     reply = await readRoute(
@@ -737,12 +747,25 @@ async function requireFreeLock(ctx: WriteContext): Promise<void> {
   }
   const outcome = validate("appLock", reply.httpStatus, reply.body);
   if (!outcome.ok) throw new GateError("App lock status reply is malformed");
-  const state = enumOr(LockState, outcome.body.state, "unknown");
-  if (state !== "free") {
-    throw new GateError(
-      `The robot is in use (lock ${state}); stop the app or session first`,
-    );
+  return enumOr(LockState, outcome.body.state, "unknown");
+}
+
+/**
+ * The lock check again, inside a multi-request write (express, speak), right
+ * before a later robot write. Returns null while the lock is free, else the
+ * refusal message. A cancellation still throws.
+ */
+async function lockHeldMessage(ctx: WriteContext): Promise<string | null> {
+  let state: string;
+  try {
+    state = await readLockState(ctx);
+  } catch (error) {
+    if (error instanceof CancelledError) throw error;
+    return (error as Error).message;
   }
+  return state === "free"
+    ? null
+    : `The robot was taken during this run (lock ${state})`;
 }
 
 async function readRunning(ctx: WriteContext) {
@@ -1165,6 +1188,7 @@ const SpeakOutcome = z.enum([
   "cancelled",
   "ledger-write-failed",
   "cleanup-failed",
+  "lock-held",
 ]);
 
 /** One speak attempt. Holds the phrase key, never the text or audio. */
@@ -1234,6 +1258,7 @@ const ExpressOutcome = z.enum([
   "wobble-disable-failed",
   "play-failed",
   "quiet-hours-started",
+  "lock-held",
   "uncertain",
   "cancelled",
 ]);
@@ -1396,6 +1421,18 @@ async function express(
     await finish("cancelled", false);
     throw new CancelledError();
   }
+  // The lock again before each later robot write: an app or session that
+  // took the robot during this run stops it.
+  const recheckLock = async () => {
+    let held: string | null;
+    try {
+      held = await lockHeldMessage(wctx);
+    } catch (error) {
+      if (error instanceof CancelledError) await finish("cancelled", true);
+      throw error;
+    }
+    if (held !== null) await fail("lock-held", true, `${held}; not playing`);
+  };
 
   // One write request. Only the request is inside try, so a refusal raised
   // by fail() is never caught again and recorded twice.
@@ -1503,6 +1540,7 @@ async function express(
 
   // 3. Moves with sound: audio-driven head wobble off, so only the
   //    recorded motion moves the head. Only HTTP 200 counts.
+  await recheckLock();
   if (entry.sound) {
     let code: number | null = null;
     try {
@@ -1540,6 +1578,7 @@ async function express(
   }
 
   // 5. Play. The dataset and move come from the fixed table.
+  if (entry.sound) await recheckLock();
   const playUuid = await send(
     expressionPlayPath(args.expression),
     undefined,
@@ -1696,6 +1735,35 @@ async function speak(
   };
   const httpStatuses: number[] = [];
   let deleted = 0;
+  // The lock again before each later robot write group (delete and upload,
+  // wobble, play): an app or session that took the robot stops the run.
+  const recheckLock = async (
+    cacheHit: boolean,
+    requestSent: boolean | null,
+  ) => {
+    let held: string | null;
+    try {
+      held = await lockHeldMessage(ctx as unknown as WriteContext);
+    } catch (error) {
+      if (error instanceof CancelledError) {
+        return await fail("cancelled", "Speak cancelled", {
+          cacheHit,
+          requestSent,
+          httpStatuses,
+          deletedOwnedFiles: deleted,
+        });
+      }
+      throw error;
+    }
+    if (held !== null) {
+      await fail("lock-held", `${held}; not playing`, {
+        cacheHit,
+        requestSent,
+        httpStatuses,
+        deletedOwnedFiles: deleted,
+      });
+    }
+  };
   // True once the daemon answered any write request in this run (a DELETE
   // answered 404 included), so requestSent is never false after that.
   let answered = false;
@@ -1787,6 +1855,7 @@ async function speak(
       });
     }
     const wavSha256 = await sha256Hex(wav);
+    await recheckLock(cacheHit, answered);
 
     // Capacity before upload: delete the oldest owned files (owned and listed
     // only). A 404 means already gone: retire it and go on.
@@ -1979,6 +2048,7 @@ async function speak(
       deletedOwnedFiles: deleted,
     });
   }
+  await recheckLock(cacheHit, sentSoFar);
   try {
     const res = await writeRequest(baseUrl, "POST", MediaRoutes.wobbleOff);
     if (res.httpStatus !== 200) throw new RouteError(res.httpStatus, "http");
@@ -2011,6 +2081,7 @@ async function speak(
       deletedOwnedFiles: deleted,
     });
   }
+  await recheckLock(cacheHit, true);
   OwnedName.parse(name);
   try {
     const res = await writeRequest(baseUrl, "POST", MediaRoutes.play, {

@@ -555,3 +555,66 @@ Deno.test("express refuses unless the app lock is free: no write request, no rec
     equal(writes, []);
   }
 });
+
+/** Lock replies in order: free for the first `freeReads` reads, then held. */
+const lockAfter = (freeReads: number) => {
+  let reads = 0;
+  return () =>
+    Response.json(
+      reads++ < freeReads
+        ? { state: "free", holder_name: null }
+        : { state: "local_app", holder_name: "some_app" },
+    );
+};
+
+Deno.test("express stops with lock-held when an app takes the robot during the run", async () => {
+  for (
+    const [args, freeReads, sent] of [
+      // Sound: held at the check before wobble, then at the check before play.
+      [approve, 1, ["/api/move/goto"]],
+      [approve, 2, ["/api/move/goto", "/api/media/wobbling/disable"]],
+      // Silent: one check after the goto, right before play.
+      [silent, 1, ["/api/move/goto"]],
+    ] as const
+  ) {
+    reset();
+    const { ctx, writes } = context();
+    let calls: Call[] = [];
+    await rejects(
+      withDaemon(
+        { "GET /api/daemon/robot-app-lock-status": lockAfter(freeReads) },
+        () => express(ctx, args),
+      ).catch((error) => {
+        calls = (error as { calls: Call[] }).calls;
+        throw error;
+      }),
+      /taken during this run \(lock local_app\); not playing/,
+    );
+    equal(writesOf(calls).map((c) => c.path), [...sent]);
+    const last = writes.at(-1)!.data;
+    equal([last.outcome, last.requestSent], ["lock-held", true]);
+  }
+});
+
+Deno.test("a cancellation during the lock re-check records cancelled and does not play", async () => {
+  reset();
+  const controller = new AbortController();
+  const { ctx, writes } = context({}, {}, controller.signal);
+  let reads = 0;
+  let calls: Call[] = [];
+  await rejects(
+    withDaemon({
+      "GET /api/daemon/robot-app-lock-status": () => {
+        if (reads++ === 0) return Response.json(freeLock);
+        controller.abort();
+        throw new DOMException("aborted", "AbortError");
+      },
+    }, () => express(ctx, approve)).catch((error) => {
+      calls = (error as { calls: Call[] }).calls;
+      throw error;
+    }),
+    CancelledError,
+  );
+  equal(writesOf(calls).map((c) => c.path), ["/api/move/goto"]);
+  equal(writes.at(-1)!.data.outcome, "cancelled");
+});
