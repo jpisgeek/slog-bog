@@ -1660,7 +1660,10 @@ async function speak(
   const config = ctx.globalArgs;
   const { baseUrl } = config;
   const now = speakDeps.now();
-  const text = config.phrases[args.phrase];
+  // Own keys only: an inherited name such as "constructor" is unknown.
+  const text = Object.hasOwn(config.phrases, args.phrase)
+    ? config.phrases[args.phrase]
+    : undefined;
   if (text === undefined) {
     throw new GateError(`Unknown phrase: ${args.phrase}`);
   }

@@ -270,6 +270,11 @@ Deno.test("speak refuses before any write: gate, phrase, quiet hours, approval",
   const cases: [Record<string, unknown>, Record<string, unknown>, Date][] = [
     [{ writesEnabled: false }, approve, day],
     [{}, { phrase: "unknown", approved: "speak:unknown" }, day],
+    // An inherited name is not a phrase, even when allowlisted.
+    [{ allowedWrites: ["speak:constructor"] }, {
+      phrase: "constructor",
+      approved: "speak:constructor",
+    }, day],
     [{}, { ...approve, approved: "speak:other" }, day],
     [{ quietHours }, approve, night],
     [{ quietHours }, { ...approve, quietHoursOverride: true }, night],

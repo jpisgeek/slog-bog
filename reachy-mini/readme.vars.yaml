@@ -404,3 +404,29 @@ security: >-
     `expectedHardwareId`. Neither proves the device is genuine; a device on
     the robot's network could impersonate it. Control address assignment
     (a DHCP reservation) and the network.
+
+
+  **Accepted by the operator (operator decision, 2026-12-17).** The operator
+  said: "Ease up on requirements since it's a secure home robot and move
+  forward". These limits are known and accepted for a robot on a home network
+  with one operator:
+  - **Phrase text can appear in Swamp output.** Phrases are public
+    announcements that the operator writes; they are not marked sensitive, so
+    they can be written as plain text in the definition.
+  - **A cancelled speak can wait up to 10 s.** Cancelling during speech
+    synthesis does not stop the running `say` process; it ends within its 10 s
+    timeout. No robot write follows, because each write checks for
+    cancellation first.
+  - **Few info logs.** Methods log warnings, not a line at start and finish;
+    each run's records show what happened.
+  - **Temporary-folder cleanup errors are ignored.** The folder that holds
+    the phrase text and audio during synthesis is private to the operator's
+    account; a failed removal leaves it there without a warning.
+  - **An upload can lose its name.** If the ledger cannot be saved after an
+    upload, the record does not name the uploaded file, and that file is not
+    owned or cleaned up by this model. This needs a failed write to local
+    Swamp data.
+  - **Any 2xx answer to a delete counts as deleted.** The daemon answers 200;
+    another 2xx answer is not expected from it.
+  - **Cancellation after send, partial reply checks and plain HTTP** stay
+    accepted as described above (the 2026-12-13 decision).
