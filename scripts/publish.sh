@@ -48,8 +48,9 @@
 #     included, plus the payload's text files) with --require-denylist; then
 #     gitleaks on those files and the payload; then app-binaries.ts (each
 #     binary must come from a locked dependency)
-#   6 the prompt gets the text files and the binary inventory, never binary
-#     bytes; the verdict is still keyed to the full content hash
+#   6 the prompt gets the text files as gitleaks scanned them and the binary
+#     inventory, never binary bytes; the verdict is still keyed to the full
+#     content hash
 set -euo pipefail
 
 # ---------------------------------------------------------------------------
@@ -108,11 +109,6 @@ if [ ${#apps[@]} -gt 0 ]; then
   command -v bun >/dev/null || { echo "bun not found (an app needs it)" >&2; exit 1; }
 fi
 
-# The hash comes first: every gate, scan and the review then see bytes at
-# least as new as it, and the check before the model call refuses any change.
-hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
-  { echo "cannot compute the content hash of $manifest" >&2; exit 1; }
-
 step "1/8 swamp extension fmt --check"
 swamp extension fmt "$manifest" --check
 
@@ -143,6 +139,12 @@ for a in ${apps[@]+"${apps[@]}"}; do
   deno run -q --allow-read --allow-run=git scripts/dist-matches-head.ts "$a" ||
     { echo "REFUSING: rebuilt $a/dist differs from the committed dist/." >&2; exit 1; }
 done
+
+# The hash comes after the gate 2 app build (it needs dist/) and before the
+# gate 5 scans: the scans and the review then see bytes at least as new as it,
+# and the check before the model call refuses any change.
+hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
+  { echo "cannot compute the content hash of $manifest" >&2; exit 1; }
 
 step "3/8 swamp extension quality"
 swamp extension quality "$manifest"
@@ -178,14 +180,15 @@ else
 fi
 # Credentials, for every extension: gitleaks on the public source (and an app's
 # whole payload) before gate 6 sends any content off this machine. A copy keeps
-# node_modules and other ignored files out.
+# node_modules and other ignored files out. The review prompt reads this same
+# copy, so the reviewer gets exactly the bytes gitleaks scanned.
 command -v gitleaks >/dev/null || { echo "gitleaks not found" >&2; exit 1; }
 leakdir="$(mktemp -d)"
+trap 'rm -rf "$leakdir"' EXIT
 for f in ${inventory[@]+"${inventory[@]}"} "${published[@]}"; do
   mkdir -p "$leakdir/$(dirname "$f")"; cp "$f" "$leakdir/$f"
 done
-gitleaks dir --no-banner --redact "$leakdir" || { rm -rf "$leakdir"; echo "gitleaks found something" >&2; exit 1; }
-rm -rf "$leakdir"
+gitleaks dir --no-banner --redact "$leakdir" || { echo "gitleaks found something" >&2; exit 1; }
 
 verdict="reviews/$name/$hash.md"
 mkdir -p "reviews/$name"
@@ -276,7 +279,7 @@ else
     printf '\n\n# INPUT\nextension: %s\nversion: %s\ncontent-hash: %s\ndate: %s\n\n' \
       "$name" "$version" "$hash" "$(date +%F)"
     for f in "${review_files[@]}"; do
-      printf '=== FILE: %s ===\n' "$f"; cat "$f"; printf '\n=== END FILE ===\n\n'
+      printf '=== FILE: %s ===\n' "$f"; cat "$leakdir/$f"; printf '\n=== END FILE ===\n\n'
     done
     if [ -n "$binaries" ]; then
       printf '=== BINARY INVENTORY (bytes not sent; each is byte-identical to the named file of a dependency at its bun.lock version; all are in the content hash) ===\n%s\n=== END BINARY INVENTORY ===\n\n' "$binaries"

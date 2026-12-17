@@ -21,6 +21,8 @@ cat > "$work/bin/swamp" <<'STUB'
 # Stub swamp. Emulates the push dry run's review warnings from the report file.
 set -euo pipefail
 echo "$*" >> "$STUB_STATE/swamp.log"
+# "swamp app build" (run in the app folder): restore the committed dist/.
+[ "$1 $2" = "app build" ] && { git checkout -q HEAD -- dist; exit 0; }
 [ "$1 $2" = "extension push" ] || exit 0
 case " $* " in *" --dry-run "*) ;; *) echo "$*" > "$STUB_STATE/push.args"; exit 0 ;; esac
 n=$(( $(cat "$STUB_STATE/dry.count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_STATE/dry.count"
@@ -29,12 +31,13 @@ exec python3 - "$n" <<'PY'
 import json, os, sys
 n = sys.argv[1]
 env = os.environ.get
-path = os.path.join(env("SWAMP_EXTENSION_REVIEW_DIR"), "swamp-extension-review", "_t_pubtest-STUBHASH.json")
+ext = os.path.basename(env("SWAMP_EXTENSION_REVIEW_DIR"))
+path = os.path.join(env("SWAMP_EXTENSION_REVIEW_DIR"), "swamp-extension-review", "_t_%s-STUBHASH.json" % ext)
 ids = ["credentials-secrets", "error-handling", "schema-strictness"]
 review = []
 if not os.path.exists(path):
     review.append({"ruleId": "adversarial-review-report", "file": path, "message": "No adversarial review recorded",
-                   "skeleton": {"extension": "@t/pubtest", "version": "2026.1.1.1", "reviewedAt": "<ISO-8601 timestamp>",
+                   "skeleton": {"extension": "@t/" + ext, "version": "2026.1.1.1", "reviewedAt": "<ISO-8601 timestamp>",
                                 "dimensions": [{"id": i, "verdict": "pending", "note": ""} for i in ids]}})
 else:
     for d in json.load(open(path))["dimensions"]:
@@ -60,6 +63,7 @@ set -euo pipefail
 echo call >> "$STUB_STATE/codex.calls"
 out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
 cat > "$out.prompt"
+cp "$out.prompt" "$STUB_STATE/prompt.txt"
 exec python3 - "$out" <<'PY'
 import json, os, re, sys
 prompt = open(sys.argv[1] + ".prompt").read()
@@ -92,8 +96,13 @@ STUB
 cat > "$work/bin/gitleaks" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_STATE/gitleaks.log"
-[ "${STUB_EDIT_ON_GITLEAKS:-0}" = "1" ] && echo "// changed" >> pubtest/pubtest.ts
+[ "${STUB_EDIT_ON_GITLEAKS:-0}" = "1" ] && echo "// changed" >> "${STUB_EDIT_FILE:-pubtest/pubtest.ts}"
 [ "${STUB_LEAK:-0}" = "1" ] && { echo "leak found"; exit 1; }
+exit 0
+STUB
+cat > "$work/bin/bun" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$STUB_STATE/bun.log"
 exit 0
 STUB
 chmod +x "$work/bin/"*
@@ -170,8 +179,25 @@ example: |
 security: |
   **Threat model.** One operator on a home network.
 EOF
+# A second fixture with an app. Its source (src/) is public but not in the
+# content hash; its dist/ is committed and the stub build restores it.
+mkdir -p "$base/pubapp/pubapp/src" "$base/pubapp/pubapp/dist"
+cp "$root/LICENSE" "$base/pubapp/LICENSE"
+sed -e 's/pubtest/pubapp/g' -e '/^models:/,/^  - pubapp.ts$/d' -e 's/^workflows: \[\]/apps:\n  - pubapp\nworkflows: []/' \
+  -e '/pubapp_test.ts/d' -e 's/^  - LICENSE$/  - LICENSE\n  - pubapp_test.ts/' \
+  "$base/pubtest/manifest.yaml" > "$base/pubapp/manifest.yaml"
+printf 'Deno.test("fixture app", () => {});\n' > "$base/pubapp/pubapp_test.ts"
+sed 's/pubtest/pubapp/g' "$base/pubtest/readme.vars.yaml" > "$base/pubapp/readme.vars.yaml"
+printf 'name: "@t/pubapp"\ntitle: "Pubapp"\nentry: dist/index.html\nbridge: 1\nplatform: "1.7"\ncapabilities: []\nrun: []\nmethods: []\n' \
+  > "$base/pubapp/pubapp/app.yaml"
+printf '{ "name": "pubapp", "private": true }\n' > "$base/pubapp/pubapp/package.json"
+printf '{ "lockfileVersion": 1, "workspaces": { "": { "name": "pubapp" } }, "packages": {} }\n' > "$base/pubapp/pubapp/bun.lock"
+printf '<!doctype html><title>pubapp</title>\n' > "$base/pubapp/pubapp/dist/index.html"
+printf 'export const App = () => "source as scanned";\n' > "$base/pubapp/pubapp/src/App.tsx"
+echo "no-such-private-name-zq7" > "$work/denylist.txt"
 ( cd "$base"
   deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null
+  deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubapp >/dev/null
   git init -q && git add -A && git -c user.name=t -c user.email=t@example.com commit -q -m fixture )
 
 # --- harness -----------------------------------------------------------------
@@ -181,14 +207,15 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS
+  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE
+  ext=pubtest
 }
 # run_publish <answer> <args...>: sets rc and out.
 run_publish() {
   local answer="$1"; shift
   set +e
   out="$(cd "$case_dir" && printf '%s\n' "$answer" |
-    PATH="$work/bin:$PATH" scripts/publish.sh pubtest "$@" 2>&1)"
+    PATH="$work/bin:$PATH" SLOG_BOG_DENYLIST="$work/denylist.txt" scripts/publish.sh "$ext" "$@" 2>&1)"
   rc=$?
   set -e
 }
@@ -355,6 +382,20 @@ sed -i.bak '/Threat model/d' "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_
 run_publish JP-GO
 check "a README without a Threat model refuses before the review" \
   eval '[ $rc -ne 0 ] && has "has no Threat model section" && [ "$(codex_calls)" = 0 ]'
+
+new_case
+ext=pubapp
+rm -rf "$case_dir/pubapp/pubapp/dist"
+run_publish JP-GO
+check "an app with no dist/ is rebuilt before the hash and pushes" \
+  eval '[ $rc -eq 0 ] && pushed && [ -f "$case_dir/pubapp/pubapp/dist/index.html" ]'
+
+new_case
+ext=pubapp
+export STUB_EDIT_ON_GITLEAKS=1 STUB_EDIT_FILE=pubapp/pubapp/src/App.tsx
+run_publish "" --review-only
+check "the review reads the bytes gitleaks scanned (an app source file outside the hash)" \
+  eval '[ $rc -eq 0 ] && grep -q -F "source as scanned" "$STUB_STATE/prompt.txt" && ! grep -q -F "// changed" "$STUB_STATE/prompt.txt"'
 
 new_case
 run_publish no
