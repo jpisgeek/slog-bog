@@ -326,6 +326,12 @@ run_publish JP-GO
 check "a 'Threat modeling' paragraph is not a Threat model section" eval '[ $rc -ne 0 ] && has "has no Threat model section"'
 
 new_case
+sed -i.bak 's/\*\*Threat model\.\*\* /### Threat modeling\n\n  /' "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_dir/pubtest/readme.vars.yaml.bak"
+( cd "$case_dir" && deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null )
+run_publish JP-GO
+check "a 'Threat modeling' heading is not a Threat model section" eval '[ $rc -ne 0 ] && has "has no Threat model section"'
+
+new_case
 export STUB_LEAK=1
 run_publish JP-GO
 check "a gitleaks hit refuses for an extension without apps" \
