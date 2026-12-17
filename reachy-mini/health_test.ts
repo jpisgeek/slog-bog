@@ -316,3 +316,49 @@ Deno.test("health: unused fields may be absent; used fields are enough", async (
   equal(record!.routes.apps, "ok");
   equal(record!.appsWithUpdates, 1);
 });
+
+Deno.test("health: each used field missing on its own fails its route", async () => {
+  /** Drop one field, named by its path, from a copy of a healthy reply. */
+  const without = (body: unknown, path: string[]): unknown => {
+    const copy = structuredClone(body) as Record<string, unknown>;
+    let node = copy;
+    for (const key of path.slice(0, -1)) {
+      node = node[key] as Record<string, unknown>;
+    }
+    delete node[path.at(-1)!];
+    return copy;
+  };
+  const cases: [string, string, string[]][] = [
+    ["daemon", "/api/daemon/status", ["state"]],
+    ["daemon", "/api/daemon/status", ["version"]],
+    ["motors", "/api/motors/status", ["mode"]],
+    ["update", "/update/available", ["update", "reachy_mini", "is_available"]],
+    ["update", "/update/available", [
+      "update",
+      "reachy_mini",
+      "current_version",
+    ]],
+    ["update", "/update/available", [
+      "update",
+      "reachy_mini",
+      "available_version",
+    ]],
+    ["source", "/update/install-source", ["source"]],
+    ["apps", "/api/apps/check-updates", ["apps_with_updates"]],
+    ["apps", "/api/apps/check-updates", ["apps_checked"]],
+    ["apps", "/api/apps/check-updates", ["apps_skipped"]],
+    ["media", "/api/media/status", ["available"]],
+    ["media", "/api/media/status", ["released"]],
+    ["media", "/api/media/status", ["no_media"]],
+  ];
+  for (const [route, path, field] of cases) {
+    const { record } = await runHealth({
+      [path]: without(healthy[path], field),
+    });
+    const label = `${route}: ${field.join(".")}`;
+    equal(record!.routes[route], "failed", label);
+    for (const other of Object.keys(record!.routes)) {
+      if (other !== route) equal(record!.routes[other], "ok", label);
+    }
+  }
+});
