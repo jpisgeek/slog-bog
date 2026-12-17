@@ -371,9 +371,9 @@ remote session holds the robot, or when the lock cannot be read or has an
 unknown state, it sends nothing and stores nothing. Then, right before every
 robot write request (each move, look, antennas and motor request, and each
 request inside `express` and `speak`), the lock is read again with no other wait
-between that read and the request. If it is no longer free, the write sends
-nothing and stops with `lock-held`. A lock taken between that read and the
-request is not seen: the check narrows the window, it does not close it.
+between that read and the request. If it is no longer free, the write sends no
+further requests and stops with `lock-held`. A lock taken between that read and
+the request is not seen: the check narrows the window, it does not close it.
 `moveStop` has a lighter gate (no rate limit, no daemon-state check), so a stop
 is not held back by them; it still needs the gate, a successful read of the
 running moves and a stored pending record. It stops only the moves the daemon
