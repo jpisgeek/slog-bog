@@ -2,7 +2,6 @@ import { z } from "npm:zod@4";
 import {
   checkWav,
   inQuietHours,
-  keyedDigest,
   type Ledger,
   Ledger as LedgerSchema,
   nextBudget,
@@ -11,13 +10,13 @@ import {
   Phrases,
   QuietHours,
   randomHex,
-  robotTag,
   sha256Hex,
   SpeakBudget,
   SpeakLimits,
   SpeechCancelled,
   speechDeps,
   synthesizeSay,
+  upgradeLedger,
   voiceListed,
   VoiceName,
 } from "./speech.ts";
@@ -668,7 +667,7 @@ const DaemonIdentity = z.object({
  */
 async function readDaemon(
   ctx: WriteContext,
-): Promise<{ state: z.infer<typeof DaemonState>; hardwareId: string }> {
+): Promise<{ state: z.infer<typeof DaemonState> }> {
   const expected = ctx.globalArgs.expectedHardwareId;
   if (expected === undefined) {
     throw new GateError(
@@ -694,12 +693,7 @@ async function readDaemon(
         : "Device identity check failed: the robot reports no hardware_id",
     );
   }
-  // hardwareId is returned for in-memory use only (the speech ledger tag); it
-  // is never stored or logged.
-  return {
-    state: enumOr(DaemonState, outcome.body.state, "unknown"),
-    hardwareId: actual,
-  };
+  return { state: enumOr(DaemonState, outcome.body.state, "unknown") };
 }
 
 /** Read the motor mode for a precondition. Unreadable or malformed refuses. */
@@ -1263,7 +1257,6 @@ export const SpeakAction = z.strictObject({
   engine: z.literal("say"),
   voice: VoiceName,
   outcome: SpeakOutcome,
-  cacheHit: z.boolean().nullable(),
   // false: proven not sent; true: the daemon answered; null: unknown.
   requestSent: z.boolean().nullable(),
   httpStatuses: z.array(z.number().int().min(100).max(599)).max(64),
@@ -1685,7 +1678,7 @@ async function speak(
   checkGate(config, speakKey(args.phrase, quiet), args.approved);
 
   // Read-only preconditions.
-  const { state, hardwareId } = await readDaemon(
+  const { state } = await readDaemon(
     ctx as unknown as WriteContext,
   );
   if (state !== "running") {
@@ -1700,34 +1693,25 @@ async function speak(
   ) {
     throw new GateError("Robot media is not available for playback");
   }
-  // Ledger, bound to this robot. Read before any write: a missing ledger
-  // starts a new one; an unreadable or invalid ledger refuses (fail closed),
-  // so ownership and retirement history are never discarded.
+  // The ledger. Read before any write: a missing ledger starts a new one; an
+  // unreadable or invalid ledger refuses (fail closed), so ownership and
+  // retirement history are never discarded. It is not bound to a robot: the
+  // reconcile step below retires every owned name the robot does not list.
   const storedLedger = await readStored(ctx, "sound-ledger");
   let ledger: Ledger;
   if (storedLedger === null) {
-    const salt = speakDeps.randomHex(16);
     ledger = {
-      salt,
-      robotTag: await robotTag(salt, hardwareId),
+      salt: speakDeps.randomHex(16),
       entries: [],
       retired: [],
       nextSeq: 0,
     };
   } else {
-    const parsedLedger = LedgerSchema.safeParse(storedLedger);
+    const parsedLedger = LedgerSchema.safeParse(upgradeLedger(storedLedger));
     if (!parsedLedger.success) {
       throw new GateError("The sound ledger record is invalid");
     }
-    const tag = await robotTag(parsedLedger.data.salt, hardwareId);
-    // A different robot: drop ownership claims (nothing is deleted); the
-    // sequence counter carries over so names stay unique.
-    ledger = tag === parsedLedger.data.robotTag ? parsedLedger.data : {
-      ...parsedLedger.data,
-      robotTag: tag,
-      entries: [],
-      retired: [],
-    };
+    ledger = parsedLedger.data;
   }
   const budget = nextBudget(
     await readStored(ctx, "speak-budget"),
@@ -1744,7 +1728,6 @@ async function speak(
     engine: "say",
     voice: config.speechVoice,
     outcome: "pending",
-    cacheHit: null,
     requestSent: null,
     httpStatuses: [],
     uploadedName: null,
@@ -1800,7 +1783,7 @@ async function speak(
   // A refusal from guardedWrite before one robot write. Cancellation and a
   // held lock both stop the run with their own outcome.
   const refuse =
-    (cacheHit: boolean, requestSent: boolean | null) =>
+    (requestSent: boolean | null) =>
     async (outcome: Refusal, message: string): Promise<never> =>
       await fail(
         outcome,
@@ -1809,7 +1792,7 @@ async function speak(
           : outcome === "quiet-hours-started"
           ? `${message}; not playing (run again with the quiet-hours override)`
           : `${message}; not playing`,
-        { cacheHit, requestSent, httpStatuses, deletedOwnedFiles: deleted },
+        { requestSent, httpStatuses, deletedOwnedFiles: deleted },
       );
   const swctx = ctx as unknown as WriteContext;
   // True once the daemon answered any write request in this run (a DELETE
@@ -1858,23 +1841,12 @@ async function speak(
       );
     }
   }
-  // Keyed by the hardware_id (from the daemon, equal to the vault-sourced
-  // pin), so the stored digest does not reveal a guessable phrase.
-  const cacheKey = await keyedDigest(
-    hardwareId,
-    `say\n${config.speechVoice}\nLEI16@22050\n${text}`,
-  );
-  const entry = ledger.entries.find((e) => e.cacheKey === cacheKey);
+  // No audio cache: every speak synthesizes and uploads a new file, so a
+  // changed phrase text never plays old audio.
   let name: string;
-  let cacheHit: boolean;
-  if (entry) {
-    name = entry.name;
-    cacheHit = true;
-  } else {
-    cacheHit = false;
+  {
     if (ctx.signal?.aborted) {
       return await fail("cancelled", "Speak cancelled", {
-        cacheHit,
         requestSent: false,
       });
     }
@@ -1889,14 +1861,12 @@ async function speak(
     } catch (error) {
       if (error instanceof SpeechCancelled || ctx.signal?.aborted) {
         return await fail("cancelled", "Speak cancelled", {
-          cacheHit,
           requestSent: answered,
           httpStatuses,
           deletedOwnedFiles: deleted,
         });
       }
       return await fail("synthesis-failed", "Speech synthesis failed", {
-        cacheHit,
         requestSent: false,
       });
     }
@@ -1905,11 +1875,9 @@ async function speak(
       seconds = checkWav(wav).seconds;
     } catch (error) {
       return await fail("synthesis-failed", (error as Error).message, {
-        cacheHit,
         requestSent: false,
       });
     }
-    const wavSha256 = await keyedDigest(hardwareId, wav);
 
     // Capacity before upload: delete the oldest owned files (owned and listed
     // only). A 404 means already gone: retire it and go on.
@@ -1924,7 +1892,7 @@ async function speak(
       const del = await guardedWrite(
         swctx,
         () => writeRequest(baseUrl, "DELETE", path),
-        refuse(cacheHit, answered),
+        refuse(answered),
       );
       if (del.ok) {
         httpStatuses.push(del.value.httpStatus);
@@ -1943,7 +1911,6 @@ async function speak(
               )
             }); not uploading`,
             {
-              cacheHit,
               requestSent: code === null ? sentOrUnknown() : true,
               httpStatuses: code === null
                 ? httpStatuses
@@ -1962,7 +1929,6 @@ async function speak(
           "ledger-write-failed",
           "Cannot update the sound ledger",
           {
-            cacheHit,
             requestSent: true,
             httpStatuses,
             deletedOwnedFiles: deleted,
@@ -1971,21 +1937,22 @@ async function speak(
       }
     }
 
-    // Name = keyed audio digest + a sequence number that only goes up and is
-    // stored before the upload, so a name is never reused. It is also checked
+    // Name = ledger id + a sequence number that only goes up and is stored
+    // before the upload, so a name is never reused. It is also checked
     // against the robot's list, the ledger and retired names.
     const taken = (candidate: string) =>
       listed.has(candidate) || ledger.retired.includes(candidate) ||
       ledger.entries.some((e) => e.name === candidate);
-    const ledgerId = (await sha256Hex(`ledger-id\n${ledger.salt}`)).slice(0, 8);
+    const ledgerId = (await sha256Hex(`ledger-id\n${ledger.salt}`)).slice(
+      0,
+      16,
+    );
     let seq = ledger.nextSeq;
     let candidate: string | null = null;
     for (let i = 0; i < 64 && seq <= 0xffffffff; i++, seq++) {
-      // <8 hex ledger id><8 hex keyed audio digest>-<8 hex sequence>: the ledger id
-      // keeps two definitions from ever generating the same name.
-      const next = `swamp-${ledgerId}${wavSha256.slice(0, 8)}-${
-        seq.toString(16).padStart(8, "0")
-      }.wav`;
+      // <16 hex ledger id>-<8 hex sequence>: the ledger id keeps two
+      // definitions from ever generating the same name.
+      const next = `swamp-${ledgerId}-${seq.toString(16).padStart(8, "0")}.wav`;
       if (!taken(next)) {
         candidate = next;
         break;
@@ -1999,7 +1966,6 @@ async function speak(
           "ledger-write-failed",
           "Cannot reserve an upload name",
           {
-            cacheHit,
             requestSent: answered,
             httpStatuses,
             deletedOwnedFiles: deleted,
@@ -2009,7 +1975,6 @@ async function speak(
     }
     if (candidate === null || !OwnedName.safeParse(candidate).success) {
       return await fail("upload-failed", "No free upload name", {
-        cacheHit,
         requestSent: answered,
         httpStatuses,
         deletedOwnedFiles: deleted,
@@ -2033,7 +1998,7 @@ async function speak(
         }
         return res;
       },
-      refuse(cacheHit, answered),
+      refuse(answered),
     );
     if (up.ok) httpStatuses.push(up.value.httpStatus);
     else {
@@ -2043,7 +2008,6 @@ async function speak(
           "uncertain",
           "Upload: no answer; the file may be stored",
           {
-            cacheHit,
             requestSent: sentOrUnknown(),
             audioSeconds: seconds,
             httpStatuses,
@@ -2052,7 +2016,6 @@ async function speak(
         );
       }
       return await fail("upload-failed", `Upload failed (HTTP ${code})`, {
-        cacheHit,
         requestSent: true,
         httpStatuses: [...httpStatuses, code],
         audioSeconds: seconds,
@@ -2065,8 +2028,6 @@ async function speak(
         entries: [...ledger.entries, {
           name,
           phraseKey: args.phrase,
-          cacheKey,
-          wavSha256,
           uploadedAt: speakDeps.now().toISOString(),
         }],
       });
@@ -2075,7 +2036,6 @@ async function speak(
         "ledger-write-failed",
         "Uploaded, but the sound ledger could not be written; the file is unowned",
         {
-          cacheHit,
           requestSent: true,
           httpStatuses,
           audioSeconds: seconds,
@@ -2088,7 +2048,6 @@ async function speak(
   }
 
   // No motion from speech: always disable audio-driven head wobble first.
-  const sentSoFar = !cacheHit || answered;
   const wobble = await guardedWrite(
     swctx,
     async () => {
@@ -2096,7 +2055,7 @@ async function speak(
       if (res.httpStatus !== 200) throw new RouteError(res.httpStatus, "http");
       return res;
     },
-    refuse(cacheHit, sentSoFar),
+    refuse(true),
   );
   if (wobble.ok) httpStatuses.push(wobble.value.httpStatus);
   else {
@@ -2111,7 +2070,6 @@ async function speak(
         )
       }); not playing`,
       {
-        cacheHit,
         requestSent: code === null ? sentOrUnknown() : true,
         httpStatuses: code === null ? httpStatuses : [...httpStatuses, code],
         deletedOwnedFiles: deleted,
@@ -2130,7 +2088,7 @@ async function speak(
       if (res.httpStatus !== 200) throw new RouteError(res.httpStatus, "http");
       return res;
     },
-    refuse(cacheHit, true),
+    refuse(true),
     // Quiet hours that began during synthesis or upload stop play, unless
     // this run already has the quiet-hours override.
     {
@@ -2146,7 +2104,6 @@ async function speak(
         "uncertain",
         "Play: no answer; the sound may be playing",
         {
-          cacheHit,
           requestSent: sentOrUnknown(),
           httpStatuses,
           deletedOwnedFiles: deleted,
@@ -2162,7 +2119,6 @@ async function speak(
           "ledger-write-failed",
           `Play failed (HTTP 404) and the sound ledger could not be updated`,
           {
-            cacheHit,
             requestSent: true,
             httpStatuses: [...httpStatuses, code],
             deletedOwnedFiles: deleted,
@@ -2171,10 +2127,9 @@ async function speak(
       }
     }
     return await fail(
-      cacheHit ? "play-failed" : "uploaded-not-played",
+      "uploaded-not-played",
       `Play failed (HTTP ${code})`,
       {
-        cacheHit,
         requestSent: true,
         httpStatuses: [...httpStatuses, code],
         deletedOwnedFiles: deleted,
@@ -2184,7 +2139,6 @@ async function speak(
   return {
     dataHandles: [
       await finish("played", {
-        cacheHit,
         requestSent: true,
         httpStatuses,
         deletedOwnedFiles: deleted,
@@ -2311,7 +2265,7 @@ export const model = {
     },
     soundLedger: {
       description:
-        "Sound files this definition uploaded to the pinned robot (salted HMAC robot tag; no hardware_id)",
+        "Sound files this definition uploaded to the pinned robot (no hardware_id, phrase text or audio digest)",
       schema: LedgerSchema,
       lifetime: "infinite",
       garbageCollection: 20,

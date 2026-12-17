@@ -183,54 +183,6 @@ export async function sha256Hex(data: Uint8Array | string): Promise<string> {
     .join("");
 }
 
-/** HMAC-SHA256(salt, value) as hex. Binds the ledger to a robot. */
-export async function robotTag(
-  saltHex: string,
-  value: string,
-): Promise<string> {
-  const salt = Uint8Array.from(
-    saltHex.match(/../g)!.map((h) => parseInt(h, 16)),
-  );
-  const key = await crypto.subtle.importKey(
-    "raw",
-    salt,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    new TextEncoder().encode(value),
-  );
-  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-/**
- * HMAC-SHA256 keyed by a secret that is never stored (the vault-sourced
- * hardware_id), as hex. Ledger digests of phrase text and audio use it, so a
- * stored digest cannot be checked against a guessed phrase without the key.
- */
-export async function keyedDigest(
-  secret: string,
-  data: Uint8Array | string,
-): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const bytes = typeof data === "string"
-    ? new TextEncoder().encode(data)
-    : data;
-  const mac = await crypto.subtle.sign("HMAC", key, bytes as BufferSource);
-  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
 /** Random lowercase hex of `bytes` bytes. */
 export function randomHex(bytes: number): string {
   return [...crypto.getRandomValues(new Uint8Array(bytes))]
@@ -244,17 +196,16 @@ const HexString = (length: number) =>
 export const LedgerEntry = z.strictObject({
   name: OwnedName,
   phraseKey: PhraseKey,
-  // Keyed digests (keyedDigest), not plain hashes. The field names are kept
-  // so that stored ledgers stay valid.
-  cacheKey: HexString(64),
-  wavSha256: HexString(64),
   uploadedAt: z.iso.datetime(),
 });
 
-/** Ownership ledger, bound to the robot by a salted HMAC of its hardware_id. */
+/**
+ * Ownership ledger. It stores nothing derived from the hardware_id, the phrase
+ * text or the audio. `salt` is random; upload names start with an id derived
+ * from it, so two definitions never make the same name.
+ */
 export const Ledger = z.strictObject({
   salt: HexString(32),
-  robotTag: HexString(64),
   entries: z.array(LedgerEntry).max(64),
   // Names dropped from the ledger (newest kept). A second guard: names are
   // unique by nextSeq.
@@ -265,6 +216,29 @@ export const Ledger = z.strictObject({
   nextSeq: z.number().int().min(0).max(0xffffffff),
 });
 export type Ledger = z.infer<typeof Ledger>;
+
+/**
+ * A stored ledger in the current form. Fields that earlier versions stored
+ * (robotTag; per-entry cacheKey and wavSha256) are dropped, so they are not
+ * written again. Anything else is left for Ledger to check.
+ */
+export function upgradeLedger(stored: unknown): unknown {
+  if (stored === null || typeof stored !== "object" || Array.isArray(stored)) {
+    return stored;
+  }
+  const { robotTag: _tag, ...rest } = stored as Record<string, unknown>;
+  if (Array.isArray(rest.entries)) {
+    rest.entries = rest.entries.map((e: unknown) => {
+      if (e === null || typeof e !== "object" || Array.isArray(e)) return e;
+      const { cacheKey: _c, wavSha256: _w, ...entry } = e as Record<
+        string,
+        unknown
+      >;
+      return entry;
+    });
+  }
+  return rest;
+}
 
 /** Durable rate limit and hourly budget for speak. */
 export const SpeakBudget = z.strictObject({

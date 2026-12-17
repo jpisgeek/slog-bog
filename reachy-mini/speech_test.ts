@@ -11,9 +11,7 @@ import {
 import {
   checkWav,
   inQuietHours,
-  keyedDigest,
   nextBudget,
-  robotTag,
   sha256Hex,
   SpeakLimits,
   speechDeps,
@@ -342,9 +340,8 @@ Deno.test("speak, cache miss: budget then pending, private text file, upload our
     ["speech", "pending"],
   ]);
   const last = writes.filter((w) => w.spec === "speech").at(-1)!.data;
-  equal([last.outcome, last.cacheHit, last.requestSent, last.uploadedName], [
+  equal([last.outcome, last.requestSent, last.uploadedName], [
     "played",
-    false,
     true,
     upload.fileName,
   ]);
@@ -353,15 +350,18 @@ Deno.test("speak, cache miss: budget then pending, private text file, upload our
     equal(JSON.stringify(w.data).includes(hardwareId), false, w.spec);
   }
   const ledger = store["sound-ledger"] as {
-    robotTag: string;
     salt: string;
-    entries: { name: string }[];
+    entries: Record<string, unknown>[];
   };
+  // Nothing derived from the hardware_id, the phrase text or the audio.
+  equal(Object.keys(ledger).sort(), ["entries", "nextSeq", "retired", "salt"]);
+  equal(ledger.entries.map((e) => Object.keys(e).sort()), [
+    ["name", "phraseKey", "uploadedAt"],
+  ]);
   equal(ledger.entries.map((e) => e.name), [upload.fileName]);
-  equal(ledger.robotTag, await robotTag(ledger.salt, hardwareId));
 });
 
-Deno.test("speak, cache hit: no synthesis, no upload; the ledger and the daemon list must both have it", async () => {
+Deno.test("no audio cache: the same phrase again synthesizes and uploads a new file", async () => {
   const sayCalls = fakeSay();
   speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
   const first = context();
@@ -375,15 +375,15 @@ Deno.test("speak, cache hit: no synthesis, no upload; the ledger and the daemon 
   const { calls } = await withDaemon({
     "GET /api/media/sounds": Response.json({ files: [name] }),
   }, () => speak(second.ctx, approve));
-  equal(sayCalls.length, 1);
+  equal(sayCalls.length, 2);
   equal(writesOf(calls).map((c) => c.path), [
+    "/api/media/sounds/upload",
     "/api/media/wobbling/disable",
     "/api/media/play_sound",
   ]);
-  equal(
-    second.writes.filter((w) => w.spec === "speech").at(-1)?.data.cacheHit,
-    true,
-  );
+  const next = writesOf(calls)[0].fileName!;
+  equal(next === name, false);
+  equal(JSON.parse(writesOf(calls)[2].body ?? "{}"), { file: next });
 });
 
 Deno.test("a ledger entry the daemon no longer lists is removed durably and re-uploaded under a fresh name", async () => {
@@ -421,13 +421,14 @@ Deno.test("an unowned listed name is never replaced: a fresh name is used", asyn
   equal(calls.some((c) => c.method === "DELETE"), false);
 });
 
-Deno.test("a different robot (tag mismatch) resets the ledger and deletes nothing", async () => {
+Deno.test("a ledger from an earlier version or another robot: unlisted names are retired, nothing is deleted, old fields are dropped", async () => {
   fakeSay();
   speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
   const salt = "00".repeat(16);
+  // The form earlier versions stored: robotTag, cacheKey and wavSha256.
   const stale = {
     salt,
-    robotTag: await robotTag(salt, "OTHER-ROBOT-9999"),
+    robotTag: await sha256Hex("old-tag"),
     retired: [],
     nextSeq: 0,
     entries: await Promise.all(Array.from({ length: 25 }, async (_, i) => ({
@@ -438,10 +439,21 @@ Deno.test("a different robot (tag mismatch) resets the ledger and deletes nothin
       uploadedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
     }))),
   };
-  const { ctx, store } = context({}, { "sound-ledger": stale });
+  const { ctx, store, writes } = context({}, { "sound-ledger": stale });
   const { calls } = await withDaemon({}, () => speak(ctx, approve));
   equal(calls.some((c) => c.method === "DELETE"), false);
-  equal((store["sound-ledger"] as { entries: unknown[] }).entries.length, 1);
+  const ledger = store["sound-ledger"] as {
+    entries: Record<string, unknown>[];
+    retired: string[];
+  };
+  equal(ledger.entries.length, 1);
+  equal(ledger.retired.length, 25);
+  for (const w of writes.filter((w) => w.spec === "soundLedger")) {
+    const text = JSON.stringify(w.data);
+    for (const field of ["robotTag", "cacheKey", "wavSha256"]) {
+      equal(text.includes(field), false, field);
+    }
+  }
 });
 
 Deno.test("cleanup deletes only the oldest ledger-owned files beyond the limit", async () => {
@@ -459,7 +471,6 @@ Deno.test("cleanup deletes only the oldest ledger-owned files beyond the limit",
   );
   const ledger = {
     salt,
-    robotTag: await robotTag(salt, hardwareId),
     entries,
     retired: [],
     nextSeq: 0,
@@ -553,7 +564,7 @@ Deno.test("failures record the right outcome and never replay", async () => {
   equal(r.c.writes[0].spec, "speakBudget");
 });
 
-Deno.test("a cached play answered 404 is play-failed and drops the entry durably", async () => {
+Deno.test("a play answered 404 is uploaded-not-played and drops the new entry durably", async () => {
   fakeSay();
   speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
   const first = context();
@@ -567,12 +578,14 @@ Deno.test("a cached play answered 404 is play-failed and drops the entry durably
   }, () => speak(second.ctx, approve)));
   equal(
     second.writes.filter((w) => w.spec === "speech").at(-1)?.data.outcome,
-    "play-failed",
+    "uploaded-not-played",
   );
-  equal(
-    (second.store["sound-ledger"] as { entries: unknown[] }).entries.length,
-    0,
-  );
+  const left = second.store["sound-ledger"] as {
+    entries: { name: string }[];
+    retired: string[];
+  };
+  equal(left.entries.map((e) => e.name), [name]);
+  equal(left.retired.length, 1);
 });
 
 Deno.test("rate limit, hourly budget and media state are checked before any write", async () => {
@@ -711,18 +724,25 @@ Deno.test("a name retired after a 404 is never reused in a later run", async () 
   const name = writesOf(c1)[0].fileName!;
   speakDeps.now = () => new Date("2026-12-13T17:01:00Z");
   const second = context({}, first.store);
-  await rejects(withDaemon({
-    "GET /api/media/sounds": Response.json({ files: [name] }),
-    "POST /api/media/play_sound": new Response("gone", { status: 404 }),
-  }, () => speak(second.ctx, approve)));
+  let c2: Call[] = [];
+  await rejects(
+    withDaemon({
+      "GET /api/media/sounds": Response.json({ files: [name] }),
+      "POST /api/media/play_sound": new Response("gone", { status: 404 }),
+    }, () => speak(second.ctx, approve)).catch((error) => {
+      c2 = (error as { calls: Call[] }).calls;
+      throw error;
+    }),
+  );
+  const gone = writesOf(c2)[0].fileName!;
   equal((second.store["sound-ledger"] as { retired: string[] }).retired, [
-    name,
+    gone,
   ]);
   speakDeps.now = () => new Date("2026-12-13T17:02:00Z");
   const third = context({}, second.store);
   const { calls } = await withDaemon({}, () => speak(third.ctx, approve));
   const used = writesOf(calls)[0].fileName!;
-  equal(used === name, false);
+  equal(used === name || used === gone, false);
   equal(/^swamp-[0-9a-f]{16}-[0-9a-f]{8}\.wav$/.test(used), true);
 });
 
@@ -810,7 +830,6 @@ Deno.test("capacity is enforced before upload; missing owned files are reconcile
     );
     return {
       salt,
-      robotTag: await robotTag(salt, hardwareId),
       entries,
       retired: [],
       nextSeq: 0,
@@ -1001,11 +1020,10 @@ Deno.test("a stored ledger without nextSeq or retired is invalid and refuses", a
   fakeSay();
   speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
   const salt = "33".repeat(16);
-  const tag = await robotTag(salt, hardwareId);
   for (
     const ledger of [
-      { salt, robotTag: tag, entries: [], retired: [] },
-      { salt, robotTag: tag, entries: [], nextSeq: 5 },
+      { salt, entries: [], retired: [] },
+      { salt, entries: [], nextSeq: 5 },
     ]
   ) {
     const c = context({}, { "sound-ledger": ledger });
@@ -1058,7 +1076,6 @@ Deno.test("a DELETE answered 404 counts as answered: a later cancellation record
   );
   const ledger = {
     salt,
-    robotTag: await robotTag(salt, hardwareId),
     entries,
     retired: [],
     nextSeq: 0,
@@ -1165,7 +1182,6 @@ Deno.test("full ledger: a lock taken after the DELETE stops before the upload", 
   );
   const ledger = {
     salt,
-    robotTag: await robotTag(salt, hardwareId),
     entries,
     retired: [],
     nextSeq: 0,
@@ -1238,31 +1254,23 @@ Deno.test("speak: quiet hours that begin during synthesis or upload stop play", 
   equal(records.at(-1)!.requestSent, true);
 });
 
-Deno.test("the ledger stores keyed digests of phrase and audio, not plain hashes", async () => {
+Deno.test("nothing stored or sent as a name is derived from the hardware_id, the phrase text or the audio", async () => {
   fakeSay();
   speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
   const c = context();
   const { calls } = await withDaemon({}, () => speak(c.ctx, approve));
-  const ledger = c.writes.filter((w) => w.spec === "soundLedger").at(-1)!
-    .data as unknown as {
-      entries: { name: string; cacheKey: string; wavSha256: string }[];
-    };
-  const [entry] = ledger.entries;
-  const keyInput = `say\nDaniel\nLEI16@22050\n${TEXT}`;
   const audio = wav();
-  equal(entry.cacheKey, await keyedDigest(hardwareId, keyInput));
-  equal(entry.wavSha256, await keyedDigest(hardwareId, audio));
-  // A plain hash of a guessed phrase or of re-synthesized audio does not
-  // match anything stored, and the upload name holds no plain audio hash.
-  const plainKey = await sha256Hex(keyInput);
-  const plainWav = await sha256Hex(audio);
+  const derived = [
+    await sha256Hex(hardwareId),
+    await sha256Hex(`say\nDaniel\nLEI16@22050\n${TEXT}`),
+    await sha256Hex(audio),
+  ];
   const stored = JSON.stringify(c.writes.map((w) => w.data));
-  equal(stored.includes(plainKey), false);
-  equal(stored.includes(plainWav.slice(0, 8)), false);
-  equal(writesOf(calls)[0].fileName!.includes(plainWav.slice(0, 8)), false);
-  // Another key gives another digest.
-  equal(
-    entry.cacheKey === await keyedDigest("OTHER-HWID", keyInput),
-    false,
-  );
+  const fileName = writesOf(calls)[0].fileName!;
+  for (const d of derived) {
+    equal(stored.includes(d.slice(0, 8)), false);
+    equal(fileName.includes(d.slice(0, 8)), false);
+  }
+  equal(stored.includes(hardwareId), false);
+  equal(stored.includes(TEXT), false);
 });

@@ -137,9 +137,9 @@ hours: quietHoursOverride=true and speak:<key>:quiet-hours)
 | `status`      | 30d      | `baseUrl`, `reachable`, `daemonState`, `daemonVersion`, `daemonErrorPresent`, `motorMode`, `appLockState`, `appRunning`, `appName`, `appState`, `appErrorPresent`, `routes`, `observedAt`                                                                  | Allowlisted scalar status fields from one status read                                                                                                            |
 | `health`      | 90d      | `checkedAt`, `verdict`, `reasons`, `daemonState`, `daemonVersion`, `testedDaemonVersion`, `versionDrift`, `updateAvailable`, `availableVersion`, `installSource`, `appsChecked`, `appsWithUpdates`, `appsSkipped`, `mediaAvailable`, `motorMode`, `routes` | Health and update drift: daemon state and version against the tested version, update and app-update availability, media and motor state, with fixed reason codes |
 | `expression`  | 90d      | `expression`, `outcome`, `requestSent`, `sound`, `quietHoursOverride`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `expectedDurationS`, `startedAt`, `finishedAt`                                                  | One express attempt: pending, then its outcome. Move name only                                                                                                   |
-| `speech`      | 90d      | `phraseKey`, `engine`, `voice`, `outcome`, `cacheHit`, `requestSent`, `httpStatuses`, `uploadedName`, `deletedOwnedFiles`, `audioSeconds`, `identityPinned`, `quietHoursOverride`, `startedAt`, `finishedAt`                                               | One speak attempt: pending, then its outcome. Phrase key only, never text or audio                                                                               |
+| `speech`      | 90d      | `phraseKey`, `engine`, `voice`, `outcome`, `requestSent`, `httpStatuses`, `uploadedName`, `deletedOwnedFiles`, `audioSeconds`, `identityPinned`, `quietHoursOverride`, `startedAt`, `finishedAt`                                                           | One speak attempt: pending, then its outcome. Phrase key only, never text or audio                                                                               |
 | `speakBudget` | infinite | `windowStart`, `count`, `lastStartedAt`                                                                                                                                                                                                                    | Durable speak rate limit and hourly budget                                                                                                                       |
-| `soundLedger` | infinite | `salt`, `robotTag`, `entries`, `retired`, `nextSeq`                                                                                                                                                                                                        | Sound files this definition uploaded to the pinned robot (salted HMAC robot tag; no hardware_id)                                                                 |
+| `soundLedger` | infinite | `salt`, `entries`, `retired`, `nextSeq`                                                                                                                                                                                                                    | Sound files this definition uploaded to the pinned robot (no hardware_id, phrase text or audio digest)                                                           |
 | `action`      | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                                                                          | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop                                            |
 
 ## Example
@@ -332,27 +332,26 @@ enforce a size limit. It is uploaded under a generated name
 no daemon path is ever sent. Before playing, `speak` always disables the
 daemon's audio-driven head wobble, so speech never moves the head (with motors
 enabled this can let small speech offsets settle). A ledger in Swamp data
-records which files this definition uploaded to the pinned robot, bound by a
-salted HMAC of the hardware_id (never the value). Per file it holds the upload
-name, the phrase key and two digests: one of the voice and phrase text, one of
-the audio. Both are HMACs keyed by the hardware_id, which is never stored, so a
-stored digest cannot be checked against a guessed phrase. Upload names are
-`swamp-<16 hex>-<8 hex>.wav`: a keyed audio digest plus a sequence number that
-only goes up and is stored before the upload, so a name is never reused. An
-unreadable or invalid ledger refuses the run. Cached phrases play without a new
-upload. Before each upload, owned files the robot no longer lists are retired,
-and the oldest owned files are deleted so that at most 20 are kept (a delete
-answered 404 counts as already gone; any other failure stops before the upload).
-A retired name is never reused. Files the ledger does not own are never replaced
-or deleted. Speak records hold the phrase key, voice, upload name, outcome
-(`played`, `synthesis-failed`, `upload-failed`, `uploaded-not-played`,
-`play-failed`, `wobble-disable-failed`, `uncertain`, `cancelled`,
-`ledger-write-failed`, `cleanup-failed`, `lock-held`, `quiet-hours-started`),
-HTTP codes and duration, never the text or audio; nothing is replayed
-automatically. `played` means the daemon answered HTTP 200 (any other answer is
-a failure); it means accepted, not proven heard. A device on the robot's network
-could replace an owned file before it plays; this sits inside the accepted
-address-plus-pin trust boundary.
+records which files this definition uploaded. Per file it holds only the upload
+name, the phrase key and the upload time. It stores nothing derived from the
+hardware_id, the phrase text or the audio. Upload names are
+`swamp-<16 hex>-<8 hex>.wav`: a ledger id made from a random value, plus a
+sequence number that only goes up and is stored before the upload, so a name is
+never reused. An unreadable or invalid ledger refuses the run. There is no audio
+cache: every `speak` synthesizes and uploads a new file, so a changed phrase
+text never plays old audio. Before each upload, owned files the robot no longer
+lists are retired, and the oldest owned files are deleted so that at most 20 are
+kept (a delete answered 404 counts as already gone; any other failure stops
+before the upload). A retired name is never reused. Files the ledger does not
+own are never replaced or deleted. Speak records hold the phrase key, voice,
+upload name, outcome (`played`, `synthesis-failed`, `upload-failed`,
+`uploaded-not-played`, `play-failed`, `wobble-disable-failed`, `uncertain`,
+`cancelled`, `ledger-write-failed`, `cleanup-failed`, `lock-held`,
+`quiet-hours-started`), HTTP codes and duration, never the text or audio;
+nothing is replayed automatically. `played` means the daemon answered HTTP 200
+(any other answer is a failure); it means accepted, not proven heard. A device
+on the robot's network could replace an owned file before it plays; this sits
+inside the accepted address-plus-pin trust boundary.
 
 **Writes are gated and off by default.** `move`, `express`, `look`, `antennas`,
 `moveStop`, `speak` and `setMotorMode` refuse to send anything unless
@@ -424,16 +423,17 @@ none can leak. Set it only for a network you control. `https://` (for example
 through a TLS proxy you run) needs no opt-in.
 
 The daemon API has no authentication, so this model sends no credentials:
-requests omit them, reject redirects, time out after 5 seconds, accept only
-`application/json`, and stop reading at 64 KiB. `baseUrl` must already be in
-canonical form, `http(s)://<ip>[:port]` with an optional trailing slash: no
-path, user info, query, fragment, whitespace or control characters, so the
-stored value is exactly the checked value. The route list is fixed in code; no
-argument selects a route. The destination is a numeric IP address checked when
-the model is configured; host names are refused, so no name lookup is made and
-none can redirect it (no DNS rebinding). Cloud metadata addresses (link-local)
-are refused. Each `status` request honours the run's cancellation signal as well
-as its own timeout, and a cancelled `status` run writes nothing.
+requests omit them, reject redirects, time out after 5 seconds (15 seconds for
+the two `health` routes named above), accept only `application/json`, and stop
+reading at 64 KiB. `baseUrl` must already be in canonical form,
+`http(s)://<ip>[:port]` with an optional trailing slash: no path, user info,
+query, fragment, whitespace or control characters, so the stored value is
+exactly the checked value. The route list is fixed in code; no argument selects
+a route. The destination is a numeric IP address checked when the model is
+configured; host names are refused, so no name lookup is made and none can
+redirect it (no DNS rebinding). Cloud metadata addresses (link-local) are
+refused. Each `status` request honours the run's cancellation signal as well as
+its own timeout, and a cancelled `status` run writes nothing.
 
 `status` calls only these GET routes: `/api/daemon/status`,
 `/api/daemon/robot-app-lock-status`, `/api/motors/status`,
@@ -465,6 +465,7 @@ not match.
 address (often a private IP address and port), and `appName` holds the name of
 the app the robot runs, which can name a private project or a person. The
 `target` of an action record holds the recorded-move dataset and move names you
+allowlist, and speak records and the sound ledger hold the phrase keys you
 allowlist, so do not use personal or private names. Status records are kept for
 30 days (up to 200 versions) and action records for 90 days (up to 500). Review
 them before you share or publish exported Swamp data.
@@ -479,9 +480,19 @@ missing `hardware_id` refuses too. This pins writes to one robot if its address
 moves to another device; it is not cryptographic proof, because the daemon has
 no authentication and a device on the network can claim any `hardware_id`.
 Records store only `identityPinned: true`. The `hardware_id` value is never
-stored, logged or put in an error; the only stored values derived from it are
-the sound ledger's salted HMAC robot tag and its HMAC-keyed digests (see
-`speak`). `status` does not need the pin.
+stored, logged or put in an error, and nothing derived from it is stored.
+`status` does not need the pin.
+
+**Threat model.** This model is for one operator on a home network. The robot's
+daemon has no authentication, so any device on that network can read its status
+and send it commands directly; this model cannot prevent that. Swamp data is
+stored on the operator's own computer. The `hardware_id` is not a secret: the
+daemon serves it without authentication at `GET /api/daemon/hardware-id`. It is
+a sensitive argument only to keep it out of output and logs. The identity pin
+stops mistakes, such as an address that moves to another device; it does not
+stop an attacker, because a device can claim any `hardware_id`. The write
+allowlist, the approval strings, quiet hours and the app-lock check limit what
+this model itself sends; they do not protect the robot from other clients.
 
 **Accepted by the operator (operator decision, 2026-12-12 US Eastern time,
 2026-12-13 UTC).** These trade-offs are deliberate and accepted: - **Plain HTTP

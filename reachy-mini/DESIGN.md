@@ -54,9 +54,9 @@ trade-offs below are accepted.
    vault-sourced argument); every write checks that the daemon status is
    `type: daemon_status` with that `hardware_id`. It guards against address
    drift, not against a spoofing device on the LAN. Records keep only
-   `identityPinned: true`. The value is never stored; the only stored values
-   derived from it are the sound ledger's salted HMAC robot tag and its
-   HMAC-keyed phrase and audio digests.
+   `identityPinned: true`. The value is never stored, and nothing derived from
+   it is stored. The hardware_id is not a secret (the daemon serves it without
+   authentication); the pin stops mistakes, not attackers.
 
 ## Write methods
 
@@ -116,13 +116,14 @@ only from a move reply.
 Built in 2026.12.12.3, from the speech design (revision 5). Fixed phrases only
 (no free text, no head wobble); macOS `say` engine on the Swamp host; WAV
 checked before upload; upload under a generated name and play by name; wobble
-disabled before every playback; ownership ledger bound to the robot by a salted
-HMAC; durable 15 s rate limit and 30-per-hour budget written before any upload;
-quiet hours with a separate override approval. The robot-side ledger is the
-cache; there is no Studio-side audio cache in this version (a cache miss costs
-one synthesis, about 0.5 s). Planned: an `http` engine for a loopback
-OpenAI-compatible TTS service (Kokoro via mlx-audio); head wobble and free text,
-each with its own design.
+disabled before every playback; an ownership ledger that stores only upload
+names, phrase keys and times; durable 15 s rate limit and 30-per-hour budget
+written before any upload; quiet hours with a separate override approval. Since
+2026.12.12.6 there is no audio cache: every speak synthesizes (about 0.5 s) and
+uploads, and the ledger stores nothing derived from the hardware_id, the phrase
+text or the audio. Planned: an `http` engine for a loopback OpenAI-compatible
+TTS service (Kokoro via mlx-audio); head wobble and free text, each with its own
+design.
 
 ## Express
 
