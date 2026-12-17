@@ -300,10 +300,10 @@ running-moves list shows that the goto ended, not that it reached the pose: a
 goto that fails inside the daemon is reported only on its WebSocket, so the move
 could then start away from its first frame. Express records hold the move name,
 outcome (`sent`, `goto-failed`, `goto-not-finished`, `wobble-disable-failed`,
-`play-failed`, `quiet-hours-started`, `uncertain`, `cancelled`), HTTP codes and
-move UUIDs. `requestSent` is `true` once any request of the attempt was
-answered, and `null` only when nothing was answered. `sent` means the daemon
-accepted the move, not that it completed.
+`play-failed`, `quiet-hours-started`, `lock-held`, `uncertain`, `cancelled`),
+HTTP codes and move UUIDs. `requestSent` is `true` once any request of the
+attempt was answered, and `null` only when nothing was answered. `sent` means
+the daemon accepted the move, not that it completed.
 
 **Speak.** `speak` says one phrase from the definition's `phrases` map (keys
 `[a-z0-9_]` up to 32 characters; texts up to 200 printable characters). There is
@@ -338,11 +338,11 @@ A retired name is never reused. Files the ledger does not own are never replaced
 or deleted. Speak records hold the phrase key, voice, outcome (`played`,
 `synthesis-failed`, `upload-failed`, `uploaded-not-played`, `play-failed`,
 `wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`,
-`cleanup-failed`), HTTP codes and duration, never the text or audio; nothing is
-replayed automatically. `played` means the daemon answered HTTP 200 (any other
-answer is a failure); it means accepted, not proven heard. A device on the
-robot's network could replace an owned file before it plays; this sits inside
-the accepted address-plus-pin trust boundary.
+`cleanup-failed`, `lock-held`), HTTP codes and duration, never the text or
+audio; nothing is replayed automatically. `played` means the daemon answered
+HTTP 200 (any other answer is a failure); it means accepted, not proven heard. A
+device on the robot's network could replace an owned file before it plays; this
+sits inside the accepted address-plus-pin trust boundary.
 
 **Writes are gated and off by default.** `move`, `express`, `look`, `antennas`,
 `moveStop`, `speak` and `setMotorMode` refuse to send anything unless
@@ -369,39 +369,41 @@ two off switches (`moveStop` and `setMotorMode mode=disabled`) also refuses
 unless `GET /api/daemon/robot-app-lock-status` reads `free`: while an app or a
 remote session holds the robot, or when the lock cannot be read or has an
 unknown state, it sends nothing and stores nothing. `express` and `speak` read
-the lock again before each later robot write (wobble and play; for `speak` also
-upload) and stop with `lock-held` if it is no longer free. A lock taken between
-that read and the next request is not seen: the check narrows the window, it
-does not close it. `moveStop` has a lighter gate (no rate limit, no daemon-state
-check), so a stop is not held back by them; it still needs the gate, a
-successful read of the running moves and a stored pending record. It stops only
-the moves the daemon lists as running, never a move named in an argument.
-Recorded-move names are checked against a narrow pattern and must match an
-allowlist entry. A write refused by its gate or a precondition sends nothing and
-stores nothing; its error says why. A write that passes them stores an `action`
-record: `pending` before the request, then `sent`, `failed` (the error says
-whether it was an HTTP status, a timeout or a failed connection) or `cancelled`.
-A `moveStop` with nothing running stores `nothing-to-stop` directly, with no
-`pending` record first. Records hold HTTP status codes only, never response
-bodies. A reply that does not have the expected shape (a move UUID, or an object
-of strings) makes the write `failed`, not `sent`. `requestSent` is `false` only
-when it is proven that no request was sent (cancelled before the POST, or
-nothing to stop), `true` when the daemon answered (so it got the request), and
-`null` when it is unknown: a pending record is `null`, and so is a write whose
-connection failed or timed out. If a run dies after its request, the stored
-record still says unknown. A `failed` record with `requestSent` `true` or `null`
-means the robot may have acted, so read `status`. The set_mode and stop replies
-share one shape, so their reply check cannot tell those two routes apart; a move
-UUID is read only from a move reply. A run cancelled before its request is sent
-sends nothing (its pending record becomes `cancelled`). A request already sent
-is not abandoned; it finishes within its 5-second timeout. **Known limit: `sent`
-means accepted, not completed.** The daemon runs each move as a background task
-and answers at once with a move UUID; it reports completion or failure only to
-WebSocket listeners, and no route reports the state of one UUID. So a `move`
-record with `outcome: sent` means the daemon accepted the move, not that the
-robot finished it. Read `status`, or watch the robot. A `free` app lock or an
-idle daemon does not prove it is safe to move the robot: keep people and objects
-clear, as you would for any direct command.
+the lock again right before each later robot write and stop with `lock-held` if
+it is no longer free: `express` before the wobble request and before play (a
+silent move: once, before play); `speak` before each cleanup DELETE, the upload,
+the wobble request and play. A lock taken between that read and the next request
+is not seen: the check narrows the window, it does not close it. `moveStop` has
+a lighter gate (no rate limit, no daemon-state check), so a stop is not held
+back by them; it still needs the gate, a successful read of the running moves
+and a stored pending record. It stops only the moves the daemon lists as
+running, never a move named in an argument. Recorded-move names are checked
+against a narrow pattern and must match an allowlist entry. A write refused by
+its gate or a precondition sends nothing and stores nothing; its error says why.
+A write that passes them stores an `action` record: `pending` before the
+request, then `sent`, `failed` (the error says whether it was an HTTP status, a
+timeout or a failed connection) or `cancelled`. A `moveStop` with nothing
+running stores `nothing-to-stop` directly, with no `pending` record first.
+Records hold HTTP status codes only, never response bodies. A reply that does
+not have the expected shape (a move UUID, or an object of strings) makes the
+write `failed`, not `sent`. `requestSent` is `false` only when it is proven that
+no request was sent (cancelled before the POST, or nothing to stop), `true` when
+the daemon answered (so it got the request), and `null` when it is unknown: a
+pending record is `null`, and so is a write whose connection failed or timed
+out. If a run dies after its request, the stored record still says unknown. A
+`failed` record with `requestSent` `true` or `null` means the robot may have
+acted, so read `status`. The set_mode and stop replies share one shape, so their
+reply check cannot tell those two routes apart; a move UUID is read only from a
+move reply. A run cancelled before its request is sent sends nothing (its
+pending record becomes `cancelled`). A request already sent is not abandoned; it
+finishes within its 5-second timeout. **Known limit: `sent` means accepted, not
+completed.** The daemon runs each move as a background task and answers at once
+with a move UUID; it reports completion or failure only to WebSocket listeners,
+and no route reports the state of one UUID. So a `move` record with
+`outcome: sent` means the daemon accepted the move, not that the robot finished
+it. Read `status`, or watch the robot. A `free` app lock or an idle daemon does
+not prove it is safe to move the robot: keep people and objects clear, as you
+would for any direct command.
 
 **Plain HTTP is an explicit opt-in.** The Reachy Mini daemon serves plain HTTP
 only and has no authentication. A plain `http://` `baseUrl` to a host that is

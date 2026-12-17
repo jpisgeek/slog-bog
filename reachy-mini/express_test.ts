@@ -618,3 +618,26 @@ Deno.test("a cancellation during the lock re-check records cancelled and does no
   equal(writesOf(calls).map((c) => c.path), ["/api/move/goto"]);
   equal(writes.at(-1)!.data.outcome, "cancelled");
 });
+
+Deno.test("express: quiet hours that begin during the last lock read still stop play", async () => {
+  reset();
+  let quiet = false;
+  expressDeps.now = () =>
+    quiet ? new Date("2026-12-14T03:00:01Z") : new Date("2026-12-14T02:59:59Z");
+  let reads = 0;
+  const c = context();
+  const r = await withDaemon({
+    "GET /api/daemon/robot-app-lock-status": () => {
+      // Reads: entry, before wobble, before play. Quiet hours begin during
+      // the read before play.
+      if (++reads === 3) quiet = true;
+      return Response.json(freeLock);
+    },
+  }, () => express(c.ctx, approve)).catch((e) => e);
+  equal(reads, 3);
+  equal(writesOf(r.calls).map((x: Call) => x.path), [
+    "/api/move/goto",
+    "/api/media/wobbling/disable",
+  ]);
+  equal(c.writes.at(-1)!.data.outcome, "quiet-hours-started");
+});

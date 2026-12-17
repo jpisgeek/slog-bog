@@ -1139,3 +1139,53 @@ Deno.test("speak stops with lock-held when an app takes the robot during the run
     equal(last.outcome, "lock-held");
   }
 });
+
+Deno.test("full ledger: a lock taken after the DELETE stops before the upload", async () => {
+  const sayCalls = fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const salt = "11".repeat(16);
+  const entries = await Promise.all(
+    Array.from({ length: SpeakLimits.maxOwnedFiles }, async (_, i) => ({
+      name: `swamp-${(i + 1).toString(16).padStart(16, "0")}.wav`,
+      phraseKey: "other",
+      cacheKey: await sha256Hex(`x${i}`),
+      wavSha256: await sha256Hex(`y${i}`),
+      uploadedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+    })),
+  );
+  const ledger = {
+    salt,
+    robotTag: await robotTag(salt, hardwareId),
+    entries,
+    retired: [],
+    nextSeq: 0,
+  };
+  const { ctx, writes } = context({}, { "sound-ledger": ledger });
+  // Reads: entry check, before the DELETE (free), before the upload (held).
+  let reads = 0;
+  let calls: Call[] = [];
+  await rejects(
+    withDaemon({
+      "GET /api/daemon/robot-app-lock-status": () =>
+        Response.json(
+          reads++ < 2
+            ? freeLock
+            : { state: "local_app", holder_name: "some_app" },
+        ),
+      "GET /api/media/sounds": Response.json({
+        files: entries.map((e) => e.name),
+      }),
+    }, () => speak(ctx, approve)).catch((error) => {
+      calls = (error as { calls: Call[] }).calls;
+      throw error;
+    }),
+    /taken during this run \(lock local_app\); not playing/,
+  );
+  equal(sayCalls.length, 1);
+  equal(writesOf(calls).map((c) => `${c.method} ${c.path}`), [
+    `DELETE /api/media/sounds/${entries[0].name}`,
+  ]);
+  const records = writes.filter((w) => w.spec === "speech").map((w) => w.data);
+  equal(records.map((r) => r.outcome), ["pending", "lock-held"]);
+  equal(records[1].requestSent, true);
+});

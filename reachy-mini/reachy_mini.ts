@@ -1561,8 +1561,10 @@ async function express(
     }
   }
 
-  // 4. Last checks right before play: a cancellation, or quiet hours that
-  //    began during this run without the override, stop it here.
+  // 4. Last checks right before play: the lock again (after wobble), then a
+  //    cancellation, or quiet hours that began during this run without the
+  //    override. The lock read comes first, so no await follows these checks.
+  if (entry.sound) await recheckLock();
   if (ctx.signal?.aborted) {
     await finish("cancelled", true);
     throw new CancelledError();
@@ -1578,7 +1580,6 @@ async function express(
   }
 
   // 5. Play. The dataset and move come from the fixed table.
-  if (entry.sound) await recheckLock();
   const playUuid = await send(
     expressionPlayPath(args.expression),
     undefined,
@@ -1855,7 +1856,6 @@ async function speak(
       });
     }
     const wavSha256 = await sha256Hex(wav);
-    await recheckLock(cacheHit, answered);
 
     // Capacity before upload: delete the oldest owned files (owned and listed
     // only). A 404 means already gone: retire it and go on.
@@ -1871,6 +1871,7 @@ async function speak(
           deletedOwnedFiles: deleted,
         });
       }
+      await recheckLock(cacheHit, answered);
       try {
         const res = await writeRequest(
           baseUrl,
@@ -1975,6 +1976,7 @@ async function speak(
         deletedOwnedFiles: deleted,
       });
     }
+    await recheckLock(cacheHit, answered);
     const form = new FormData();
     form.append(
       "file",

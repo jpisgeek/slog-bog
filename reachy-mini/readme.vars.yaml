@@ -169,7 +169,7 @@ security: >-
   daemon is reported only on its WebSocket, so the move could then start
   away from its first frame. Express records hold the move name, outcome
   (`sent`, `goto-failed`, `goto-not-finished`, `wobble-disable-failed`,
-  `play-failed`, `quiet-hours-started`, `uncertain`, `cancelled`), HTTP codes
+  `play-failed`, `quiet-hours-started`, `lock-held`, `uncertain`, `cancelled`), HTTP codes
   and move UUIDs. `requestSent` is `true` once any request of the attempt
   was answered, and `null` only when nothing was answered.
   `sent` means the daemon accepted the move, not that it completed.
@@ -210,7 +210,7 @@ security: >-
   replaced or deleted. Speak records hold the phrase key, voice, outcome (`played`,
   `synthesis-failed`, `upload-failed`, `uploaded-not-played`, `play-failed`,
   `wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`,
-  `cleanup-failed`),
+  `cleanup-failed`, `lock-held`),
   HTTP codes and duration, never the text or audio; nothing is replayed
   automatically. `played` means the daemon answered HTTP 200 (any other
   answer is a failure); it means accepted, not proven heard. A device on the robot's network could replace an owned file
@@ -244,9 +244,10 @@ security: >-
   unless `GET /api/daemon/robot-app-lock-status` reads `free`: while an app
   or a remote session holds the robot, or when the lock cannot be read or
   has an unknown state, it sends nothing and stores nothing. `express` and
-  `speak` read the lock again before each later robot write (wobble and
-  play; for `speak` also upload) and stop with `lock-held` if it is no
-  longer free. A lock taken between that read and the next request is not
+  `speak` read the lock again right before each later robot write and stop
+  with `lock-held` if it is no longer free: `express` before the wobble
+  request and before play (a silent move: once, before play); `speak` before
+  each cleanup DELETE, the upload, the wobble request and play. A lock taken between that read and the next request is not
   seen: the check narrows the window, it does not close it. `moveStop` has a lighter gate
   (no rate limit, no daemon-state check), so a stop is not held back by
   them; it still needs the gate, a successful read of the running moves and
