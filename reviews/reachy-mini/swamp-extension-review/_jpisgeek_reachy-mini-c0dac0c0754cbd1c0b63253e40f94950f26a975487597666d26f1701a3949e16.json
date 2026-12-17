@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/reachy-mini",
+  "version": "2026.12.12.6",
+  "reviewedAt": "2026-12-17T13:17:51Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:2330: few start and finish information logs; documented choice."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:2040: a ledger write failure after upload leaves an unowned file and omits its name from the speech record."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "na",
+      "note": "Tests are outside the supplied published file set; test coverage was not graded."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:2040: an uploaded file can become unowned after a ledger write failure."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:1234: any 2xx DELETE counts as complete; the documented daemon response is 200."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "issue",
+      "note": "reachy-mini/speech.ts:377: temporary-folder removal errors are ignored."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:258: backend_status contents are unchecked by documented design."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:1774: retired-name history is capped without a truncated field."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The extension exposes fixed robot operations, not a general CRUD resource."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": ""
+    }
+  ]
+}
