@@ -35,15 +35,16 @@ export const HealthTimeoutMs: Readonly<
   Partial<Record<HealthRouteKey, number>>
 > = Object.freeze({ update: 15_000, apps: 15_000 });
 
-/** Reply shapes: only the fields read here; extra fields are allowed. */
+/**
+ * Reply shapes: exactly the fields read here, with their types. A reply that
+ * misses one is a failed route. Other fields are ignored, so a daemon update
+ * that adds or drops an unused field does not break health.
+ */
 export const HealthReplies = {
-  // Required fields follow the daemon 1.16.0 OpenAPI `DaemonStatus`, so a
-  // reply meant for another route cannot pass as a daemon status.
   daemon: z.object({
-    robot_name: z.string().max(256),
+    // The daemon's own discriminator: when present it must name this reply.
+    type: z.literal("daemon_status").optional(),
     state: z.string().max(64),
-    wireless_version: z.boolean(),
-    desktop_app_daemon: z.boolean(),
     version: z.string().max(64).nullable(),
   }),
   motors: z.object({ mode: z.string().max(64) }),
@@ -58,14 +59,9 @@ export const HealthReplies = {
   }),
   source: z.object({ source: z.string().max(64) }),
   apps: z.object({
-    // Each entry follows `AppUpdateStatus`. Only the count is stored; the
-    // app names are checked here and never kept.
-    apps_with_updates: z.array(
-      z.object({
-        app_name: z.string().max(256),
-        update_available: z.boolean(),
-      }),
-    ).max(1000),
+    // Only the count is read: each entry must be an object (one app with an
+    // update); its fields are not read and never stored.
+    apps_with_updates: z.array(z.object({})).max(1000),
     apps_checked: z.number().int().min(0),
     apps_skipped: z.number().int().min(0),
   }),

@@ -121,11 +121,11 @@ security: >-
   and raises `version-unknown` or `update-unknown` (an update answer counts
   only when both its current and available versions are plain versions), and
   skipped app checks raise `apps-skipped`, so an incomplete check never reads
-  `ok`. The daemon status reply must have the fields the daemon's OpenAPI
-  requires (`robot_name`, `state`, `wireless_version`,
-  `desktop_app_daemon`) and a string or null `version`; each app-update
-  entry must have a string `app_name` and a boolean `update_available`.
-  A reply that does not is a failed route. A cancelled run writes nothing.
+  `ok`. Health checks the fields it uses; other fields are ignored. Each
+  reply must have every field health reads, with the right type (the daemon
+  status: a string `state` and a string or null `version`, and a `type`, if
+  present, of `daemon_status`; each app-update entry: an object). A reply
+  that does not is a failed route. A cancelled run writes nothing.
 
 
   **Look and antennas.** `look` moves the head to one fixed preset over 1 s:
