@@ -92,6 +92,7 @@ STUB
 cat > "$work/bin/gitleaks" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_STATE/gitleaks.log"
+[ "${STUB_EDIT_ON_GITLEAKS:-0}" = "1" ] && echo "// changed" >> pubtest/pubtest.ts
 [ "${STUB_LEAK:-0}" = "1" ] && { echo "leak found"; exit 1; }
 exit 0
 STUB
@@ -180,7 +181,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY
+  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS
 }
 # run_publish <answer> <args...>: sets rc and out.
 run_publish() {
@@ -312,6 +313,12 @@ new_case
 export STUB_EDIT_ON_DRY=1
 run_publish "" --review-only
 check "a file changed before the review refuses; no model call, no verdict" \
+  eval '[ $rc -ne 0 ] && has "content hash changed before the review" && [ "$(codex_calls)" = 0 ] && [ -z "$(verdict_file)" ]'
+
+new_case
+export STUB_EDIT_ON_GITLEAKS=1
+run_publish "" --review-only
+check "a file changed during the gitleaks scan refuses before the model call" \
   eval '[ $rc -ne 0 ] && has "content hash changed before the review" && [ "$(codex_calls)" = 0 ] && [ -z "$(verdict_file)" ]'
 
 new_case

@@ -108,6 +108,11 @@ if [ ${#apps[@]} -gt 0 ]; then
   command -v bun >/dev/null || { echo "bun not found (an app needs it)" >&2; exit 1; }
 fi
 
+# The hash comes first: every gate, scan and the review then see bytes at
+# least as new as it, and the check before the model call refuses any change.
+hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
+  { echo "cannot compute the content hash of $manifest" >&2; exit 1; }
+
 step "1/8 swamp extension fmt --check"
 swamp extension fmt "$manifest" --check
 
@@ -182,8 +187,6 @@ done
 gitleaks dir --no-banner --redact "$leakdir" || { rm -rf "$leakdir"; echo "gitleaks found something" >&2; exit 1; }
 rm -rf "$leakdir"
 
-hash="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
-  { echo "cannot compute the content hash of $manifest" >&2; exit 1; }
 verdict="reviews/$name/$hash.md"
 mkdir -p "reviews/$name"
 # Swamp keeps its adversarial report beside the verdicts, so it is committed
