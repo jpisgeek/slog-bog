@@ -10,7 +10,7 @@ not a periodic sweep. Lifecycle methods mutate, and each destructive one makes
 the caller name what it is about to destroy. There is no REST or JSON-RPC
 surface for Hyper-V, so PowerShell is the API and SSH is how it is reached.
 
-**Version** `2026.12.04.1` · **License** MIT · **Source**
+**Version** `2026.12.12.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/hyperv
 
 ## Install

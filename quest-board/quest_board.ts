@@ -155,10 +155,23 @@ async function readCapped(
 /** The @jpisgeek/quest-board model type. */
 export const model = {
   type: "@jpisgeek/quest-board",
-  version: "2026.12.08.1",
+  version: "2026.12.12.1",
   description:
     "Where one Swamp Club user stands on the four public leaderboards. One unauthenticated lookup; a failure is recorded as unavailable.",
   globalArguments: GlobalArgsSchema,
+  /**
+   * 2026.12.12.1 changes only the method-argument schemas. Stored global
+   * arguments stay valid, so this upgrade returns them unchanged.
+   */
+  upgrades: [
+    {
+      toVersion: "2026.12.12.1",
+      description: "No-op: method arguments accept global arguments",
+      upgradeAttributes: (
+        old: Record<string, unknown>,
+      ): Record<string, unknown> => old,
+    },
+  ],
   resources: {
     rankings: {
       description:
@@ -172,7 +185,7 @@ export const model = {
     ranks: {
       description:
         "Look up the configured username on the public leaderboards; no credentials are sent.",
-      arguments: z.strictObject({}),
+      arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Context) => {
         const { username } = GlobalArgsSchema.parse(ctx.globalArgs);
         const at = new Date().toISOString();

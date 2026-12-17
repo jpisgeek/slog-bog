@@ -8,7 +8,7 @@ rank and score (or streak) per board, or an explicit "unavailable" when the
 lookup fails. Fleet Command (`@jpisgeek/fleet-command`) shows the newest record
 in its Quest module.
 
-**Version** `2026.12.08.1` · **License** MIT · **Source**
+**Version** `2026.12.12.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/quest-board
 
 ## Install

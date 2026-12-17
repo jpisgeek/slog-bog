@@ -51,7 +51,9 @@ function age() {
     (current.healthy || 0) - (current.attention || 0);
   document.getElementById("scanned").textContent =
     state.systems.filter((s) =>
-      s.state === "observed" && s.sample && s.sample.osVersion!==null &&
+      s.state === "observed" && s.sample &&
+      typeof s.sample.osVersion === "string" &&
+      s.sample.osVersion.trim() !== "" &&
       Date.now() - Date.parse(s.sample.observedAt) <=
         state.policy.maxAgeSeconds * 1000 &&
       Date.now() - Date.parse(s.sample.observedAt) >= -60000

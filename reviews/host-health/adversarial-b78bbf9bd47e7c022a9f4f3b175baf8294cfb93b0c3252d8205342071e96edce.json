@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/host-health",
+  "version": "2026.12.12.1",
+  "reviewedAt": "2026-12-13T04:05:03Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "No credentials or vault fields. The stored host label defaults to the executing hostname, as documented."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Structured logs identify the check and result. They omit the host, repository path and measured values."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Probe failures produce fixed messages. Missing entries count as unhealthy. The method validates the summary before writing it."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "Existing tests cover all three methods, thresholds, invalid entries, probe failures and logs. The new argument and upgrade tests failed on the base and passed on the candidate."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Checks only observe host state. Each successful run writes a new version under the same check name."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "The methods use local system and filesystem APIs. No external service contract applies."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "The workspace check permits at most 32 entries. It uses lstat without directory scans or persistent file handles."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "The manifest lists the model, README and MIT license. Examples use generic labels and entries. No private identifiers were added."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Global arguments, workspace entries and summaries remain strict. Empty method schemas discard supplied keys. Methods use validated context settings."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "The summary resource declares a seven-day lifetime and garbageCollection of 48."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "pass",
+      "note": "The model observes host health. It manages no external resource lifecycle."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "No method changes external state. Workspace names must be single safe path segments. Symlinks count as invalid."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "Memory, disk and workspace each write a distinct record named after the check."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "Methods use local readings and validated settings. They do not read stored resources or file contents."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "The last upgrade targets 2026.12.12.1 and returns the original attributes unchanged. All requested version references agree."
+    }
+  ]
+}

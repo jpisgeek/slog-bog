@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/hyperv",
+  "version": "2026.12.12.1",
+  "reviewedAt": "2026-12-13T04:04:49Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "Sensitive fields retain their annotations. SSH uses public-key authentication and strict host-key checks. The stdin launcher removes password-bearing fields before ConvertFrom-Json. The README documents residual exposures."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "All 13 methods use logged(). It records the method, completion count and failure. Additional logs can contain caller-supplied names. The README explains this choice."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Remote replies undergo schema validation before resource writes. Remote failures use classified messages. Cancellation, timeout and command length have separate checks."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "Boundary cases cover all 13 methods. The malformed-reply matrix now passes the caller's collector into run() and checks for writes after rejection. Existing tests cover upgrades, logging, preflight and schema compatibility. Static review only."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Start and stop handle the requested state without repeating the change. Creation refuses existing targets. Provisioning includes cleanup. Deletion checks ownership and confirmation. The documented concurrency window predates this release and does not block it."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "PowerShell replies use JSON envelopes over SSH. Closed schemas validate replies. The implementation bounds output and handles Windows-specific date, duration and disk representations."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "SSH uses timeout and cancellation signals. Both output streams have byte limits. Overflow terminates the child. Image creation includes cleanup for partial output and mounted media."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "The manifest selects hyperv.ts, README.md and LICENSE. The MIT declaration matches LICENSE. The changed test is outside the declared package files. The release adds no operational identifiers."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Remote reply schemas remain closed. Resource writes retain compatible fields. Both the VM result and resource schemas accept a null diskPath."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "All seven resources declare lifetime and garbage collection. Exec records expire after seven days. Other resources retain 10 or 20 versions with infinite lifetime."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "pass",
+      "note": "The methods cover creation, discovery, state changes, checkpoints and deletion. The README documents the existing behavior-wide deletion effect and the need to run discover again."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "The live host-answers check applies to all 11 modifying methods. It requires exactly one host. Method-specific confirmation and target checks remain in place."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "Resource IDs include a readable prefix and a SHA-256 digest of framed target and object names. Exec adds a UUID. The README documents the pre-existing exposure of names in identifiers."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "buildWindowsImage reads its previous record through ctx.readResource and validates the declared fields. Resource writes use ctx.writeResource."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "The existing 2026.12.04.1 upgrade retains the timeout clamp. The new 2026.12.12.1 upgrade returns stored arguments unchanged. Its target matches the model and manifest versions."
+    }
+  ]
+}

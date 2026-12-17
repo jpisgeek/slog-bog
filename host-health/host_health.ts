@@ -122,10 +122,33 @@ async function save(ctx: Context, value: Omit<Summary, "host">) {
 /** The @jpisgeek/host-health model type. */
 export const model = {
   type: "@jpisgeek/host-health",
-  version: "2026.12.08.1",
+  version: "2026.12.13.1",
+  /** Model-scope report that runs after each method; skip with --skip-report. */
+  reports: ["@jpisgeek/host-health/history"],
   description:
     "Bounded health observations of the executing host: memory, the repository volume's free space, and expected top-level repository entries. No network probes, file contents or directory scans.",
   globalArguments: GlobalArgsSchema,
+  /**
+   * 2026.12.12.1 changes only the method-argument schemas. Stored global
+   * arguments stay valid, so this upgrade returns them unchanged.
+   */
+  upgrades: [
+    {
+      toVersion: "2026.12.12.1",
+      description: "No-op: method arguments accept global arguments",
+      upgradeAttributes: (
+        old: Record<string, unknown>,
+      ): Record<string, unknown> => old,
+    },
+    {
+      toVersion: "2026.12.13.1",
+      description:
+        "No-op: adds the @jpisgeek/host-health/history report as a type default",
+      upgradeAttributes: (
+        old: Record<string, unknown>,
+      ): Record<string, unknown> => old,
+    },
+  ],
   resources: {
     summary: {
       description:
@@ -139,16 +162,20 @@ export const model = {
     memory: {
       description:
         "Observe memory and uptime; unhealthy below memoryMinAvailableBytes available.",
-      arguments: z.strictObject({}),
+      arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Context) => {
         ctx.logger?.info("Checking {check}", { check: "memory" });
         let m: { total: number; available: number };
         let uptime: number;
         try {
           m = probes.memory();
-          uptime = probes.uptime();
         } catch {
           throw new Error("Memory check failed: memory could not be read");
+        }
+        try {
+          uptime = probes.uptime();
+        } catch {
+          throw new Error("Memory check failed: uptime could not be read");
         }
         return await save(ctx, {
           checkedAt: new Date().toISOString(),
@@ -169,7 +196,7 @@ export const model = {
     disk: {
       description:
         "Observe the repository volume; unhealthy below diskMinAvailableBytes or diskMinAvailableFraction available.",
-      arguments: z.strictObject({}),
+      arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Context) => {
         ctx.logger?.info("Checking {check}", { check: "disk" });
         // The raw error can name the repository path: never pass it on.
@@ -194,7 +221,7 @@ export const model = {
     workspace: {
       description:
         "Check that each workspaceEntries entry exists at the repository top level, without reading contents, following links or scanning directories.",
-      arguments: z.strictObject({}),
+      arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Context) => {
         ctx.logger?.info("Checking {check}", { check: "workspace" });
         const expected = args(ctx).workspaceEntries;

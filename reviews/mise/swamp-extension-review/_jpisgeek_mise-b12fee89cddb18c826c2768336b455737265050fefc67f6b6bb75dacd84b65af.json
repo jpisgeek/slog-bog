@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/mise",
+  "version": "2026.12.13.1",
+  "reviewedAt": "2026-12-14T15:27:30Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "screen.ts:76-203 screens credential-shaped text. mise.ts:1391-1399 separates fixed error codes from opt-in detail."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "mise.ts:1794,1837,2421-2431 uses structured progress, warnings and screened resource names."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "toolchain_report.ts:649-675 compares valid timestamps as milliseconds before screening. Rejected records contribute metadata and remain invalid."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "toolchain_report_test.ts:858-887 covers both round-one failures. mise_test.ts:3448-3683 covers malformed input and cancellation. Lead reports 201 passed, zero failed."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "mise.ts:2088-2123,2375-2413 checks cancellation before writes, preserves partial host history and limits pruning to full sweeps."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "na",
+      "note": "mise.ts:531-535,1185-1269 uses CLI probes with validated JSON responses. No direct HTTP API."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "mise.ts:175-220,856 bounds subprocess output, cancels readers, awaits child termination and clears timers."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "manifest.yaml:23-27 and README.md:257,274-282 use scoped files, a placeholder host and accurate inventory disclosures. Lead reports clean identifier scan and gate 6 PASS."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "mise.ts:297,375,434,1778 rejects unknown operator arguments. toolchain_report.ts:512-575 validates stored record shapes."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "mise.ts:1736-1759 sets infinite lifetime and bounded version retention for all four resource specs."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "mise.ts:1762-1775 exposes read-only discovery. It manages no external resource lifecycle."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "na",
+      "note": "mise.ts:1762-1792 defines no externally mutating method. Discovery validates arguments and target selection before probing."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "mise.ts:1503-1544,2223-2276,2338 uses spec prefixes, hashed identities and a distinct fixed summary name."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "mise.ts:2165-2188 enumerates metadata and reads retained state through readResource. toolchain_report.ts:1203-1242 scopes report reads to active inventory and exact versions."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "mise.ts:1660,1716-1725 provides the matching identity upgrade for this report addition. mise_test.ts:3321 covers upgrade continuity. Static review of e301f4751cbd6289dc089a7e29e3bddc9998a1a4 only. No independent gate reruns, live probes, registry checks or shipping approval."
+    }
+  ]
+}

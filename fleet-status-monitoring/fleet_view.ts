@@ -1,6 +1,8 @@
-import { type FleetState, State } from "./fleet_contract.ts";
+import type { FleetState } from "./fleet_contract.ts";
+import { reconcileState } from "./fleet_assess.ts";
 import { ViewOptions } from "./view_options.ts";
 import { fleetControls } from "./fleet_controls.ts";
+import { knownOsVersion } from "./schema.ts";
 const esc = (x: unknown) =>
   String(x ?? "Unknown").replace(
     /[&<>"']/g,
@@ -35,9 +37,12 @@ const duration = (n: number | null) =>
     : n >= 3600
     ? (n / 3600).toFixed(1) + " hours"
     : Math.floor(n / 60) + " min";
-/** Render validated fleet state with same-origin configurable navigation. */
+/**
+ * Render fleet state with same-origin configurable navigation. Health, totals
+ * and OS coverage are re-derived from the stored systems, never trusted.
+ */
 export function renderFleet(input: FleetState, options: unknown = {}): string {
-  const state = State.parse(input);
+  const state = reconcileState(input);
   const view = ViewOptions.parse(options);
   const settings = JSON.stringify({ refreshPath: view.reportPath + "/refresh" })
     .replace(/</g, "\\u003c");
@@ -54,7 +59,7 @@ export function renderFleet(input: FleetState, options: unknown = {}): string {
     }</span></header><p class="os">${
       s
         ? esc(
-          s.osName + " " + (s.osVersion ?? "Unknown version") + " · " +
+          s.osName + " " + (knownOsVersion(s) ?? "Unknown version") + " · " +
             s.architecture,
         )
         : "No current system observation"

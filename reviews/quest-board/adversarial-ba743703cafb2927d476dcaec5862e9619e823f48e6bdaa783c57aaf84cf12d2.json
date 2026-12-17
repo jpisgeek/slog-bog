@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/quest-board",
+  "version": "2026.12.12.1",
+  "reviewedAt": "2026-12-13T04:05:03Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "The public request omits credentials and rejects redirects. The username is a required setting with no default."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "Logs omit usernames and raw errors. A pre-existing minor issue logs Recorded before the resource write succeeds. This does not block the argument fix."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Remote failures produce an unavailable record with no rows. Caller cancellation throws before the write. Failure logs use fixed classes."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "Existing tests cover response identity, inconsistent data, HTTP errors, cancellation and log privacy. The new argument and upgrade tests failed on the base and passed on the candidate."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "Each run makes one read-only request and writes a new version of the same rankings record. No retry loop runs."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "Strict response schemas cover all four boards. Parsing checks the query, target, matching rows, found flags and required values. Live API compatibility was not tested."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "The request has a ten-second timeout and a 64 KiB response cap. The method cancels the reader in finally and cancels non-OK response bodies."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "The manifest lists the model, README and MIT license. Examples use example-user. No private identifiers were added."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Global arguments, stored records and API objects remain strict. The empty method schema discards supplied keys. The method validates the username from context."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "The rankings resource declares a 30-day lifetime and garbageCollection of 48."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "pass",
+      "note": "The model reads public leaderboard data. It manages no external resource lifecycle."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "The method validates the username before the request. It encodes the username and uses a fixed HTTPS endpoint."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "The single method writes one stable record named rankings."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "The method reads the configured username and one public response. It stores only the configured user's results and does not read previous resources."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "The last upgrade targets 2026.12.12.1 and returns the original attributes unchanged. All requested version references agree."
+    }
+  ]
+}

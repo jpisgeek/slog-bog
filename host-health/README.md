@@ -9,7 +9,7 @@ check writes one record named after the check, so one instance can run all three
 on a schedule. Fleet Command (`@jpisgeek/fleet-command`) shows these records in
 its Hosts module.
 
-**Version** `2026.12.08.1` · **License** MIT · **Source**
+**Version** `2026.12.13.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/host-health
 
 ## Install
@@ -60,6 +60,131 @@ No arguments.
 | --------- | -------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
 | `summary` | 7d       | `checkedAt`, `host`, `check`, `healthy`, `facts` | One observation per check (record name = check): the host, the check, healthy or not, and numeric or boolean facts. |
 
+## Report `@jpisgeek/host-health/history`
+
+Host health now and over the retained window: every fact with units, trends,
+healthy share, a linear projection to the disk and memory thresholds, and the
+full series. Options: definition tags host-health.report.*.
+
+|                     |                                 |
+| ------------------- | ------------------------------- |
+| Scope               | `model`                         |
+| Labels              | `health`, `history`, `host`     |
+| Runs by default     | yes: it runs after every method |
+| JSON schema version | `1`                             |
+
+```sh
+# Runs after every method of the model. Skip it with --skip-report.
+swamp model method run <your-model> memory
+swamp report get @jpisgeek/host-health/history --model <your-model> --markdown
+swamp report get @jpisgeek/host-health/history --model <your-model> --json
+```
+
+### Report options
+
+Set options as definition tags. A bad value gives a warning in the output and
+the default; it never fails the report.
+
+| tag                           | type             | default                  | description                                                                                          |
+| ----------------------------- | ---------------- | ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `host-health.report.window`   | integer          | `48`                     | Versions to read per check, latest first. The model keeps at most 48 for 7 days.                     |
+| `host-health.report.host`     | `hide` \| `show` | `"hide"`                 | The recorded host name and the definition name. hide sets both to null in the JSON and the markdown. |
+| `host-health.report.maxRows`  | integer          | `48`                     | Row cap for each markdown series table. The JSON is never truncated.                                 |
+| `host-health.report.sections` | string           | `"current,trend,series"` | Comma list of markdown sections: current, trend, series. The JSON always holds every section.        |
+
+```yaml
+# In the model definition. Tag values are strings.
+tags:
+  host-health.report.window: "48"
+  host-health.report.host: "hide"
+  host-health.report.maxRows: "48"
+  host-health.report.sections: "current,trend,series"
+```
+
+### Report JSON
+
+The JSON output (`swamp report get ... --json`, field `json`). Fields are not
+removed or retyped within one schema version.
+
+| field                                    | type                                          | required | default | description                                                                                                                                                                                        |
+| ---------------------------------------- | --------------------------------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`                                 | `"@jpisgeek/host-health/history"`             | yes      |         | Report name.                                                                                                                                                                                       |
+| `schemaVersion`                          | `1`                                           | yes      |         | Major version of this JSON shape.                                                                                                                                                                  |
+| `generatedAt`                            | string                                        | yes      |         | When the report ran (ISO 8601 UTC).                                                                                                                                                                |
+| `applicable`                             | boolean                                       | yes      |         | false when the report ran on a model that is not @jpisgeek/host-health.                                                                                                                            |
+| `source`                                 | object                                        | yes      |         |                                                                                                                                                                                                    |
+| `source.modelType`                       | string                                        | yes      |         |                                                                                                                                                                                                    |
+| `source.modelName`                       | string\|null                                  | yes      |         | Definition name; null unless host-health.report.host is show.                                                                                                                                      |
+| `source.methodName`                      | string\|null                                  | yes      |         |                                                                                                                                                                                                    |
+| `source.executionStatus`                 | string\|null                                  | yes      |         |                                                                                                                                                                                                    |
+| `options`                                | object                                        | yes      |         | Options in effect, after defaults.                                                                                                                                                                 |
+| `options.window`                         | integer                                       | yes      |         |                                                                                                                                                                                                    |
+| `options.host`                           | string                                        | yes      |         |                                                                                                                                                                                                    |
+| `options.maxRows`                        | integer                                       | yes      |         |                                                                                                                                                                                                    |
+| `options.sections`                       | array of string                               | yes      |         |                                                                                                                                                                                                    |
+| `thresholds`                             | object \| null                                | yes      |         | The model's thresholds, as configured; null when they do not parse.                                                                                                                                |
+| `thresholds.memoryMinAvailableBytes`     | number                                        | yes      |         |                                                                                                                                                                                                    |
+| `thresholds.diskMinAvailableBytes`       | number                                        | yes      |         |                                                                                                                                                                                                    |
+| `thresholds.diskMinAvailableFraction`    | number                                        | yes      |         |                                                                                                                                                                                                    |
+| `warnings`                               | array of string                               | yes      |         |                                                                                                                                                                                                    |
+| `healthy`                                | boolean\|null                                 | yes      |         | true when every stored check is healthy in its latest version; false when a known check is not; null when none is stored, a latest version could not be read, or a check's method failed this run. |
+| `hosts`                                  | array of string                               | yes      |         | Distinct recorded hosts; empty unless host=show. More than one means the label changed.                                                                                                            |
+| `checks`                                 | array of object                               | yes      |         |                                                                                                                                                                                                    |
+| `checks[].check`                         | `memory` \| `disk` \| `workspace`             | yes      |         |                                                                                                                                                                                                    |
+| `checks[].stored`                        | boolean                                       | yes      |         | true when a record of this check is stored, readable or not.                                                                                                                                       |
+| `checks[].recorded`                      | boolean                                       | yes      |         | true when at least one version of the record was read.                                                                                                                                             |
+| `checks[].samples`                       | integer                                       | yes      |         |                                                                                                                                                                                                    |
+| `checks[].missingVersions`               | integer                                       | yes      |         | Versions in the window that returned no content (lifetime or garbage collection).                                                                                                                  |
+| `checks[].readErrors`                    | integer                                       | yes      |         | Versions in the window whose read failed with an error.                                                                                                                                            |
+| `checks[].latestVersion`                 | integer \| null                               | yes      |         | The latest stored version of the record; null when unknown.                                                                                                                                        |
+| `checks[].currentIsLatest`               | boolean                                       | yes      |         | false when the latest stored version could not be read or did not parse, so current is an older sample.                                                                                            |
+| `checks[].failedThisRun`                 | boolean                                       | yes      |         | true when this check's method ran and failed, so its latest record predates the run and health now is unknown.                                                                                     |
+| `checks[].span`                          | object                                        | yes      |         | Earliest and latest checkedAt in the series.                                                                                                                                                       |
+| `checks[].span.from`                     | string\|null                                  | yes      |         |                                                                                                                                                                                                    |
+| `checks[].span.to`                       | string\|null                                  | yes      |         |                                                                                                                                                                                                    |
+| `checks[].span.seconds`                  | number\|null                                  | yes      |         |                                                                                                                                                                                                    |
+| `checks[].current`                       | object \| null                                | yes      |         | The sample with the highest version read.                                                                                                                                                          |
+| `checks[].current.version`               | integer                                       | yes      |         | Stored record version.                                                                                                                                                                             |
+| `checks[].current.createdAt`             | string\|null                                  | yes      |         | When this version was written (ISO 8601 UTC).                                                                                                                                                      |
+| `checks[].current.checkedAt`             | string                                        | yes      |         | When the check ran (ISO 8601 UTC).                                                                                                                                                                 |
+| `checks[].current.host`                  | string\|null                                  | yes      |         | Recorded host; null unless host=show.                                                                                                                                                              |
+| `checks[].current.healthy`               | boolean                                       | yes      |         |                                                                                                                                                                                                    |
+| `checks[].current.facts`                 | object                                        | yes      |         | Every fact the check recorded, as stored.                                                                                                                                                          |
+| `checks[].current.availableFraction`     | number\|null                                  | yes      |         | Derived: availableBytes / totalBytes for memory and disk; else null.                                                                                                                               |
+| `checks[].healthyCount`                  | integer                                       | yes      |         |                                                                                                                                                                                                    |
+| `checks[].unhealthyCount`                | integer                                       | yes      |         |                                                                                                                                                                                                    |
+| `checks[].healthyShare`                  | number\|null                                  | yes      |         | healthyCount / samples, 0 to 1; null with no samples.                                                                                                                                              |
+| `checks[].lastHealthyAt`                 | string\|null                                  | yes      |         | checkedAt of the highest-version healthy sample.                                                                                                                                                   |
+| `checks[].lastUnhealthyAt`               | string\|null                                  | yes      |         | checkedAt of the highest-version unhealthy sample.                                                                                                                                                 |
+| `checks[].trends`                        | array of object                               | yes      |         | One entry per numeric fact.                                                                                                                                                                        |
+| `checks[].trends[].fact`                 | string                                        | yes      |         | Fact name, or availableFraction (derived).                                                                                                                                                         |
+| `checks[].trends[].unit`                 | `bytes` \| `seconds` \| `count` \| `fraction` | yes      |         |                                                                                                                                                                                                    |
+| `checks[].trends[].derived`              | boolean                                       | yes      |         | true when the report computed the value.                                                                                                                                                           |
+| `checks[].trends[].samples`              | integer                                       | yes      |         |                                                                                                                                                                                                    |
+| `checks[].trends[].first`                | number                                        | yes      |         |                                                                                                                                                                                                    |
+| `checks[].trends[].latest`               | number                                        | yes      |         |                                                                                                                                                                                                    |
+| `checks[].trends[].min`                  | number                                        | yes      |         |                                                                                                                                                                                                    |
+| `checks[].trends[].max`                  | number                                        | yes      |         |                                                                                                                                                                                                    |
+| `checks[].trends[].mean`                 | number                                        | yes      |         |                                                                                                                                                                                                    |
+| `checks[].trends[].change`               | number                                        | yes      |         | latest − first.                                                                                                                                                                                    |
+| `checks[].trends[].changePerDay`         | number\|null                                  | yes      |         | change divided by the window span in days; null for a span under MIN_SPAN_SECONDS.                                                                                                                 |
+| `checks[].projection`                    | object \| null                                | yes      |         | memory and disk only; null with fewer than 3 samples or a span under MIN_SPAN_SECONDS.                                                                                                             |
+| `checks[].projection.fact`               | `"availableBytes"`                            | yes      |         |                                                                                                                                                                                                    |
+| `checks[].projection.thresholdBytes`     | number                                        | yes      |         | The threshold the model applies: memoryMinAvailableBytes; for disk the larger of diskMinAvailableBytes and diskMinAvailableFraction × the latest totalBytes.                                       |
+| `checks[].projection.thresholdFrom`      | `bytes` \| `fraction`                         | yes      |         | Which setting gives thresholdBytes.                                                                                                                                                                |
+| `checks[].projection.bytesPerDay`        | number                                        | yes      |         | Linear least-squares slope over the window.                                                                                                                                                        |
+| `checks[].projection.reachesThresholdAt` | string\|null                                  | yes      |         | When availableBytes reaches the threshold at this slope (ISO 8601 UTC); null when it is not falling or the date is beyond the representable range.                                                 |
+| `checks[].projection.daysToThreshold`    | number\|null                                  | yes      |         |                                                                                                                                                                                                    |
+| `checks[].projection.method`             | `"linear-least-squares"`                      | yes      |         |                                                                                                                                                                                                    |
+| `checks[].series`                        | array of object                               | yes      |         | Every sample read, in write order (version ascending).                                                                                                                                             |
+| `checks[].series[].version`              | integer                                       | yes      |         | Stored record version.                                                                                                                                                                             |
+| `checks[].series[].createdAt`            | string\|null                                  | yes      |         | When this version was written (ISO 8601 UTC).                                                                                                                                                      |
+| `checks[].series[].checkedAt`            | string                                        | yes      |         | When the check ran (ISO 8601 UTC).                                                                                                                                                                 |
+| `checks[].series[].host`                 | string\|null                                  | yes      |         | Recorded host; null unless host=show.                                                                                                                                                              |
+| `checks[].series[].healthy`              | boolean                                       | yes      |         |                                                                                                                                                                                                    |
+| `checks[].series[].facts`                | object                                        | yes      |         | Every fact the check recorded, as stored.                                                                                                                                                          |
+| `checks[].series[].availableFraction`    | number\|null                                  | yes      |         | Derived: availableBytes / totalBytes for memory and disk; else null.                                                                                                                               |
+
 ## Example
 
 ```yaml
@@ -78,6 +203,12 @@ globalArguments:
 ```
 
 ## Caveats
+
+**Set `hostLabel` if the machine's hostname should not be stored.** Every record
+carries a `host` value. Without `hostLabel`, that value is the executing
+machine's real hostname (`Deno.hostname()`). The `@jpisgeek/host-health/history`
+report hides the host unless you set the tag `host-health.report.host: show`,
+but the stored records keep it.
 
 The checks observe only the host that runs them. To cover several hosts, run an
 instance on each one, with its own hostLabel. The memory and disk checks need

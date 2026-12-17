@@ -40,6 +40,41 @@
 | Methods it calls | {{methodCalls}} |
 
 {{/apps}}
+{{#reports}}
+## Report `{{reportName}}`
+
+{{reportDescription}}
+
+| | |
+| --- | --- |
+| Scope | `{{reportScope}}` |
+| Labels | {{reportLabels}} |
+| Runs by default | {{reportDefault}} |
+| JSON schema version | `{{reportSchemaVersion}}` |
+
+```sh
+{{reportUsage}}
+```
+
+### Report options
+
+Set options as definition tags. A bad value gives a warning in the output and
+the default; it never fails the report.
+
+{{reportOptions}}
+
+```yaml
+{{reportTags}}
+```
+
+### Report JSON
+
+The JSON output (`swamp report get ... --json`, field `json`). Fields are not
+removed or retyped within one schema version.
+
+{{reportOutput}}
+
+{{/reports}}
 ## Example
 
 ```yaml

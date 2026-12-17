@@ -54,48 +54,63 @@ Deno.test("workspace entries must be one safe path segment", () => {
 });
 
 Deno.test("each check writes its own record, named after the check", async () => {
-  const dir = await Deno.realPath(await Deno.makeTempDir());
-  await Deno.writeTextFile(`${dir}/.swamp.yaml`, "x: 1\n");
-  const { written, c } = ctx({ hostLabel: "example-host" }, dir);
-  // memory and disk need --allow-sys, which CI does not grant; their rules are
-  // tested above. The record naming is shared by all three (save()).
-  for (const m of ["workspace"] as const) {
-    await model.methods[m].execute({} as Record<string, never>, c);
+  const tmp = await Deno.makeTempDir();
+  try {
+    const dir = await Deno.realPath(tmp);
+    await Deno.writeTextFile(`${dir}/.swamp.yaml`, "x: 1\n");
+    const { written, c } = ctx({ hostLabel: "example-host" }, dir);
+    // memory and disk need --allow-sys, which CI does not grant; their rules
+    // are tested above. The record naming is shared by all three (save()).
+    for (const m of ["workspace"] as const) {
+      await model.methods[m].execute({} as Record<string, never>, c);
+    }
+    assertEquals(written.map((w) => [w.spec, w.name]), [
+      ["summary", "workspace"],
+    ]);
+    for (const w of written) {
+      const s = SummarySchema.parse(w.data);
+      assertEquals(s.host, "example-host");
+    }
+    assertEquals(SummarySchema.parse(written[0].data).healthy, true);
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
   }
-  assertEquals(written.map((w) => [w.spec, w.name]), [
-    ["summary", "workspace"],
-  ]);
-  for (const w of written) {
-    const s = SummarySchema.parse(w.data);
-    assertEquals(s.host, "example-host");
-  }
-  assertEquals(SummarySchema.parse(written[0].data).healthy, true);
 });
 
 Deno.test("workspace: a missing entry and a symlink are unhealthy", async () => {
-  const dir = await Deno.realPath(await Deno.makeTempDir());
-  await Deno.symlink("/", `${dir}/link`);
-  const { written, c } = ctx({
-    hostLabel: "example-host",
-    workspaceEntries: [
-      { name: "absent", kind: "file" },
-      { name: "link", kind: "directory" },
-    ],
-  }, dir);
-  await model.methods.workspace.execute({} as Record<string, never>, c);
-  const s = SummarySchema.parse(written[0].data);
-  assertEquals(s.healthy, false);
-  assertEquals(s.facts, { expected: 2, present: 0, missing: 1, invalid: 1 });
+  const tmp = await Deno.makeTempDir();
+  try {
+    const dir = await Deno.realPath(tmp);
+    await Deno.symlink("/", `${dir}/link`);
+    const { written, c } = ctx({
+      hostLabel: "example-host",
+      workspaceEntries: [
+        { name: "absent", kind: "file" },
+        { name: "link", kind: "directory" },
+      ],
+    }, dir);
+    await model.methods.workspace.execute({} as Record<string, never>, c);
+    const s = SummarySchema.parse(written[0].data);
+    assertEquals(s.healthy, false);
+    assertEquals(s.facts, { expected: 2, present: 0, missing: 1, invalid: 1 });
+  } finally {
+    // Removes the symlink itself, never its target.
+    await Deno.remove(tmp, { recursive: true });
+  }
 });
 
 Deno.test("logs name the check and result, never the host or path", async () => {
   const dir = await Deno.makeTempDir();
-  const { c, logs } = ctx({ hostLabel: "example-host" }, dir);
-  await model.methods.workspace.execute({} as Record<string, never>, c);
-  const text = logs.join("\n");
-  assertEquals(text.includes("workspace"), true);
-  assertEquals(text.includes("example-host"), false);
-  assertEquals(text.includes(dir), false);
+  try {
+    const { c, logs } = ctx({ hostLabel: "example-host" }, dir);
+    await model.methods.workspace.execute({} as Record<string, never>, c);
+    const text = logs.join("\n");
+    assertEquals(text.includes("workspace"), true);
+    assertEquals(text.includes("example-host"), false);
+    assertEquals(text.includes(dir), false);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("memory: a reading below the floor is unhealthy; a failed read names no detail", async () => {
@@ -122,6 +137,20 @@ Deno.test("memory: a reading below the floor is unhealthy; a failed read names n
     ).then(() => null, (e: Error) => e);
     assertEquals(err?.message, "Memory check failed: memory could not be read");
     assertEquals(bad.written.length, 0);
+    probes.memory = () => ({ total: 8e9, available: 4e9 });
+    probes.uptime = () => {
+      throw new Error("raw detail /private/path");
+    };
+    const noUptime = ctx({ hostLabel: "example-host" }, "/repo");
+    const err2 = await model.methods.memory.execute(
+      {} as Record<string, never>,
+      noUptime.c,
+    ).then(() => null, (e: Error) => e);
+    assertEquals(
+      err2?.message,
+      "Memory check failed: uptime could not be read",
+    );
+    assertEquals(noUptime.written.length, 0);
   } finally {
     Object.assign(probes, saved);
   }
@@ -156,4 +185,20 @@ Deno.test("disk: both floors apply; a failed statfs never leaks the path", async
   } finally {
     Object.assign(probes, saved);
   }
+});
+
+Deno.test("method arguments accept the global arguments swamp passes with them", () => {
+  // swamp validates method arguments together with the definition's global
+  // arguments, so a strict empty schema rejects every run.
+  const globals = GlobalArgsSchema.parse({ hostLabel: "example-host" });
+  for (const name of ["memory", "disk", "workspace"] as const) {
+    assert(model.methods[name].arguments.safeParse(globals).success, name);
+  }
+});
+
+Deno.test("the last upgrade targets the model version and changes nothing", () => {
+  const last = model.upgrades.at(-1)!;
+  assertEquals(last.toVersion, model.version);
+  const old = { hostLabel: "example-host", memoryMinAvailableBytes: 1024 };
+  assertEquals(last.upgradeAttributes({ ...old }), old);
 });

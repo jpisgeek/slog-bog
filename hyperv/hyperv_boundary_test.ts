@@ -208,9 +208,12 @@ class FakeCommand {
   }
 }
 
-async function run(c: Case, replies: unknown[]) {
+/**
+ * Runs one method against queued replies. Writes go to `written`, which the
+ * caller may own, so a test can see writes made before a rejection.
+ */
+async function run(c: Case, replies: unknown[], written: unknown[] = []) {
   const real = Deno.Command;
-  const written: unknown[] = [];
   // deno-lint-ignore no-explicit-any
   (Deno as any).Command = FakeCommand;
   queue = replies.map((r) => JSON.stringify(r));
@@ -279,10 +282,7 @@ for (const c of CASES) {
           ...c.replies.slice(i + 1),
         ];
         const written: unknown[] = [];
-        const err = await assertRejects(async () => {
-          const r = await run(c, replies);
-          written.push(...r.written);
-        });
+        const err = await assertRejects(() => run(c, replies, written));
         const message = (err as Error).message;
         assertStringIncludes(message, "did not match the expected shape");
         assertFalse(message.includes(MARK), "injected text echoed");

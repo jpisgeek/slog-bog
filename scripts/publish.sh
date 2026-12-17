@@ -17,7 +17,8 @@
 #                       repo). Strongly recommended; warns if unset. REQUIRED
 #                       (with a usable pattern) for an extension with apps.
 #   REVIEW_MODEL        model for the security review
-#                       (default gpt-daybreak-blue-latest, via `codex exec`)
+#                       (default gpt-6-sol, run with -c daybreak=true via
+#                       `codex exec`; the model must support Daybreak)
 #
 # Gates, in order:
 #   1 swamp extension fmt --check
@@ -93,7 +94,7 @@ done
 
 manifest="$name/manifest.yaml"
 [ -f "$manifest" ] || { echo "no manifest at $manifest" >&2; exit 2; }
-model="${REVIEW_MODEL:-gpt-daybreak-blue-latest}"
+model="${REVIEW_MODEL:-gpt-6-sol}"
 # Read once, up front: the publish summary (gate 8) needs these even when the
 # review branch is skipped because a PASS verdict is already on file.
 version="$(grep -m1 -E '^version:' "$manifest" | sed 's/version:[[:space:]]*//' | tr -d '"'"'"'')"
@@ -197,6 +198,10 @@ mkdir -p "reviews/$name"
 # verdicts stand for the versions they were bound to: those exact bytes were
 # reviewed by what was the gate of record at the time, and re-reviewing
 # already-published code changes nothing about what is already public.
+# On 2026-12-14 OpenAI told headless CLI users to stop using the
+# gpt-daybreak-*-latest aliases. The gate now names a specific Daybreak
+# model (gpt-6-sol) and passes -c daybreak=true. The same ruling applies
+# to existing verdicts.
 #
 # Any NEW content hash gets the new reviewer. Change one byte of a published
 # extension and it is reviewed afresh -- that is the property that matters,
@@ -224,7 +229,7 @@ else
   # the PASS grep below would be matching against decoration rather than a
   # verdict. --cd is required because codex exec refuses to run outside a
   # trusted git directory.
-  codex exec --model "$model" --cd "$root" -o "$verdict.tmp" - < "$prompt" >/dev/null
+  codex exec --model "$model" -c daybreak=true --cd "$root" -o "$verdict.tmp" - < "$prompt" >/dev/null
   rm -f "$prompt"
   [ -s "$verdict.tmp" ] || { echo "review produced no output" >&2; rm -f "$verdict.tmp"; exit 1; }
   mv "$verdict.tmp" "$verdict"

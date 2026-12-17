@@ -3525,7 +3525,7 @@ export function logged<A>(
  */
 export const model = {
   type: "@jpisgeek/hyperv",
-  version: "2026.12.04.1",
+  version: "2026.12.12.1",
   globalArguments: GlobalArgsSchema,
   /**
    * Swamp runs these before the methods named in appliesTo. Checks receive
@@ -3551,7 +3551,7 @@ export const model = {
    * 2026.12.04.1 caps timeoutSec at 3600; 2026.11.25.1 accepted any positive
    * integer. A larger stored number is clamped to 3600, the most any SSH call
    * may now take. Anything else, including a value that is not a plain number,
-   * is left exactly as it was.
+   * is left exactly as it was. 2026.12.12.1 changes no stored argument.
    */
   upgrades: [
     {
@@ -3563,6 +3563,13 @@ export const model = {
         typeof old.timeoutSec === "number" && old.timeoutSec > 3600
           ? { ...old, timeoutSec: 3600 }
           : old,
+    },
+    {
+      toVersion: "2026.12.12.1",
+      description: "No argument changes; the release adds license metadata",
+      upgradeAttributes: (
+        old: Record<string, unknown>,
+      ): Record<string, unknown> => old,
     },
   ],
 
