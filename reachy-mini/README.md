@@ -333,22 +333,26 @@ no daemon path is ever sent. Before playing, `speak` always disables the
 daemon's audio-driven head wobble, so speech never moves the head (with motors
 enabled this can let small speech offsets settle). A ledger in Swamp data
 records which files this definition uploaded to the pinned robot, bound by a
-salted HMAC of the hardware_id (never the value). Upload names are
-`swamp-<16 hex>-<8 hex>.wav`: a content hash plus a sequence number that only
-goes up and is stored before the upload, so a name is never reused. An
+salted HMAC of the hardware_id (never the value). Per file it holds the upload
+name, the phrase key and two digests: one of the voice and phrase text, one of
+the audio. Both are HMACs keyed by the hardware_id, which is never stored, so a
+stored digest cannot be checked against a guessed phrase. Upload names are
+`swamp-<16 hex>-<8 hex>.wav`: a keyed audio digest plus a sequence number that
+only goes up and is stored before the upload, so a name is never reused. An
 unreadable or invalid ledger refuses the run. Cached phrases play without a new
 upload. Before each upload, owned files the robot no longer lists are retired,
 and the oldest owned files are deleted so that at most 20 are kept (a delete
 answered 404 counts as already gone; any other failure stops before the upload).
 A retired name is never reused. Files the ledger does not own are never replaced
-or deleted. Speak records hold the phrase key, voice, outcome (`played`,
-`synthesis-failed`, `upload-failed`, `uploaded-not-played`, `play-failed`,
-`wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`,
-`cleanup-failed`, `lock-held`, `quiet-hours-started`), HTTP codes and duration,
-never the text or audio; nothing is replayed automatically. `played` means the
-daemon answered HTTP 200 (any other answer is a failure); it means accepted, not
-proven heard. A device on the robot's network could replace an owned file before
-it plays; this sits inside the accepted address-plus-pin trust boundary.
+or deleted. Speak records hold the phrase key, voice, upload name, outcome
+(`played`, `synthesis-failed`, `upload-failed`, `uploaded-not-played`,
+`play-failed`, `wobble-disable-failed`, `uncertain`, `cancelled`,
+`ledger-write-failed`, `cleanup-failed`, `lock-held`, `quiet-hours-started`),
+HTTP codes and duration, never the text or audio; nothing is replayed
+automatically. `played` means the daemon answered HTTP 200 (any other answer is
+a failure); it means accepted, not proven heard. A device on the robot's network
+could replace an owned file before it plays; this sits inside the accepted
+address-plus-pin trust boundary.
 
 **Writes are gated and off by default.** `move`, `express`, `look`, `antennas`,
 `moveStop`, `speak` and `setMotorMode` refuse to send anything unless
@@ -474,9 +478,10 @@ reads `/api/daemon/status` and refuses unless the reply is a daemon status
 missing `hardware_id` refuses too. This pins writes to one robot if its address
 moves to another device; it is not cryptographic proof, because the daemon has
 no authentication and a device on the network can claim any `hardware_id`.
-Records store only `identityPinned: true`; nothing derived from the
-`hardware_id` (no value, no hash) is stored, logged or put in an error. `status`
-does not need the pin.
+Records store only `identityPinned: true`. The `hardware_id` value is never
+stored, logged or put in an error; the only stored values derived from it are
+the sound ledger's salted HMAC robot tag and its HMAC-keyed digests (see
+`speak`). `status` does not need the pin.
 
 **Accepted by the operator (operator decision, 2026-12-12 US Eastern time,
 2026-12-13 UTC).** These trade-offs are deliberate and accepted: - **Plain HTTP

@@ -2,6 +2,7 @@ import { z } from "npm:zod@4";
 import {
   checkWav,
   inQuietHours,
+  keyedDigest,
   type Ledger,
   Ledger as LedgerSchema,
   nextBudget,
@@ -1814,6 +1815,10 @@ async function speak(
   // True once the daemon answered any write request in this run (a DELETE
   // answered 404 included), so requestSent is never false after that.
   let answered = false;
+  // requestSent after a request got no answer: true once any earlier request
+  // of this run was answered, else unknown.
+  const sentOrUnknown = (): true | null =>
+    httpStatuses.length > 0 ? true : null;
 
   // The robot's sound list. A cancellation here is a cancellation.
   let listing: { httpStatus: number; body: unknown };
@@ -1853,7 +1858,10 @@ async function speak(
       );
     }
   }
-  const cacheKey = await sha256Hex(
+  // Keyed by the hardware_id (from the daemon, equal to the vault-sourced
+  // pin), so the stored digest does not reveal a guessable phrase.
+  const cacheKey = await keyedDigest(
+    hardwareId,
     `say\n${config.speechVoice}\nLEI16@22050\n${text}`,
   );
   const entry = ledger.entries.find((e) => e.cacheKey === cacheKey);
@@ -1901,7 +1909,7 @@ async function speak(
         requestSent: false,
       });
     }
-    const wavSha256 = await sha256Hex(wav);
+    const wavSha256 = await keyedDigest(hardwareId, wav);
 
     // Capacity before upload: delete the oldest owned files (owned and listed
     // only). A 404 means already gone: retire it and go on.
@@ -1936,7 +1944,7 @@ async function speak(
             }); not uploading`,
             {
               cacheHit,
-              requestSent: code === null ? null : true,
+              requestSent: code === null ? sentOrUnknown() : true,
               httpStatuses: code === null
                 ? httpStatuses
                 : [...httpStatuses, code],
@@ -1963,7 +1971,7 @@ async function speak(
       }
     }
 
-    // Name = content hash + a sequence number that only goes up and is
+    // Name = keyed audio digest + a sequence number that only goes up and is
     // stored before the upload, so a name is never reused. It is also checked
     // against the robot's list, the ledger and retired names.
     const taken = (candidate: string) =>
@@ -1973,7 +1981,7 @@ async function speak(
     let seq = ledger.nextSeq;
     let candidate: string | null = null;
     for (let i = 0; i < 64 && seq <= 0xffffffff; i++, seq++) {
-      // <8 hex ledger id><8 hex content hash>-<8 hex sequence>: the ledger id
+      // <8 hex ledger id><8 hex keyed audio digest>-<8 hex sequence>: the ledger id
       // keeps two definitions from ever generating the same name.
       const next = `swamp-${ledgerId}${wavSha256.slice(0, 8)}-${
         seq.toString(16).padStart(8, "0")
@@ -2036,7 +2044,7 @@ async function speak(
           "Upload: no answer; the file may be stored",
           {
             cacheHit,
-            requestSent: null,
+            requestSent: sentOrUnknown(),
             audioSeconds: seconds,
             httpStatuses,
             deletedOwnedFiles: deleted,
@@ -2104,7 +2112,7 @@ async function speak(
       }); not playing`,
       {
         cacheHit,
-        requestSent: code === null ? null : true,
+        requestSent: code === null ? sentOrUnknown() : true,
         httpStatuses: code === null ? httpStatuses : [...httpStatuses, code],
         deletedOwnedFiles: deleted,
       },
@@ -2139,7 +2147,7 @@ async function speak(
         "Play: no answer; the sound may be playing",
         {
           cacheHit,
-          requestSent: null,
+          requestSent: sentOrUnknown(),
           httpStatuses,
           deletedOwnedFiles: deleted,
         },

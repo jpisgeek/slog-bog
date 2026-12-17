@@ -207,6 +207,30 @@ export async function robotTag(
     .join("");
 }
 
+/**
+ * HMAC-SHA256 keyed by a secret that is never stored (the vault-sourced
+ * hardware_id), as hex. Ledger digests of phrase text and audio use it, so a
+ * stored digest cannot be checked against a guessed phrase without the key.
+ */
+export async function keyedDigest(
+  secret: string,
+  data: Uint8Array | string,
+): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const bytes = typeof data === "string"
+    ? new TextEncoder().encode(data)
+    : data;
+  const mac = await crypto.subtle.sign("HMAC", key, bytes as BufferSource);
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 /** Random lowercase hex of `bytes` bytes. */
 export function randomHex(bytes: number): string {
   return [...crypto.getRandomValues(new Uint8Array(bytes))]
@@ -220,6 +244,8 @@ const HexString = (length: number) =>
 export const LedgerEntry = z.strictObject({
   name: OwnedName,
   phraseKey: PhraseKey,
+  // Keyed digests (keyedDigest), not plain hashes. The field names are kept
+  // so that stored ledgers stay valid.
   cacheKey: HexString(64),
   wavSha256: HexString(64),
   uploadedAt: z.iso.datetime(),

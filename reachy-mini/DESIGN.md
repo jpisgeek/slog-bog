@@ -54,7 +54,9 @@ trade-offs below are accepted.
    vault-sourced argument); every write checks that the daemon status is
    `type: daemon_status` with that `hardware_id`. It guards against address
    drift, not against a spoofing device on the LAN. Records keep only
-   `identityPinned: true`; nothing derived from the value is stored.
+   `identityPinned: true`. The value is never stored; the only stored values
+   derived from it are the sound ledger's salted HMAC robot tag and its
+   HMAC-keyed phrase and audio digests.
 
 ## Write methods
 

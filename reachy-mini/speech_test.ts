@@ -11,6 +11,7 @@ import {
 import {
   checkWav,
   inQuietHours,
+  keyedDigest,
   nextBudget,
   robotTag,
   sha256Hex,
@@ -535,10 +536,19 @@ Deno.test("failures record the right outcome and never replay", async () => {
     "POST /api/media/play_sound": new Response("x", { status: 500 }),
   });
   equal(r.last?.outcome, "uploaded-not-played");
+  // No answer after earlier requests of this run were answered (upload,
+  // wobble): requestSent stays true, not unknown.
   r = await run({
     "POST /api/media/play_sound": neverAnswers as unknown as Reply,
   });
-  equal([r.last?.outcome, r.last?.requestSent], ["uncertain", null]);
+  equal([r.last?.outcome, r.last?.requestSent], ["uncertain", true]);
+  r = await run({
+    "POST /api/media/wobbling/disable": neverAnswers as unknown as Reply,
+  });
+  equal([r.last?.outcome, r.last?.requestSent], [
+    "wobble-disable-failed",
+    true,
+  ]);
   // Every failure kept its budget charge.
   equal(r.c.writes[0].spec, "speakBudget");
 });
@@ -1226,4 +1236,33 @@ Deno.test("speak: quiet hours that begin during synthesis or upload stop play", 
   const records = writes.filter((w) => w.spec === "speech").map((w) => w.data);
   equal(records.at(-1)!.outcome, "quiet-hours-started");
   equal(records.at(-1)!.requestSent, true);
+});
+
+Deno.test("the ledger stores keyed digests of phrase and audio, not plain hashes", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const c = context();
+  const { calls } = await withDaemon({}, () => speak(c.ctx, approve));
+  const ledger = c.writes.filter((w) => w.spec === "soundLedger").at(-1)!
+    .data as unknown as {
+      entries: { name: string; cacheKey: string; wavSha256: string }[];
+    };
+  const [entry] = ledger.entries;
+  const keyInput = `say\nDaniel\nLEI16@22050\n${TEXT}`;
+  const audio = wav();
+  equal(entry.cacheKey, await keyedDigest(hardwareId, keyInput));
+  equal(entry.wavSha256, await keyedDigest(hardwareId, audio));
+  // A plain hash of a guessed phrase or of re-synthesized audio does not
+  // match anything stored, and the upload name holds no plain audio hash.
+  const plainKey = await sha256Hex(keyInput);
+  const plainWav = await sha256Hex(audio);
+  const stored = JSON.stringify(c.writes.map((w) => w.data));
+  equal(stored.includes(plainKey), false);
+  equal(stored.includes(plainWav.slice(0, 8)), false);
+  equal(writesOf(calls)[0].fileName!.includes(plainWav.slice(0, 8)), false);
+  // Another key gives another digest.
+  equal(
+    entry.cacheKey === await keyedDigest("OTHER-HWID", keyInput),
+    false,
+  );
 });
