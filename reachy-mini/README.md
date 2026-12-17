@@ -418,9 +418,10 @@ clear, as you would for any direct command.
 only and has no authentication. A plain `http://` `baseUrl` to a host that is
 not a loopback address is refused unless the definition sets
 `allowInsecureHttp: true` (default `false`). With it set, anyone on that network
-can read or alter the status replies in transit; no credentials are sent, so
-none can leak. Set it only for a network you control. `https://` (for example
-through a TLS proxy you run) needs no opt-in.
+can read or alter all traffic in transit: status replies, the commands this
+model sends to the robot and the speech audio it uploads. No credentials are
+sent, so none can leak. Set it only for a network you control. `https://` (for
+example through a TLS proxy you run) needs no opt-in.
 
 The daemon API has no authentication, so this model sends no credentials:
 requests omit them, reject redirects, time out after 5 seconds (15 seconds for

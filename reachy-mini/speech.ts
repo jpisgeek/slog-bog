@@ -296,6 +296,8 @@ export const speechDeps = {
   os: () => Deno.build.os as string,
   /** Output of `say -v ?`. */
   listVoices: async (): Promise<string> => {
+    // Fixed path and arguments, empty environment, timeout (see README).
+    // swamp-quality-ignore deno-command
     const out = await new Deno.Command("/usr/bin/say", {
       args: ["-v", "?"],
       env: {},
@@ -309,6 +311,9 @@ export const speechDeps = {
   },
   /** Run say, reading text from `textPath`, writing WAV to `outPath`. */
   runSay: async (voice: string, textPath: string, outPath: string) => {
+    // Fixed path, checked voice, text from a private file, empty environment,
+    // timeout (see README).
+    // swamp-quality-ignore deno-command
     const out = await new Deno.Command("/usr/bin/say", {
       args: [
         "-v",
