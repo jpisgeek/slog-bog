@@ -527,6 +527,7 @@ export const Action = z.strictObject({
     "failed",
     "cancelled",
     "nothing-to-stop",
+    "lock-held",
   ]),
   // false: proven that no request was sent (cancelled before the POST, or
   // nothing to stop). true: the daemon answered, so it received the request.
@@ -750,22 +751,57 @@ async function readLockState(ctx: WriteContext): Promise<string> {
   return enumOr(LockState, outcome.body.state, "unknown");
 }
 
+/** Why guardedWrite did not send: the caller records it and stops. */
+type Refusal = "cancelled" | "lock-held" | "quiet-hours-started";
+
+/** The result of the request itself; a refusal never gets here. */
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
 /**
- * The lock check again, inside a multi-request write (express, speak), right
- * before a later robot write. Returns null while the lock is free, else the
- * refusal message. A cancellation still throws.
+ * The only path to a robot write. The caller does every other await first.
+ * Then, with no other await between them: a cancellation check, the lock read,
+ * a cancellation check again (and the optional quiet-hours check), and the
+ * request at once. The only gap left is from the lock GET to the request: the
+ * daemon has no compare-and-set. The off switches skip only the lock read.
+ * A held, unreadable or unknown lock refuses with `lock-held`. `refuse` must
+ * record the refusal and throw. Errors of the request come back as a value,
+ * so a caller never records a refusal twice.
  */
-async function lockHeldMessage(ctx: WriteContext): Promise<string | null> {
-  let state: string;
-  try {
-    state = await readLockState(ctx);
-  } catch (error) {
-    if (error instanceof CancelledError) throw error;
-    return (error as Error).message;
+async function guardedWrite<T>(
+  ctx: WriteContext,
+  request: () => Promise<T>,
+  refuse: (outcome: Refusal, message: string) => Promise<never>,
+  opts: { offSwitch?: boolean; quietHoursBegan?: () => boolean } = {},
+): Promise<Settled<T>> {
+  if (ctx.signal?.aborted) return await refuse("cancelled", "Cancelled");
+  if (!opts.offSwitch) {
+    let state: string;
+    try {
+      state = await readLockState(ctx);
+    } catch (error) {
+      if (error instanceof CancelledError) {
+        return await refuse("cancelled", "Cancelled");
+      }
+      return await refuse("lock-held", (error as Error).message);
+    }
+    if (state !== "free") {
+      return await refuse(
+        "lock-held",
+        `The robot was taken during this run (lock ${state})`,
+      );
+    }
+    if (ctx.signal?.aborted) return await refuse("cancelled", "Cancelled");
   }
-  return state === "free"
-    ? null
-    : `The robot was taken during this run (lock ${state})`;
+  if (opts.quietHoursBegan?.()) {
+    return await refuse(
+      "quiet-hours-started",
+      "Quiet hours began during this run",
+    );
+  }
+  return await request().then(
+    (value): Settled<T> => ({ ok: true, value }),
+    (error): Settled<T> => ({ ok: false, error }),
+  );
 }
 
 async function readRunning(ctx: WriteContext) {
@@ -903,13 +939,31 @@ async function gatedWrite(
     finishedAt: null,
   };
   await ctx.writeResource("action", instance, Action.parse(base));
-  // Last check before the request: a run cancelled while the pending record
-  // was written still sends nothing.
-  if (ctx.signal?.aborted) await cancelPending(ctx, instance, base);
-  let reply: { httpStatus: number; body: unknown };
-  try {
-    reply = await postRoute(baseUrl, opts.path, opts.body);
-  } catch (error) {
+  // The lock and a cancellation are checked again in guardedWrite, after the
+  // pending record, right before the request. A refusal sends nothing.
+  const sent = await guardedWrite(
+    ctx,
+    () => postRoute(baseUrl, opts.path, opts.body),
+    async (outcome, message) => {
+      if (outcome === "cancelled") {
+        return await cancelPending(ctx, instance, base);
+      }
+      await ctx.writeResource(
+        "action",
+        instance,
+        Action.parse({
+          ...base,
+          outcome: "lock-held",
+          requestSent: false,
+          finishedAt: new Date().toISOString(),
+        }),
+      );
+      throw new GateError(`${message}; not sent`);
+    },
+    { offSwitch: opts.offSwitch },
+  );
+  if (!sent.ok) {
+    const error = sent.error;
     const httpStatus = httpStatusOf(error);
     const problem = error instanceof RouteError ? error.problem : "network";
     await ctx.writeResource(
@@ -932,6 +986,7 @@ async function gatedWrite(
         "; the robot may have acted, read status",
     );
   }
+  const reply = sent.value;
   const parsed = opts.reply.safeParse(reply.body);
   if (!parsed.success) {
     await ctx.writeResource(
@@ -1016,16 +1071,25 @@ async function stopAll(ctx: WriteContext) {
   }
   if (ctx.signal?.aborted) throw new CancelledError();
   await ctx.writeResource("action", instance, Action.parse(base));
-  if (ctx.signal?.aborted) await cancelPending(ctx, instance, base);
-  const results = await Promise.allSettled(
-    running.map(async (uuid) => {
-      const reply = await postRoute(baseUrl, WriteRoutes.stop, { uuid });
-      if (!WriteReplies.strings.safeParse(reply.body).success) {
-        throw new RouteError(reply.httpStatus, "malformed");
-      }
-      return reply;
-    }),
+  // The off switch: guardedWrite checks a cancellation but reads no lock.
+  const stops = await guardedWrite(
+    ctx,
+    () =>
+      Promise.allSettled(
+        running.map(async (uuid) => {
+          const reply = await postRoute(baseUrl, WriteRoutes.stop, { uuid });
+          if (!WriteReplies.strings.safeParse(reply.body).success) {
+            throw new RouteError(reply.httpStatus, "malformed");
+          }
+          return reply;
+        }),
+      ),
+    () => cancelPending(ctx, instance, base),
+    { offSwitch: true },
   );
+  // allSettled never rejects; this is only for the type.
+  if (!stops.ok) throw stops.error;
+  const results = stops.value;
   const httpStatuses = results.flatMap((r) => {
     if (r.status === "fulfilled") return [r.value.httpStatus];
     const code = httpStatusOf(r.reason);
@@ -1417,36 +1481,41 @@ async function express(
     await finish(outcome, requestSent);
     throw new Error(message);
   };
-  if (ctx.signal?.aborted) {
-    await finish("cancelled", false);
-    throw new CancelledError();
-  }
-  // The lock again before each later robot write: an app or session that
-  // took the robot during this run stops it.
-  const recheckLock = async () => {
-    let held: string | null;
-    try {
-      held = await lockHeldMessage(wctx);
-    } catch (error) {
-      if (error instanceof CancelledError) await finish("cancelled", true);
-      throw error;
+  // A refusal from guardedWrite: requestSent is true once an earlier request
+  // of this run was answered.
+  const refuse = async (outcome: Refusal, message: string): Promise<never> => {
+    const sent = httpStatuses.length > 0;
+    if (outcome === "cancelled") {
+      await finish("cancelled", sent);
+      throw new CancelledError();
     }
-    if (held !== null) await fail("lock-held", true, `${held}; not playing`);
+    return await fail(
+      outcome,
+      sent,
+      outcome === "quiet-hours-started"
+        ? `${message}; not playing (run again with the quiet-hours override)`
+        : `${message}; not playing`,
+    );
   };
 
-  // One write request. Only the request is inside try, so a refusal raised
-  // by fail() is never caught again and recorded twice.
+  // One write request through guardedWrite. A refusal is recorded once by
+  // refuse(); a request error comes back as a value and is recorded here.
   const send = async (
     path: string,
     body: unknown,
     failed: z.infer<typeof ExpressOutcome>,
     what: string,
     after: string,
+    quietHoursBegan?: () => boolean,
   ): Promise<string | null> => {
-    let reply: { httpStatus: number; body: unknown };
-    try {
-      reply = await postRoute(baseUrl, path, body);
-    } catch (error) {
+    const result = await guardedWrite(
+      wctx,
+      () => postRoute(baseUrl, path, body),
+      refuse,
+      { quietHoursBegan },
+    );
+    if (!result.ok) {
+      const error = result.error;
       const code = httpStatusOf(error);
       if (code !== null) httpStatuses.push(code);
       // No answer: unknown if nothing was answered before, else true (an
@@ -1462,6 +1531,7 @@ async function express(
         }); ${after}`,
       );
     }
+    const reply = result.value;
     httpStatuses.push(reply.httpStatus);
     return reply.httpStatus === 200
       ? pick(MoveUuid, reply.body)?.uuid ?? null
@@ -1540,15 +1610,15 @@ async function express(
 
   // 3. Moves with sound: audio-driven head wobble off, so only the
   //    recorded motion moves the head. Only HTTP 200 counts.
-  await recheckLock();
   if (entry.sound) {
-    let code: number | null = null;
-    try {
-      code = (await writeRequest(baseUrl, "POST", MediaRoutes.wobbleOff))
-        .httpStatus;
-    } catch (error) {
-      code = httpStatusOf(error);
-    }
+    const result = await guardedWrite(
+      wctx,
+      () => writeRequest(baseUrl, "POST", MediaRoutes.wobbleOff),
+      refuse,
+    );
+    const code = result.ok
+      ? result.value.httpStatus
+      : httpStatusOf(result.error);
     if (code !== null) httpStatuses.push(code);
     if (code !== 200) {
       return await fail(
@@ -1561,23 +1631,11 @@ async function express(
     }
   }
 
-  // 4. Last checks right before play: the lock again (after wobble), then a
-  //    cancellation, or quiet hours that began during this run without the
-  //    override. The lock read comes first, so no await follows these checks.
-  if (entry.sound) await recheckLock();
-  if (ctx.signal?.aborted) {
-    await finish("cancelled", true);
-    throw new CancelledError();
-  }
-  if (
-    entry.sound && !quiet && inQuietHours(config.quietHours, expressDeps.now())
-  ) {
-    return await fail(
-      "quiet-hours-started",
-      true,
-      "Quiet hours began during this run; not playing (run again with the quiet-hours override)",
-    );
-  }
+  // 4. guardedWrite makes the last checks right before play: a cancellation,
+  //    the lock, and quiet hours that began during this run without the
+  //    override. No other await comes between them and the request.
+  const quietHoursBegan = () =>
+    entry.sound && !quiet && inQuietHours(config.quietHours, expressDeps.now());
 
   // 5. Play. The dataset and move come from the fixed table.
   const playUuid = await send(
@@ -1586,6 +1644,7 @@ async function express(
     "play-failed",
     "Play",
     "the robot may have acted, read status",
+    quietHoursBegan,
   );
   if (!playUuid) {
     return await fail(
@@ -1736,35 +1795,18 @@ async function speak(
   };
   const httpStatuses: number[] = [];
   let deleted = 0;
-  // The lock again before each later robot write group (delete and upload,
-  // wobble, play): an app or session that took the robot stops the run.
-  const recheckLock = async (
-    cacheHit: boolean,
-    requestSent: boolean | null,
-  ) => {
-    let held: string | null;
-    try {
-      held = await lockHeldMessage(ctx as unknown as WriteContext);
-    } catch (error) {
-      if (error instanceof CancelledError) {
-        return await fail("cancelled", "Speak cancelled", {
-          cacheHit,
-          requestSent,
-          httpStatuses,
-          deletedOwnedFiles: deleted,
-        });
-      }
-      throw error;
-    }
-    if (held !== null) {
-      await fail("lock-held", `${held}; not playing`, {
-        cacheHit,
-        requestSent,
-        httpStatuses,
-        deletedOwnedFiles: deleted,
-      });
-    }
-  };
+  // A refusal from guardedWrite before one robot write. Cancellation and a
+  // held lock both stop the run with their own outcome.
+  const refuse =
+    (cacheHit: boolean, requestSent: boolean | null) =>
+    async (outcome: Refusal, message: string): Promise<never> =>
+      // speak passes no quiet-hours check: the only refusals are these two.
+      await fail(
+        outcome === "cancelled" ? "cancelled" : "lock-held",
+        outcome === "cancelled" ? "Speak cancelled" : `${message}; not playing`,
+        { cacheHit, requestSent, httpStatuses, deletedOwnedFiles: deleted },
+      );
+  const swctx = ctx as unknown as WriteContext;
   // True once the daemon answered any write request in this run (a DELETE
   // answered 404 included), so requestSent is never false after that.
   let answered = false;
@@ -1864,26 +1906,20 @@ async function speak(
     );
     while (owned.length >= SpeakLimits.maxOwnedFiles) {
       const old = owned.shift()!;
-      if (ctx.signal?.aborted) {
-        return await fail("cancelled", "Speak cancelled", {
-          cacheHit,
-          requestSent: answered,
-          deletedOwnedFiles: deleted,
-        });
-      }
-      await recheckLock(cacheHit, answered);
-      try {
-        const res = await writeRequest(
-          baseUrl,
-          "DELETE",
-          `${MediaRoutes.sounds}/${
-            encodeURIComponent(OwnedName.parse(old.name))
-          }`,
-        );
-        httpStatuses.push(res.httpStatus);
+      const path = `${MediaRoutes.sounds}/${
+        encodeURIComponent(OwnedName.parse(old.name))
+      }`;
+      const del = await guardedWrite(
+        swctx,
+        () => writeRequest(baseUrl, "DELETE", path),
+        refuse(cacheHit, answered),
+      );
+      if (del.ok) {
+        httpStatuses.push(del.value.httpStatus);
         deleted++;
         answered = true;
-      } catch (error) {
+      } else {
+        const error = del.error;
         const code = httpStatusOf(error);
         if (code !== 404) {
           return await fail(
@@ -1968,29 +2004,28 @@ async function speak(
       });
     }
     name = candidate;
-    if (ctx.signal?.aborted) {
-      return await fail("cancelled", "Speak cancelled", {
-        cacheHit,
-        requestSent: answered,
-        httpStatuses,
-        deletedOwnedFiles: deleted,
-      });
-    }
-    await recheckLock(cacheHit, answered);
     const form = new FormData();
     form.append(
       "file",
       new Blob([wav as BlobPart], { type: "audio/wav" }),
       name,
     );
-    try {
-      const up = await writeRequest(baseUrl, "POST", MediaRoutes.upload, {
-        form,
-      });
-      if (up.httpStatus !== 200) throw new RouteError(up.httpStatus, "http");
-      httpStatuses.push(up.httpStatus);
-    } catch (error) {
-      const code = httpStatusOf(error);
+    const up = await guardedWrite(
+      swctx,
+      async () => {
+        const res = await writeRequest(baseUrl, "POST", MediaRoutes.upload, {
+          form,
+        });
+        if (res.httpStatus !== 200) {
+          throw new RouteError(res.httpStatus, "http");
+        }
+        return res;
+      },
+      refuse(cacheHit, answered),
+    );
+    if (up.ok) httpStatuses.push(up.value.httpStatus);
+    else {
+      const code = httpStatusOf(up.error);
       if (code === null) {
         return await fail(
           "uncertain",
@@ -2042,20 +2077,18 @@ async function speak(
 
   // No motion from speech: always disable audio-driven head wobble first.
   const sentSoFar = !cacheHit || answered;
-  if (ctx.signal?.aborted) {
-    return await fail("cancelled", "Speak cancelled", {
-      cacheHit,
-      requestSent: sentSoFar,
-      httpStatuses,
-      deletedOwnedFiles: deleted,
-    });
-  }
-  await recheckLock(cacheHit, sentSoFar);
-  try {
-    const res = await writeRequest(baseUrl, "POST", MediaRoutes.wobbleOff);
-    if (res.httpStatus !== 200) throw new RouteError(res.httpStatus, "http");
-    httpStatuses.push(res.httpStatus);
-  } catch (error) {
+  const wobble = await guardedWrite(
+    swctx,
+    async () => {
+      const res = await writeRequest(baseUrl, "POST", MediaRoutes.wobbleOff);
+      if (res.httpStatus !== 200) throw new RouteError(res.httpStatus, "http");
+      return res;
+    },
+    refuse(cacheHit, sentSoFar),
+  );
+  if (wobble.ok) httpStatuses.push(wobble.value.httpStatus);
+  else {
+    const error = wobble.error;
     const code = httpStatusOf(error);
     return await fail(
       "wobble-disable-failed",
@@ -2075,24 +2108,21 @@ async function speak(
   }
 
   // Play by our own owned name only; only HTTP 200 counts as accepted.
-  if (ctx.signal?.aborted) {
-    return await fail("cancelled", "Speak cancelled", {
-      cacheHit,
-      requestSent: true,
-      httpStatuses,
-      deletedOwnedFiles: deleted,
-    });
-  }
-  await recheckLock(cacheHit, true);
   OwnedName.parse(name);
-  try {
-    const res = await writeRequest(baseUrl, "POST", MediaRoutes.play, {
-      json: { file: name },
-    });
-    if (res.httpStatus !== 200) throw new RouteError(res.httpStatus, "http");
-    httpStatuses.push(res.httpStatus);
-  } catch (error) {
-    const code = httpStatusOf(error);
+  const play = await guardedWrite(
+    swctx,
+    async () => {
+      const res = await writeRequest(baseUrl, "POST", MediaRoutes.play, {
+        json: { file: name },
+      });
+      if (res.httpStatus !== 200) throw new RouteError(res.httpStatus, "http");
+      return res;
+    },
+    refuse(cacheHit, true),
+  );
+  if (play.ok) httpStatuses.push(play.value.httpStatus);
+  else {
+    const code = httpStatusOf(play.error);
     if (code === null) {
       return await fail(
         "uncertain",

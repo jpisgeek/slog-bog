@@ -570,11 +570,14 @@ const lockAfter = (freeReads: number) => {
 Deno.test("express stops with lock-held when an app takes the robot during the run", async () => {
   for (
     const [args, freeReads, sent] of [
-      // Sound: held at the check before wobble, then at the check before play.
-      [approve, 1, ["/api/move/goto"]],
-      [approve, 2, ["/api/move/goto", "/api/media/wobbling/disable"]],
-      // Silent: one check after the goto, right before play.
-      [silent, 1, ["/api/move/goto"]],
+      // guardedWrite reads the lock right before each write. Sound: held
+      // before the goto, before wobble, then before play.
+      [approve, 1, []],
+      [approve, 2, ["/api/move/goto"]],
+      [approve, 3, ["/api/move/goto", "/api/media/wobbling/disable"]],
+      // Silent: held before the goto, then before play.
+      [silent, 1, []],
+      [silent, 2, ["/api/move/goto"]],
     ] as const
   ) {
     reset();
@@ -592,7 +595,7 @@ Deno.test("express stops with lock-held when an app takes the robot during the r
     );
     equal(writesOf(calls).map((c) => c.path), [...sent]);
     const last = writes.at(-1)!.data;
-    equal([last.outcome, last.requestSent], ["lock-held", true]);
+    equal([last.outcome, last.requestSent], ["lock-held", sent.length > 0]);
   }
 });
 
@@ -605,7 +608,8 @@ Deno.test("a cancellation during the lock re-check records cancelled and does no
   await rejects(
     withDaemon({
       "GET /api/daemon/robot-app-lock-status": () => {
-        if (reads++ === 0) return Response.json(freeLock);
+        // Reads: entry, before goto, then before wobble (cancelled).
+        if (reads++ < 2) return Response.json(freeLock);
         controller.abort();
         throw new DOMException("aborted", "AbortError");
       },
@@ -628,16 +632,77 @@ Deno.test("express: quiet hours that begin during the last lock read still stop 
   const c = context();
   const r = await withDaemon({
     "GET /api/daemon/robot-app-lock-status": () => {
-      // Reads: entry, before wobble, before play. Quiet hours begin during
-      // the read before play.
-      if (++reads === 3) quiet = true;
+      // Reads: entry, before goto, before wobble, before play. Quiet hours
+      // begin during the read before play.
+      if (++reads === 4) quiet = true;
       return Response.json(freeLock);
     },
   }, () => express(c.ctx, approve)).catch((e) => e);
-  equal(reads, 3);
+  equal(reads, 4);
   equal(writesOf(r.calls).map((x: Call) => x.path), [
     "/api/move/goto",
     "/api/media/wobbling/disable",
   ]);
   equal(c.writes.at(-1)!.data.outcome, "quiet-hours-started");
+});
+
+/** express with a hook that runs when the pending record is written. */
+async function expressWithPendingHook(
+  onPending: () => void,
+  lock: () => Response,
+  signal?: AbortSignal,
+) {
+  reset();
+  const c = context({}, {}, signal);
+  const write = c.ctx.writeResource;
+  c.ctx.writeResource = (spec: string, name: string, data: unknown) => {
+    if ((data as { outcome?: string }).outcome === "pending") onPending();
+    return write(spec, name, data);
+  };
+  const r = await withDaemon(
+    { "GET /api/daemon/robot-app-lock-status": lock },
+    () => express(c.ctx, approve),
+  ).catch((e) => e);
+  return { r, writes: c.writes };
+}
+
+Deno.test("express: a lock taken during the pending-record write sends no goto", async () => {
+  let held = false;
+  const { r, writes } = await expressWithPendingHook(
+    () => (held = true),
+    () =>
+      Response.json(
+        held ? { state: "remote_session", holder_name: null } : freeLock,
+      ),
+  );
+  equal(
+    /taken during this run \(lock remote_session\); not playing/.test(
+      r.message,
+    ),
+    true,
+  );
+  equal(writesOf(r.calls), []);
+  equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+    ["pending", null],
+    ["lock-held", false],
+  ]);
+});
+
+Deno.test("express: a cancellation during a lock read that answers free sends no goto", async () => {
+  const controller = new AbortController();
+  let pending = false;
+  const { r, writes } = await expressWithPendingHook(
+    () => (pending = true),
+    () => {
+      if (pending) controller.abort();
+      return Response.json(freeLock);
+    },
+    controller.signal,
+  );
+  equal(r instanceof CancelledError, true);
+  equal(writesOf(r.calls), []);
+  equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+    ["pending", null],
+    ["cancelled", false],
+  ]);
 });

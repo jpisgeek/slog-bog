@@ -83,15 +83,17 @@ The app-lock precondition was added after the 2026-12-16 live run, when an app
 started on the robot right after a write sequence. A write checks
 `GET /api/daemon/robot-app-lock-status` before its first request and refuses
 unless it reads `free`; an unreadable reply or an unknown state also refuses.
-`express` and `speak` send several requests, so they read the lock again before
-each later robot write and stop with outcome `lock-held`: express before the
-wobble request and before play (a silent move once, before play), speak before
-each cleanup DELETE, the upload, the wobble request and play. In express the
-read before play comes before the last cancellation and quiet-hours checks, so
-no wait follows those checks. This narrows the window but does not close it: the
-daemon has no compare-and-set, so a lock taken between the read and the next
-request is not seen. The two off switches never read the lock, so a stop is
-never held back by an app.
+That entry check is an early refusal only. Every robot write request goes
+through one helper, `guardedWrite`. The caller does all its other waits first
+(status reads, the pending record, ledger saves). Then the helper checks for a
+cancellation, reads the lock, checks for a cancellation again (and, for express
+play, quiet hours), and sends the request at once, with no other wait between. A
+held, unreadable or unknown lock stops the write with outcome `lock-held`; that
+includes the first request of a write, so a lock taken while the pending record
+was written is seen. The only gap left is from the lock read to the request: the
+daemon has no compare-and-set, so a lock taken in that gap is not seen. The two
+off switches use the same helper but never read the lock, so a stop is never
+held back by an app.
 
 The rate limit fails closed (an unreadable store or an invalid last record
 refuses). `moveStop` has a lighter gate: no rate limit and no daemon-state
@@ -99,8 +101,8 @@ check, but it still needs the gate, a successful read of the running moves and a
 stored pending record. App start (later) uses the daemon's atomic `no-evict`
 route. A write refused by its gate or a precondition stores nothing. A write
 that passes them stores an action record: pending before the request, then sent,
-failed or cancelled, with `requestSent` telling whether the robot may have
-acted; a `moveStop` with nothing running stores `nothing-to-stop` directly.
+failed, cancelled or lock-held, with `requestSent` telling whether the robot may
+have acted; a `moveStop` with nothing running stores `nothing-to-stop` directly.
 Failed-write errors name the cause: an HTTP status, a timeout (also during the
 reply body) or a failed connection. A reply without the expected shape is a
 failed write. The set_mode and stop replies share one shape (an object of

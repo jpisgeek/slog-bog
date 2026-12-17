@@ -231,9 +231,10 @@ Deno.test("move wake_up: preconditions read, pending then sent record, one POST"
     "GET /api/daemon/robot-app-lock-status",
     "GET /api/motors/status",
     "GET /api/move/running",
+    "GET /api/daemon/robot-app-lock-status",
     "POST /api/move/play/wake_up",
   ]);
-  equal(calls[4].body, undefined);
+  equal(calls[5].body, undefined);
   equal(writes.map((w) => [w.spec, w.name, w.data.outcome]), [
     ["action", "action-move", "pending"],
     ["action", "action-move", "sent"],
@@ -1354,4 +1355,99 @@ Deno.test("a cancellation during the app-lock read is a cancellation: no POST, n
     CancelledError,
   );
   equal([onlyGets(calls), writes], [true, []]);
+});
+
+/** move wake_up with a hook that runs when the pending record is written. */
+async function wakeWithPendingHook(
+  onPending: () => void,
+  lock: Reply,
+  signal?: AbortSignal,
+) {
+  const { ctx, writes } = context(
+    {
+      writesEnabled: true,
+      allowedWrites: ["move:wake_up"],
+    },
+    {},
+    signal,
+  );
+  const write = ctx.writeResource;
+  ctx.writeResource = (spec, name, data) => {
+    if ((data as { outcome?: string }).outcome === "pending") onPending();
+    return write(spec, name, data);
+  };
+  let calls: Call[] = [];
+  const error = await withDaemon({
+    ...idle,
+    "GET /api/daemon/robot-app-lock-status": lock,
+    "POST /api/move/play/wake_up": { uuid: uuidA },
+  }, () =>
+    model.methods.move.execute(
+      { action: "wake_up", approved: "move:wake_up" },
+      ctx,
+    )).catch((e) => {
+      calls = (e as { calls?: Call[] }).calls ?? [];
+      return e;
+    });
+  return { error, calls, writes };
+}
+
+Deno.test("gatedWrite: a lock taken during the pending-record write sends nothing", async () => {
+  let held = false;
+  const { error, calls, writes } = await wakeWithPendingHook(
+    () => (held = true),
+    () =>
+      Response.json(
+        held
+          ? { state: "local_app", holder_name: "some_app" }
+          : { state: "free", holder_name: null },
+      ),
+  );
+  equal(error instanceof GateError, true);
+  equal(
+    /taken during this run \(lock local_app\); not sent/.test(error.message),
+    true,
+  );
+  equal(calls.filter((c) => c.method !== "GET"), []);
+  equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+    ["pending", null],
+    ["lock-held", false],
+  ]);
+});
+
+Deno.test("gatedWrite: a cancellation during a lock read that answers free sends nothing", async () => {
+  const controller = new AbortController();
+  let pending = false;
+  const { error, calls, writes } = await wakeWithPendingHook(
+    () => (pending = true),
+    () => {
+      if (pending) controller.abort();
+      return Response.json({ state: "free", holder_name: null });
+    },
+    controller.signal,
+  );
+  equal(error instanceof CancelledError, true);
+  equal(calls.filter((c) => c.method !== "GET"), []);
+  equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+    ["pending", null],
+    ["cancelled", false],
+  ]);
+});
+
+Deno.test("gatedWrite: an unreadable lock after the pending record sends nothing", async () => {
+  let pending = false;
+  const { error, calls, writes } = await wakeWithPendingHook(
+    () => (pending = true),
+    () =>
+      pending
+        ? new Response("boom", { status: 500 })
+        : Response.json({ state: "free", holder_name: null }),
+  );
+  equal(error instanceof GateError, true);
+  equal(/App lock status is unavailable; not sent/.test(error.message), true);
+  equal(calls.filter((c) => c.method !== "GET"), []);
+  equal(writes.map((w) => [w.data.outcome, w.data.requestSent]), [
+    ["pending", null],
+    ["lock-held", false],
+  ]);
 });
