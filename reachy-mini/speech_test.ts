@@ -359,7 +359,13 @@ Deno.test("speak, cache miss: budget then pending, private text file, upload our
     entries: Record<string, unknown>[];
   };
   // Nothing derived from the hardware_id, the phrase text or the audio.
-  equal(Object.keys(ledger).sort(), ["entries", "nextSeq", "retired", "salt"]);
+  equal(Object.keys(ledger).sort(), [
+    "entries",
+    "nextSeq",
+    "retired",
+    "retiredTruncated",
+    "salt",
+  ]);
   equal(ledger.entries.map((e) => Object.keys(e).sort()), [
     ["name", "phraseKey", "uploadedAt"],
   ]);
@@ -453,6 +459,7 @@ Deno.test("a ledger from an earlier version or another robot: unlisted names are
   };
   equal(ledger.entries.length, 1);
   equal(ledger.retired.length, 25);
+  equal((ledger as { retiredTruncated?: boolean }).retiredTruncated, false);
   for (const w of writes.filter((w) => w.spec === "soundLedger")) {
     const text = JSON.stringify(w.data);
     for (const field of ["robotTag", "cacheKey", "wavSha256"]) {
@@ -1278,4 +1285,30 @@ Deno.test("nothing stored or sent as a name is derived from the hardware_id, the
   }
   equal(stored.includes(hardwareId), false);
   equal(stored.includes(TEXT), false);
+});
+
+Deno.test("retired names past 256 are dropped oldest first and retiredTruncated is set", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const name = (i: number) => `swamp-${i.toString(16).padStart(16, "0")}.wav`;
+  const stored = {
+    salt: "00".repeat(16),
+    retired: Array.from({ length: 250 }, (_, i) => name(1000 + i)),
+    nextSeq: 0,
+    entries: Array.from({ length: 10 }, (_, i) => ({
+      name: name(i + 1),
+      phraseKey: "backup_done",
+      uploadedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+    })),
+  };
+  const { ctx, store } = context({}, { "sound-ledger": stored });
+  await withDaemon({}, () => speak(ctx, approve));
+  const ledger = store["sound-ledger"] as {
+    retired: string[];
+    retiredTruncated: boolean;
+  };
+  equal(ledger.retired.length, 256);
+  equal(ledger.retired[0], name(1004));
+  equal(ledger.retired.at(-1), name(10));
+  equal(ledger.retiredTruncated, true);
 });

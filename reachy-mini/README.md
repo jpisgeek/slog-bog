@@ -139,7 +139,7 @@ hours: quietHoursOverride=true and speak:<key>:quiet-hours)
 | `expression`  | 90d      | `expression`, `outcome`, `requestSent`, `sound`, `quietHoursOverride`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `expectedDurationS`, `startedAt`, `finishedAt`                                                  | One express attempt: pending, then its outcome. Move name only                                                                                                   |
 | `speech`      | 90d      | `phraseKey`, `engine`, `voice`, `outcome`, `requestSent`, `httpStatuses`, `uploadedName`, `deletedOwnedFiles`, `audioSeconds`, `identityPinned`, `quietHoursOverride`, `startedAt`, `finishedAt`                                                           | One speak attempt: pending, then its outcome. Phrase key only, never text or audio                                                                               |
 | `speakBudget` | infinite | `windowStart`, `count`, `lastStartedAt`                                                                                                                                                                                                                    | Durable speak rate limit and hourly budget                                                                                                                       |
-| `soundLedger` | infinite | `salt`, `entries`, `retired`, `nextSeq`                                                                                                                                                                                                                    | Sound files this definition uploaded to the pinned robot (no hardware_id, phrase text or audio digest)                                                           |
+| `soundLedger` | infinite | `salt`, `entries`, `retired`, `retiredTruncated`, `nextSeq`                                                                                                                                                                                                | Sound files this definition uploaded to the pinned robot (no hardware_id, phrase text or audio digest)                                                           |
 | `action`      | 90d      | `method`, `target`, `outcome`, `requestSent`, `daemonState`, `identityPinned`, `runningMovesBefore`, `httpStatuses`, `moveUuids`, `confirmedMotorMode`, `startedAt`, `finishedAt`                                                                          | One write attempt that passed its gate and preconditions: pending, then sent, failed or cancelled; or nothing-to-stop                                            |
 
 ## Example
@@ -342,11 +342,12 @@ cache: every `speak` synthesizes and uploads a new file, so a changed phrase
 text never plays old audio. Before each upload, owned files the robot no longer
 lists are retired, and the oldest owned files are deleted so that at most 20 are
 kept (a delete answered 404 counts as already gone; any other failure stops
-before the upload). A retired name is never reused. Files the ledger does not
-own are never replaced or deleted. Speak records hold the phrase key, voice,
-upload name, outcome (`played`, `synthesis-failed`, `upload-failed`,
-`uploaded-not-played`, `play-failed`, `wobble-disable-failed`, `uncertain`,
-`cancelled`, `ledger-write-failed`, `cleanup-failed`, `lock-held`,
+before the upload). A retired name is never reused. The ledger keeps the newest
+256 retired names; `retiredTruncated` is true once older ones were dropped.
+Files the ledger does not own are never replaced or deleted. Speak records hold
+the phrase key, voice, upload name, outcome (`played`, `synthesis-failed`,
+`upload-failed`, `uploaded-not-played`, `play-failed`, `wobble-disable-failed`,
+`uncertain`, `cancelled`, `ledger-write-failed`, `cleanup-failed`, `lock-held`,
 `quiet-hours-started`), HTTP codes and duration, never the text or audio;
 nothing is replayed automatically. `played` means the daemon answered HTTP 200
 (any other answer is a failure); it means accepted, not proven heard. A device

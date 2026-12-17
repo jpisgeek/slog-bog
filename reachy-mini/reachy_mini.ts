@@ -1707,6 +1707,7 @@ async function speak(
       salt: speakDeps.randomHex(16),
       entries: [],
       retired: [],
+      retiredTruncated: false,
       nextSeq: 0,
     };
   } else {
@@ -1768,11 +1769,16 @@ async function speak(
   };
 
   /** Durably drop names from the ledger and remember them as retired. */
-  const retire = (names: string[]): Ledger => ({
-    ...ledger,
-    entries: ledger.entries.filter((e) => !names.includes(e.name)),
-    retired: [...ledger.retired, ...names].slice(-SpeakLimits.maxRetired),
-  });
+  const retire = (names: string[]): Ledger => {
+    const all = [...ledger.retired, ...names];
+    return {
+      ...ledger,
+      entries: ledger.entries.filter((e) => !names.includes(e.name)),
+      retired: all.slice(-SpeakLimits.maxRetired),
+      retiredTruncated: ledger.retiredTruncated ||
+        all.length > SpeakLimits.maxRetired,
+    };
+  };
   const saveLedger = async (next: Ledger) => {
     await ctx.writeResource(
       "soundLedger",

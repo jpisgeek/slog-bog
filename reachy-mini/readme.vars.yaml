@@ -215,7 +215,8 @@ security: >-
   upload, owned files the robot no longer lists are retired, and the oldest
   owned files are deleted so that at most 20 are kept (a delete answered 404
   counts as already gone; any other failure stops before the upload). A
-  retired name is never reused. Files the ledger does not own are never
+  retired name is never reused. The ledger keeps the newest 256 retired
+  names; `retiredTruncated` is true once older ones were dropped. Files the ledger does not own are never
   replaced or deleted. Speak records hold the phrase key, voice, upload name, outcome (`played`,
   `synthesis-failed`, `upload-failed`, `uploaded-not-played`, `play-failed`,
   `wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`,

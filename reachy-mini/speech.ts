@@ -210,6 +210,8 @@ export const Ledger = z.strictObject({
   // Names dropped from the ledger (newest kept). A second guard: names are
   // unique by nextSeq.
   retired: z.array(OwnedName).max(256),
+  // True once older retired names were dropped to keep the list at 256.
+  retiredTruncated: z.boolean(),
   // The next upload sequence number; it only goes up.
   // Required on a stored ledger (no default), so a damaged record can never
   // restart the counter; only a missing ledger starts at 0.
@@ -220,13 +222,16 @@ export type Ledger = z.infer<typeof Ledger>;
 /**
  * A stored ledger in the current form. Fields that earlier versions stored
  * (robotTag; per-entry cacheKey and wavSha256) are dropped, so they are not
- * written again. Anything else is left for Ledger to check.
+ * written again; a missing retiredTruncated becomes false. Anything else is
+ * left for Ledger to check.
  */
 export function upgradeLedger(stored: unknown): unknown {
   if (stored === null || typeof stored !== "object" || Array.isArray(stored)) {
     return stored;
   }
   const { robotTag: _tag, ...rest } = stored as Record<string, unknown>;
+  // Earlier versions did not store retiredTruncated: they never dropped names.
+  if (!("retiredTruncated" in rest)) rest.retiredTruncated = false;
   if (Array.isArray(rest.entries)) {
     rest.entries = rest.entries.map((e: unknown) => {
       if (e === null || typeof e !== "object" || Array.isArray(e)) return e;
