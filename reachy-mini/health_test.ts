@@ -16,6 +16,13 @@ const daemon = JSON.parse(
   ),
 );
 type Call = { method: string; path: string };
+/** The required DaemonStatus fields that health checks. */
+const daemonFields = {
+  robot_name: "reachy_mini",
+  state: "running",
+  wireless_version: false,
+  desktop_app_daemon: false,
+};
 
 const healthy: Record<string, unknown> = {
   "/api/daemon/status": { ...daemon, state: "running", version: "1.16.0" },
@@ -122,7 +129,9 @@ Deno.test("health: drift, an update, app updates and media off each raise attent
       },
     },
     "/api/apps/check-updates": {
-      apps_with_updates: [{ name: "private-app-name" }],
+      apps_with_updates: [
+        { app_name: "private-app-name", update_available: true },
+      ],
       apps_checked: 3,
       apps_skipped: 0,
     },
@@ -191,7 +200,7 @@ Deno.test("assessHealth: only plain release versions are stored; others raise ve
     ]
   ) {
     const r = assessHealth({
-      daemon: { state: "running", version: bad },
+      daemon: { ...daemonFields, version: bad },
       update: {
         update: {
           reachy_mini: {
@@ -215,7 +224,7 @@ Deno.test("assessHealth: only plain release versions are stored; others raise ve
   }
   for (const good of ["1.16.0", "1.17.0rc1", "1.16.0.post1"]) {
     const r = assessHealth(
-      { daemon: { state: "running", version: good } },
+      { daemon: { ...daemonFields, version: good } },
       new Date(),
     );
     equal(r.daemonVersion, good);
@@ -265,4 +274,46 @@ Deno.test("health: skipped app checks and an unknown current version raise atten
     null,
     ["update-unknown"],
   ]);
+});
+
+Deno.test("health: a daemon reply without DaemonStatus fields or with a non-string version is a failed route", async () => {
+  for (
+    const body of [
+      { state: "running", version: "1.16.0" },
+      // Each required field missing on its own.
+      ...Object.keys(daemonFields).map((key) => ({
+        ...Object.fromEntries(
+          Object.entries(daemonFields).filter(([k]) => k !== key),
+        ),
+        version: "1.16.0",
+      })),
+      { ...daemonFields, version: 116 },
+      { mode: "enabled" },
+    ]
+  ) {
+    const { record } = await runHealth({ "/api/daemon/status": body });
+    equal(record!.routes.daemon, "failed", JSON.stringify(body));
+    equal(record!.daemonVersion, null);
+  }
+});
+
+Deno.test("health: an app-update entry without AppUpdateStatus fields is a failed route", async () => {
+  for (
+    const entry of [
+      "private-app-name",
+      { name: "private-app-name", update_available: true },
+      { app_name: "private-app-name", update_available: "yes" },
+    ]
+  ) {
+    const { record } = await runHealth({
+      "/api/apps/check-updates": {
+        apps_with_updates: [entry],
+        apps_checked: 1,
+        apps_skipped: 0,
+      },
+    });
+    equal(record!.routes.apps, "failed", JSON.stringify(entry));
+    equal(record!.appsWithUpdates, null);
+    equal(JSON.stringify(record).includes("private-app-name"), false);
+  }
 });

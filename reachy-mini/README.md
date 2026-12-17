@@ -256,7 +256,11 @@ versions (for example `1.16.0`, `1.17.0rc1`) are stored; anything else is stored
 as null and raises `version-unknown` or `update-unknown` (an update answer
 counts only when both its current and available versions are plain versions),
 and skipped app checks raise `apps-skipped`, so an incomplete check never reads
-`ok`. A cancelled run writes nothing.
+`ok`. The daemon status reply must have the fields the daemon's OpenAPI requires
+(`robot_name`, `state`, `wireless_version`, `desktop_app_daemon`) and a string
+or null `version`; each app-update entry must have a string `app_name` and a
+boolean `update_available`. A reply that does not is a failed route. A cancelled
+run writes nothing.
 
 **Look and antennas.** `look` moves the head to one fixed preset over 1 s:
 `neutral`, `left` and `right` (yaw 25 degrees), `up` and `down` (pitch 15
@@ -310,24 +314,26 @@ the daemon accepted the move, not that it completed.
 no free text. It needs `speak:<key>` in `allowedWrites` and
 `approved=speak:<key>`, plus the identity pin. Inside `quietHours` it also needs
 `quietHoursOverride=true`, the entry `speak:<key>:quiet-hours` and that
-approval. It runs at most once per 15 s and 30 times per hour; that budget is
-stored before anything is uploaded and fails closed. It refuses unless the
-daemon is running and its media is available. Synthesis uses macOS
-`/usr/bin/say` on the Swamp host (macOS only): the text goes through a 0600 file
-in a private temp folder, never through process arguments, with an empty
-environment and a 10 s timeout. The voice must be in `speechVoices` and match a
-`say -v '?'` line exactly, for example `Ava (Premium)` or `Daniel` (`say`
-silently falls back to its default voice for unknown names, so the model
-checks). Samantha is listed only as `Samantha (English (US))`, a form `say` does
-not select reliably, so it cannot be used; the default is `Daniel`. The WAV is
-checked before upload (PCM 16-bit, 16-48 kHz, at most 30 s and 2 MiB, not
-silent); the daemon itself does not enforce a size limit. It is uploaded under a
-generated name (`swamp-<16 hex>.wav` or `swamp-<16 hex>-<8 hex>.wav`) and played
-by that name; no daemon path is ever sent. Before playing, `speak` always
-disables the daemon's audio-driven head wobble, so speech never moves the head
-(with motors enabled this can let small speech offsets settle). A ledger in
-Swamp data records which files this definition uploaded to the pinned robot,
-bound by a salted HMAC of the hardware_id (never the value). Upload names are
+approval. Without the override, quiet hours that begin during synthesis or
+upload stop the run right before play (`quiet-hours-started`). It runs at most
+once per 15 s and 30 times per hour; that budget is stored before anything is
+uploaded and fails closed. It refuses unless the daemon is running and its media
+is available. Synthesis uses macOS `/usr/bin/say` on the Swamp host (macOS
+only): the text goes through a 0600 file in a private temp folder, never through
+process arguments, with an empty environment and a 10 s timeout. The voice must
+be in `speechVoices` and match a `say -v '?'` line exactly, for example
+`Ava (Premium)` or `Daniel` (`say` silently falls back to its default voice for
+unknown names, so the model checks). Samantha is listed only as
+`Samantha (English (US))`, a form `say` does not select reliably, so it cannot
+be used; the default is `Daniel`. The WAV is checked before upload (PCM 16-bit,
+16-48 kHz, at most 30 s and 2 MiB, not silent); the daemon itself does not
+enforce a size limit. It is uploaded under a generated name
+(`swamp-<16 hex>.wav` or `swamp-<16 hex>-<8 hex>.wav`) and played by that name;
+no daemon path is ever sent. Before playing, `speak` always disables the
+daemon's audio-driven head wobble, so speech never moves the head (with motors
+enabled this can let small speech offsets settle). A ledger in Swamp data
+records which files this definition uploaded to the pinned robot, bound by a
+salted HMAC of the hardware_id (never the value). Upload names are
 `swamp-<16 hex>-<8 hex>.wav`: a content hash plus a sequence number that only
 goes up and is stored before the upload, so a name is never reused. An
 unreadable or invalid ledger refuses the run. Cached phrases play without a new
@@ -338,11 +344,11 @@ A retired name is never reused. Files the ledger does not own are never replaced
 or deleted. Speak records hold the phrase key, voice, outcome (`played`,
 `synthesis-failed`, `upload-failed`, `uploaded-not-played`, `play-failed`,
 `wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`,
-`cleanup-failed`, `lock-held`), HTTP codes and duration, never the text or
-audio; nothing is replayed automatically. `played` means the daemon answered
-HTTP 200 (any other answer is a failure); it means accepted, not proven heard. A
-device on the robot's network could replace an owned file before it plays; this
-sits inside the accepted address-plus-pin trust boundary.
+`cleanup-failed`, `lock-held`, `quiet-hours-started`), HTTP codes and duration,
+never the text or audio; nothing is replayed automatically. `played` means the
+daemon answered HTTP 200 (any other answer is a failure); it means accepted, not
+proven heard. A device on the robot's network could replace an owned file before
+it plays; this sits inside the accepted address-plus-pin trust boundary.
 
 **Writes are gated and off by default.** `move`, `express`, `look`, `antennas`,
 `moveStop`, `speak` and `setMotorMode` refuse to send anything unless

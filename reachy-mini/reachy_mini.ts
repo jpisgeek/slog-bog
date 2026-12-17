@@ -1253,6 +1253,7 @@ const SpeakOutcome = z.enum([
   "ledger-write-failed",
   "cleanup-failed",
   "lock-held",
+  "quiet-hours-started",
 ]);
 
 /** One speak attempt. Holds the phrase key, never the text or audio. */
@@ -1800,10 +1801,13 @@ async function speak(
   const refuse =
     (cacheHit: boolean, requestSent: boolean | null) =>
     async (outcome: Refusal, message: string): Promise<never> =>
-      // speak passes no quiet-hours check: the only refusals are these two.
       await fail(
-        outcome === "cancelled" ? "cancelled" : "lock-held",
-        outcome === "cancelled" ? "Speak cancelled" : `${message}; not playing`,
+        outcome,
+        outcome === "cancelled"
+          ? "Speak cancelled"
+          : outcome === "quiet-hours-started"
+          ? `${message}; not playing (run again with the quiet-hours override)`
+          : `${message}; not playing`,
         { cacheHit, requestSent, httpStatuses, deletedOwnedFiles: deleted },
       );
   const swctx = ctx as unknown as WriteContext;
@@ -2119,6 +2123,12 @@ async function speak(
       return res;
     },
     refuse(cacheHit, true),
+    // Quiet hours that began during synthesis or upload stop play, unless
+    // this run already has the quiet-hours override.
+    {
+      quietHoursBegan: () =>
+        !quiet && inQuietHours(config.quietHours, speakDeps.now()),
+    },
   );
   if (play.ok) httpStatuses.push(play.value.httpStatus);
   else {

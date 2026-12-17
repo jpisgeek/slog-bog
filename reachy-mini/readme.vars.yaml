@@ -121,7 +121,11 @@ security: >-
   and raises `version-unknown` or `update-unknown` (an update answer counts
   only when both its current and available versions are plain versions), and
   skipped app checks raise `apps-skipped`, so an incomplete check never reads
-  `ok`. A cancelled run writes nothing.
+  `ok`. The daemon status reply must have the fields the daemon's OpenAPI
+  requires (`robot_name`, `state`, `wireless_version`,
+  `desktop_app_daemon`) and a string or null `version`; each app-update
+  entry must have a string `app_name` and a boolean `update_available`.
+  A reply that does not is a failed route. A cancelled run writes nothing.
 
 
   **Look and antennas.** `look` moves the head to one fixed preset over 1 s:
@@ -180,7 +184,9 @@ security: >-
   characters). There is no free text. It needs `speak:<key>` in
   `allowedWrites` and `approved=speak:<key>`, plus the identity pin. Inside
   `quietHours` it also needs `quietHoursOverride=true`, the entry
-  `speak:<key>:quiet-hours` and that approval. It runs at most once per 15 s
+  `speak:<key>:quiet-hours` and that approval. Without the override, quiet
+  hours that begin during synthesis or upload stop the run right before play
+  (`quiet-hours-started`). It runs at most once per 15 s
   and 30 times per hour; that budget is stored before anything is uploaded
   and fails closed. It refuses unless the daemon is running and its media is
   available. Synthesis uses macOS `/usr/bin/say` on the Swamp host (macOS
@@ -210,7 +216,7 @@ security: >-
   replaced or deleted. Speak records hold the phrase key, voice, outcome (`played`,
   `synthesis-failed`, `upload-failed`, `uploaded-not-played`, `play-failed`,
   `wobble-disable-failed`, `uncertain`, `cancelled`, `ledger-write-failed`,
-  `cleanup-failed`, `lock-held`),
+  `cleanup-failed`, `lock-held`, `quiet-hours-started`),
   HTTP codes and duration, never the text or audio; nothing is replayed
   automatically. `played` means the daemon answered HTTP 200 (any other
   answer is a failure); it means accepted, not proven heard. A device on the robot's network could replace an owned file

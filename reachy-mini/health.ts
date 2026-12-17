@@ -37,7 +37,15 @@ export const HealthTimeoutMs: Readonly<
 
 /** Reply shapes: only the fields read here; extra fields are allowed. */
 export const HealthReplies = {
-  daemon: z.object({ state: z.string().max(64), version: z.unknown() }),
+  // Required fields follow the daemon 1.16.0 OpenAPI `DaemonStatus`, so a
+  // reply meant for another route cannot pass as a daemon status.
+  daemon: z.object({
+    robot_name: z.string().max(256),
+    state: z.string().max(64),
+    wireless_version: z.boolean(),
+    desktop_app_daemon: z.boolean(),
+    version: z.string().max(64).nullable(),
+  }),
   motors: z.object({ mode: z.string().max(64) }),
   update: z.object({
     update: z.object({
@@ -50,7 +58,14 @@ export const HealthReplies = {
   }),
   source: z.object({ source: z.string().max(64) }),
   apps: z.object({
-    apps_with_updates: z.array(z.unknown()).max(1000),
+    // Each entry follows `AppUpdateStatus`. Only the count is stored; the
+    // app names are checked here and never kept.
+    apps_with_updates: z.array(
+      z.object({
+        app_name: z.string().max(256),
+        update_available: z.boolean(),
+      }),
+    ).max(1000),
     apps_checked: z.number().int().min(0),
     apps_skipped: z.number().int().min(0),
   }),

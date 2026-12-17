@@ -1189,3 +1189,41 @@ Deno.test("full ledger: a lock taken after the DELETE stops before the upload", 
   equal(records.map((r) => r.outcome), ["pending", "lock-held"]);
   equal(records[1].requestSent, true);
 });
+
+Deno.test("speak: quiet hours that begin during synthesis or upload stop play", async () => {
+  const sayCalls = fakeSay();
+  const quietHours = {
+    start: "22:00",
+    end: "08:00",
+    timeZone: "America/New_York",
+  };
+  // 21:59:59 New York at the start; quiet hours begin at the lock read
+  // before play (entry, before upload, before wobble, before play).
+  let quiet = false;
+  speakDeps.now = () =>
+    quiet ? new Date("2026-12-14T03:00:01Z") : new Date("2026-12-14T02:59:59Z");
+  const { ctx, writes } = context({ quietHours });
+  let reads = 0;
+  let calls: Call[] = [];
+  await rejects(
+    withDaemon({
+      "GET /api/daemon/robot-app-lock-status": () => {
+        if (++reads === 4) quiet = true;
+        return Response.json(freeLock);
+      },
+    }, () => speak(ctx, approve)).catch((error) => {
+      calls = (error as { calls: Call[] }).calls;
+      throw error;
+    }),
+    /Quiet hours began during this run; not playing/,
+  );
+  equal(reads, 4);
+  equal(sayCalls.length, 1);
+  equal(
+    writesOf(calls).some((c) => c.path === "/api/media/play_sound"),
+    false,
+  );
+  const records = writes.filter((w) => w.spec === "speech").map((w) => w.data);
+  equal(records.at(-1)!.outcome, "quiet-hours-started");
+  equal(records.at(-1)!.requestSent, true);
+});
