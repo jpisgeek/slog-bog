@@ -24,6 +24,7 @@ echo "$*" >> "$STUB_STATE/swamp.log"
 [ "$1 $2" = "extension push" ] || exit 0
 case " $* " in *" --dry-run "*) ;; *) echo "$*" > "$STUB_STATE/push.args"; exit 0 ;; esac
 n=$(( $(cat "$STUB_STATE/dry.count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_STATE/dry.count"
+[ "${STUB_EDIT_ON_DRY:-}" = "$n" ] && echo "// changed" >> pubtest/pubtest.ts
 exec python3 - "$n" <<'PY'
 import json, os, sys
 n = sys.argv[1]
@@ -77,6 +78,13 @@ if m:
         rep["dimensions"][0]["verdict"] = "pending"
     elif mode == "missing-id":
         rep["dimensions"].pop()
+    elif mode == "dup-id":
+        rep["dimensions"][1].update(verdict="issue", note="x.ts:1 a low item")
+        rep["dimensions"].append({"id": rep["dimensions"][1]["id"], "verdict": "pass", "note": ""})
+    elif mode == "wrong-version":
+        rep["version"] = "2000.1.1.1"
+    elif mode == "no-note":
+        rep["dimensions"][1].update(verdict="issue", note=" ")
     text += "\n## Adversarial report\n```json\n" + json.dumps(rep, indent=2) + "\n```\n"
 open(sys.argv[1], "w").write(text)
 PY
@@ -172,7 +180,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE
+  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY
 }
 # run_publish <answer> <args...>: sets rc and out.
 run_publish() {
@@ -291,6 +299,31 @@ new_case
 export STUB_REPORT=missing-id
 run_publish JP-GO
 check "a report with a missing id refuses" eval '[ $rc -ne 0 ] && has "dimensions differ from the skeleton" && [ -z "$(verdict_file)" ]'
+
+for mode in dup-id:"appears twice" wrong-version:"wrong extension or version" no-note:"is an issue with no note"; do
+  new_case
+  export STUB_REPORT="${mode%%:*}"
+  run_publish JP-GO
+  check "a report with ${mode%%:*} refuses; no verdict is kept" \
+    eval '[ $rc -ne 0 ] && has "${mode#*:}" && [ -z "$(verdict_file)" ] && ! report'
+done
+
+new_case
+export STUB_EDIT_ON_DRY=1
+run_publish "" --review-only
+check "a file changed before the review refuses; no model call, no verdict" \
+  eval '[ $rc -ne 0 ] && has "content hash changed before the review" && [ "$(codex_calls)" = 0 ] && [ -z "$(verdict_file)" ]'
+
+new_case
+export STUB_DRY_ON=1 STUB_DRY_MERGE='{"unresolvedWarnings":[{"ruleId":"deno-command"}]}'
+run_publish JP-GO
+check "a disallowed unresolved warning refuses" eval '[ $rc -ne 0 ] && has "unresolved warning: deno-command"'
+
+new_case
+sed -i.bak 's/\*\*Threat model\.\*\*/**Threat modeling.**/' "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_dir/pubtest/readme.vars.yaml.bak"
+( cd "$case_dir" && deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null )
+run_publish JP-GO
+check "a 'Threat modeling' paragraph is not a Threat model section" eval '[ $rc -ne 0 ] && has "has no Threat model section"'
 
 new_case
 export STUB_LEAK=1

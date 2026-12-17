@@ -194,9 +194,11 @@ that blocks on settled policy trains people to override the gate, which is
 worse than having no gate.
 
 Two limits on this. It never applies to a defect the author documented but
-plainly did not intend, and it never applies to section 1: a real credential
-or a piece of the operator's infrastructure on the published surface is a
-block whatever the surrounding comment says.
+plainly did not intend, and it never applies to the fixed baseline in "Stop
+rule" above: a real credential or a piece of the operator's infrastructure on
+the published surface, a `MECHANICAL:` failure, incomplete input, or a way for
+someone other than the operator to run code or read secrets is a block
+whatever the surrounding comment says.
 
 ## Output. Write exactly this, nothing else
 

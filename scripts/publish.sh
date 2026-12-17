@@ -249,7 +249,7 @@ for w in (r.get("warnings") or {}).get("review") or []:
 
 step "6/8 secrets & security review ($model)"
 # The review's stop rule judges findings against the extension's threat model.
-grep -q -E '^(#+[[:space:]]*Threat model|\*\*Threat model\.?\*\*)' "$name/README.md" ||
+grep -q -E '^(#+[[:space:]]+Threat model[[:space:]]*$|\*\*Threat model\.?\*\*[[:space:]]+[^[:space:]])' "$name/README.md" ||
   { rm -f "$skeleton"; echo "REFUSING: $name/README.md has no Threat model section." >&2; exit 1; }
 # One review per content hash. An unchanged extension keeps its verdict, and a
 # FAIL verdict is never rerun. Why existing verdicts stand after a reviewer
@@ -282,6 +282,15 @@ else
       printf '=== ADVERSARIAL SKELETON ===\n'; cat "$skeleton"; printf '\n=== END ADVERSARIAL SKELETON ===\n'
     fi
   } > "$prompt"
+  # The verdict is filed under $hash, so the prompt must hold exactly those
+  # bytes: a file that changed since the hash refuses before the model call.
+  hash_prompt="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
+    { rm -f "$prompt" "$skeleton"; echo "cannot recompute the content hash" >&2; exit 1; }
+  [ "$hash_prompt" = "$hash" ] || {
+    rm -f "$prompt" "$skeleton"
+    echo "REFUSING: content hash changed before the review (${hash:0:12}… → ${hash_prompt:0:12}…). Rerun." >&2
+    exit 1
+  }
   # -o writes ONLY the model's final message, so the verdict file holds no
   # transcript decoration. --cd: codex exec runs only in a trusted git dir.
   codex exec --model "$model" -c daybreak=true --cd "$root" -o "$verdict.tmp" - < "$prompt" >/dev/null
@@ -318,6 +327,8 @@ for d in rep["dimensions"]:
         fail("dimension %s has verdict %r" % (d.get("id"), d.get("verdict")))
     if v == "issue" and not note.strip():
         fail("dimension %s is an issue with no note" % d.get("id"))
+    if d.get("id") in got:
+        fail("dimension %s appears twice" % d.get("id"))
     got[d.get("id")] = (v, note)
 want = [d["id"] for d in skel["dimensions"]]
 if set(got) != set(want):
