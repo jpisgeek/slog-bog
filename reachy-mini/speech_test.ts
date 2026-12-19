@@ -1398,7 +1398,7 @@ Deno.test("a temp folder that cannot be removed gives a warning, and speak goes 
   }
 });
 
-Deno.test("every method logs its start and end at info level", async () => {
+Deno.test("speak logs its start, finish and failure at info level (the wrapper all methods use)", async () => {
   fakeSay();
   speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
   const c = context();
