@@ -296,11 +296,17 @@ export function nextBudget(
   };
 }
 
+/** The say timeout, plus the caller's cancel signal when there is one. */
+function withCaller(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(SpeechLimits.sayTimeoutMs);
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
+}
+
 /** Side effects of synthesis, replaceable in tests. */
 export const speechDeps = {
   os: () => Deno.build.os as string,
   /** Output of `say -v ?`. */
-  listVoices: async (): Promise<string> => {
+  listVoices: async (signal?: AbortSignal): Promise<string> => {
     // Fixed path and arguments, empty environment, timeout (see README).
     // swamp-quality-ignore deno-command
     const out = await new Deno.Command("/usr/bin/say", {
@@ -309,13 +315,18 @@ export const speechDeps = {
       clearEnv: true,
       stdout: "piped",
       stderr: "null",
-      signal: AbortSignal.timeout(SpeechLimits.sayTimeoutMs),
+      signal: withCaller(signal),
     }).output();
     if (!out.success) throw new Error("say -v ? failed");
     return new TextDecoder().decode(out.stdout);
   },
   /** Run say, reading text from `textPath`, writing WAV to `outPath`. */
-  runSay: async (voice: string, textPath: string, outPath: string) => {
+  runSay: async (
+    voice: string,
+    textPath: string,
+    outPath: string,
+    signal?: AbortSignal,
+  ) => {
     // Fixed path, checked voice, text from a private file, empty environment,
     // timeout (see README).
     // swamp-quality-ignore deno-command
@@ -334,7 +345,7 @@ export const speechDeps = {
       clearEnv: true,
       stdout: "null",
       stderr: "null",
-      signal: AbortSignal.timeout(SpeechLimits.sayTimeoutMs),
+      signal: withCaller(signal),
     }).output();
     if (!out.success) throw new Error("say failed");
   },
@@ -364,6 +375,7 @@ export async function synthesizeSay(
   voice: string,
   text: string,
   signal?: AbortSignal,
+  onCleanupError?: () => void,
 ): Promise<Uint8Array> {
   if (speechDeps.os() !== "darwin") {
     throw new Error("The say engine needs macOS");
@@ -376,9 +388,13 @@ export async function synthesizeSay(
     await Deno.writeTextFile(textPath, text, { mode: 0o600 });
     // Last point before say starts.
     if (signal?.aborted) throw new SpeechCancelled();
-    await speechDeps.runSay(voice, textPath, outPath);
+    await speechDeps.runSay(voice, textPath, outPath, signal);
     return await Deno.readFile(outPath);
+  } catch (error) {
+    // say was stopped by the caller's cancel signal.
+    if (signal?.aborted) throw new SpeechCancelled();
+    throw error;
   } finally {
-    await Deno.remove(dir, { recursive: true }).catch(() => {});
+    await Deno.remove(dir, { recursive: true }).catch(() => onCleanupError?.());
   }
 }

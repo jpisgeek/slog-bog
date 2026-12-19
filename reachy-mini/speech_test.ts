@@ -550,6 +550,8 @@ Deno.test("failures record the right outcome and never replay", async () => {
   r = await run({}, (c) => c.failLedgerFrom(2));
   equal(r.last?.outcome, "ledger-write-failed");
   equal(writesOf(r.calls).map((c) => c.path), ["/api/media/sounds/upload"]);
+  // The record names the uploaded file, so the orphan can be traced.
+  equal(r.last?.uploadedName, writesOf(r.calls)[0].fileName);
   r = await run({
     "POST /api/media/wobbling/disable": new Response("x", { status: 503 }),
   });
@@ -901,6 +903,31 @@ Deno.test("capacity is enforced before upload; missing owned files are reconcile
     c.writes.filter((w) => w.spec === "speech").at(-1)?.data.outcome,
     "cleanup-failed",
   );
+  equal(calls.some((x) => x.path === "/api/media/sounds/upload"), false);
+  // DELETE answers 204: only 200 counts as deleted, so cleanup-failed.
+  ledger = await mk();
+  c = context({}, { "sound-ledger": ledger });
+  calls = [];
+  await rejects(
+    withDaemon({
+      "GET /api/media/sounds": Response.json({
+        files: ledger.entries.map((e) => e.name),
+      }),
+      [`DELETE /api/media/sounds/${ledger.entries[0].name}`]: new Response(
+        null,
+        { status: 204 },
+      ),
+    }, () => speak(c.ctx, approve)).catch((e) => {
+      calls = (e as { calls?: Call[] }).calls ?? [];
+      throw e;
+    }),
+  );
+  const last = c.writes.filter((w) => w.spec === "speech").at(-1)?.data;
+  equal([last?.outcome, last?.httpStatuses, last?.deletedOwnedFiles], [
+    "cleanup-failed",
+    [204],
+    0,
+  ]);
   equal(calls.some((x) => x.path === "/api/media/sounds/upload"), false);
 });
 
@@ -1311,4 +1338,78 @@ Deno.test("retired names past 256 are dropped oldest first and retiredTruncated 
   equal(ledger.retired[0], name(1004));
   equal(ledger.retired.at(-1), name(10));
   equal(ledger.retiredTruncated, true);
+});
+
+Deno.test("the caller's cancel signal reaches both say calls; a cancel during say is cancelled", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const controller = new AbortController();
+  const seen: (AbortSignal | undefined)[] = [];
+  speechDeps.listVoices = (signal) => {
+    seen.push(signal);
+    return Promise.resolve(listing);
+  };
+  speechDeps.runSay = (_voice, _text, _out, signal) => {
+    seen.push(signal);
+    controller.abort();
+    return Promise.reject(new DOMException("aborted", "AbortError"));
+  };
+  const c = context({}, {}, controller.signal);
+  let calls: Call[] = [];
+  await rejects(
+    withDaemon({}, () => speak(c.ctx, approve)).catch((e) => {
+      calls = (e as { calls?: Call[] }).calls ?? [];
+      throw e;
+    }),
+    /Speak cancelled/,
+  );
+  equal(seen, [controller.signal, controller.signal]);
+  equal(
+    c.writes.filter((w) => w.spec === "speech").at(-1)?.data.outcome,
+    "cancelled",
+  );
+  equal(writesOf(calls), []);
+});
+
+Deno.test("a temp folder that cannot be removed gives a warning, and speak goes on", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  let dir = "";
+  speechDeps.runSay = async (_voice, textPath, outPath) => {
+    await Deno.writeFile(outPath, wav());
+    dir = textPath.slice(0, textPath.lastIndexOf("/"));
+    await Deno.chmod(dir, 0o500); // the folder's files cannot be removed
+  };
+  const c = context();
+  const warnings: string[] = [];
+  Object.assign(c.ctx.logger, {
+    warning: (message: string) => warnings.push(message),
+  });
+  try {
+    await withDaemon({}, () => speak(c.ctx, approve));
+    equal(warnings, ["Could not remove the speech temp folder"]);
+    equal(
+      c.writes.filter((w) => w.spec === "speech").at(-1)?.data.outcome,
+      "played",
+    );
+  } finally {
+    await Deno.chmod(dir, 0o700);
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("every method logs its start and end at info level", async () => {
+  fakeSay();
+  speakDeps.now = () => new Date("2026-12-13T17:00:00Z");
+  const c = context();
+  const infos: string[] = [];
+  Object.assign(c.ctx.logger, {
+    info: (message: string, { method }: Record<string, string>) =>
+      infos.push(message.replace("{method}", method)),
+  });
+  await withDaemon({}, () => speak(c.ctx, approve));
+  equal(infos, ["Reachy Mini speak started", "Reachy Mini speak finished"]);
+  infos.length = 0;
+  await rejects(speak(c.ctx, { phrase: "backup_done", approved: "speak:x" }));
+  equal(infos, ["Reachy Mini speak started", "Reachy Mini speak failed"]);
 });

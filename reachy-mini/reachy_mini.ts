@@ -1862,11 +1862,16 @@ async function speak(
     // Synthesize (checked voice; text through a private file).
     let wav: Uint8Array;
     try {
-      const voices = await speechDeps.listVoices();
+      const voices = await speechDeps.listVoices(ctx.signal);
       if (!voiceListed(voices, config.speechVoice)) {
         throw new Error("voice not installed");
       }
-      wav = await synthesizeSay(config.speechVoice, text, ctx.signal);
+      wav = await synthesizeSay(
+        config.speechVoice,
+        text,
+        ctx.signal,
+        () => ctx.logger.warning("Could not remove the speech temp folder", {}),
+      );
     } catch (error) {
       if (error instanceof SpeechCancelled || ctx.signal?.aborted) {
         return await fail("cancelled", "Speak cancelled", {
@@ -1898,9 +1903,16 @@ async function speak(
       const path = `${MediaRoutes.sounds}/${
         encodeURIComponent(OwnedName.parse(old.name))
       }`;
+      // Only HTTP 200 counts as a completed delete (daemon 1.16.0 OpenAPI).
       const del = await guardedWrite(
         swctx,
-        () => writeRequest(baseUrl, "DELETE", path),
+        async () => {
+          const res = await writeRequest(baseUrl, "DELETE", path);
+          if (res.httpStatus !== 200) {
+            throw new RouteError(res.httpStatus, "http");
+          }
+          return res;
+        },
         refuse(answered),
       );
       if (del.ok) {
@@ -2046,6 +2058,7 @@ async function speak(
         "Uploaded, but the sound ledger could not be written; the file is unowned",
         {
           requestSent: true,
+          uploadedName: OwnedName.parse(name),
           httpStatuses,
           audioSeconds: seconds,
           deletedOwnedFiles: deleted,
@@ -2200,6 +2213,30 @@ type StatusContext = {
 };
 
 /** Swamp model for a Pollen Robotics / Hugging Face Reachy Mini daemon: status reads, and gated writes that are off by default. */
+type InfoLog = {
+  logger?: {
+    info?: (message: string, properties: Record<string, string>) => void;
+  };
+};
+
+/** Log a method's start and end at info level; the result is unchanged. */
+function logged(
+  method: string,
+  run: (args: unknown, ctx: InfoLog) => unknown,
+): (args: unknown, ctx: InfoLog) => Promise<unknown> {
+  return async (args, ctx) => {
+    ctx.logger?.info?.("Reachy Mini {method} started", { method });
+    try {
+      const result = await run(args, ctx);
+      ctx.logger?.info?.("Reachy Mini {method} finished", { method });
+      return result;
+    } catch (error) {
+      ctx.logger?.info?.("Reachy Mini {method} failed", { method });
+      throw error;
+    }
+  };
+}
+
 export const model = {
   type: "@jpisgeek/reachy-mini",
   version: "2026.12.12.6",
@@ -2455,3 +2492,11 @@ export const model = {
     },
   },
 };
+
+// Every method logs its start and end (no arguments or data in the log).
+for (const [name, method] of Object.entries(model.methods)) {
+  const m = method as unknown as {
+    execute: (args: unknown, ctx: InfoLog) => unknown;
+  };
+  m.execute = logged(name, m.execute);
+}

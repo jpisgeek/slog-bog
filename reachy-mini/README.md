@@ -320,8 +320,9 @@ once per 15 s and 30 times per hour; that budget is stored before anything is
 uploaded and fails closed. It refuses unless the daemon is running and its media
 is available. Synthesis uses macOS `/usr/bin/say` on the Swamp host (macOS
 only): the text goes through a 0600 file in a private temp folder, never through
-process arguments, with an empty environment and a 10 s timeout. The voice must
-be in `speechVoices` and match a `say -v '?'` line exactly, for example
+process arguments, with an empty environment and a 10 s timeout. Cancelling the
+run stops `say`. A temp folder that cannot be removed gives a warning. The voice
+must be in `speechVoices` and match a `say -v '?'` line exactly, for example
 `Ava (Premium)` or `Daniel` (`say` silently falls back to its default voice for
 unknown names, so the model checks). Samantha is listed only as
 `Samantha (English (US))`, a form `say` does not select reliably, so it cannot
@@ -341,18 +342,20 @@ never reused. An unreadable or invalid ledger refuses the run. There is no audio
 cache: every `speak` synthesizes and uploads a new file, so a changed phrase
 text never plays old audio. Before each upload, owned files the robot no longer
 lists are retired, and the oldest owned files are deleted so that at most 20 are
-kept (a delete answered 404 counts as already gone; any other failure stops
-before the upload). A retired name is never reused. The ledger keeps the newest
-256 retired names; `retiredTruncated` is true once older ones were dropped.
-Files the ledger does not own are never replaced or deleted. Speak records hold
-the phrase key, voice, upload name, outcome (`played`, `synthesis-failed`,
-`upload-failed`, `uploaded-not-played`, `play-failed`, `wobble-disable-failed`,
-`uncertain`, `cancelled`, `ledger-write-failed`, `cleanup-failed`, `lock-held`,
-`quiet-hours-started`), HTTP codes and duration, never the text or audio;
-nothing is replayed automatically. `played` means the daemon answered HTTP 200
-(any other answer is a failure); it means accepted, not proven heard. A device
-on the robot's network could replace an owned file before it plays; this sits
-inside the accepted address-plus-pin trust boundary.
+kept (only HTTP 200 counts as deleted; a delete answered 404 counts as already
+gone; any other answer stops before the upload). A retired name is never reused.
+The ledger keeps the newest 256 retired names; `retiredTruncated` is true once
+older ones were dropped. Files the ledger does not own are never replaced or
+deleted. Speak records hold the phrase key, voice, upload name, outcome
+(`played`, `synthesis-failed`, `upload-failed`, `uploaded-not-played`,
+`play-failed`, `wobble-disable-failed`, `uncertain`, `cancelled`,
+`ledger-write-failed`, `cleanup-failed`, `lock-held`, `quiet-hours-started`),
+HTTP codes and duration, never the text or audio; nothing is replayed
+automatically. Every method logs its start and end at info level, with the
+method name only. `played` means the daemon answered HTTP 200 (any other answer
+is a failure); it means accepted, not proven heard. A device on the robot's
+network could replace an owned file before it plays; this sits inside the
+accepted address-plus-pin trust boundary.
 
 **Writes are gated and off by default.** `move`, `express`, `look`, `antennas`,
 `moveStop`, `speak` and `setMotorMode` refuse to send anything unless
@@ -522,19 +525,10 @@ limits are known and accepted for a robot on a home network with one operator: -
 that the operator writes; they are not marked sensitive, so they can be written
 as plain text in the definition.
 
-- **A cancelled speak can wait up to 10 s.** Cancelling during speech synthesis
-  does not stop the running `say` process; it ends within its 10 s timeout. No
-  robot write follows, because each write checks for cancellation first.
-- **Few info logs.** Methods log warnings, not a line at start and finish; each
-  run's records show what happened.
-- **Temporary-folder cleanup errors are ignored.** The folder that holds the
-  phrase text and audio during synthesis is private to the operator's account; a
-  failed removal leaves it there without a warning.
-- **An upload can lose its name.** If the ledger cannot be saved after an
-  upload, the record does not name the uploaded file, and that file is not owned
-  or cleaned up by this model. This needs a failed write to local Swamp data.
-- **Any 2xx answer to a delete counts as deleted.** The daemon answers 200;
-  another 2xx answer is not expected from it.
+- **An upload can be left unowned.** If the ledger cannot be saved after an
+  upload, the record (`ledger-write-failed`) names the uploaded file, but this
+  model does not own or clean up that file. This needs a failed write to local
+  Swamp data.
 - **Cancellation after send, partial reply checks and plain HTTP** stay accepted
   as described above (the 2026-12-13 decision).
 
