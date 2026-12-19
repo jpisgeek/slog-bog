@@ -420,6 +420,27 @@ check "an app input changed by a gate 2 test refuses before the scans" \
   eval '[ $rc -ne 0 ] && has "a published file changed during gate 2" && [ "$(codex_calls)" = 0 ] && ! grep -q . "$STUB_STATE/gitleaks.log" 2>/dev/null'
 
 new_case
+sed -i.bak 's/\*\*Threat model\.\*\* One operator on a home network\./### Threat model\n\n  ### Next/' "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_dir/pubtest/readme.vars.yaml.bak"
+( cd "$case_dir" && deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null )
+run_publish JP-GO
+check "an empty Threat model heading refuses before the review" \
+  eval 'grep -q "^### Threat model" "$case_dir/pubtest/README.md" && [ $rc -ne 0 ] && has "has no Threat model section with text" && [ "$(codex_calls)" = 0 ]'
+
+new_case
+sed -i.bak 's/\*\*Threat model\.\*\* /### Threat model\n\n  /' "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_dir/pubtest/readme.vars.yaml.bak"
+( cd "$case_dir" && deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null )
+run_publish "" --review-only
+check "a Threat model heading with text passes" \
+  eval 'grep -q "^### Threat model" "$case_dir/pubtest/README.md" && [ $rc -eq 0 ]'
+
+new_case
+run_publish "" --review-only
+export STUB_EDIT_IN_TEST=pubtest/pubtest.ts
+run_publish "" --review-only
+check "a cached PASS refuses when a gate 2 test changes a published file" \
+  eval '[ $rc -ne 0 ] && has "content hash changed since" && ! has "stopping after the review" && [ "$(codex_calls)" = 1 ]'
+
+new_case
 run_publish no
 check "an answer other than JP-GO aborts without a push" eval '[ $rc -ne 0 ] && has "aborted." && ! pushed'
 

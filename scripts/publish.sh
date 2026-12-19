@@ -272,9 +272,16 @@ for w in (r.get("warnings") or {}).get("review") or []:
 ' "$skeleton")" || { rm -f "$skeleton"; exit 1; }
 
 step "6/8 secrets & security review ($model)"
-# The review's stop rule judges findings against the extension's threat model.
-grep -q -E '^(#+[[:space:]]+Threat model[[:space:]]*$|\*\*Threat model\.?\*\*[[:space:]]+[^[:space:]])' "$name/README.md" ||
-  { rm -f "$skeleton"; echo "REFUSING: $name/README.md has no Threat model section." >&2; exit 1; }
+# The review's stop rule judges findings against the extension's threat model:
+# a "Threat model" heading with text before the next heading, or a
+# "**Threat model.** text" paragraph.
+awk '
+  /^#+[[:space:]]+Threat model[[:space:]]*$/ { inside = 1; next }
+  inside && /^#+[[:space:]]/ { inside = 0 }
+  inside && /[^[:space:]]/ { ok = 1 }
+  /^\*\*Threat model\.?\*\*[[:space:]]+[^[:space:]]/ { ok = 1 }
+  END { exit !ok }' "$name/README.md" ||
+  { rm -f "$skeleton"; echo "REFUSING: $name/README.md has no Threat model section with text." >&2; exit 1; }
 # One review per content hash. An unchanged extension keeps its verdict, and a
 # FAIL verdict is never rerun. Why existing verdicts stand after a reviewer
 # change: docs/publishing.md.
@@ -373,6 +380,14 @@ with open(dest, "w") as f:
   echo "wrote $verdict"
 fi
 rm -f "$skeleton"
+# The verdict covers $hash only. Recheck it for a cached verdict too: a gate 2
+# test can change a published file after the hash was taken.
+hash_review="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
+  { echo "cannot recompute the content hash" >&2; exit 1; }
+[ "$hash_review" = "$hash" ] || {
+  echo "REFUSING: content hash changed since ${hash:0:12}… (the verdict covers that hash). Rerun." >&2
+  exit 1
+}
 if grep -q -E '^verdict:[[:space:]]*PASS[[:space:]]*$' "$verdict"; then
   echo "review: PASS"
 else
