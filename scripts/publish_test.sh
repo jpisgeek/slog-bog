@@ -426,6 +426,15 @@ run_publish JP-GO
 check "an empty Threat model heading refuses before the review" \
   eval 'grep -q "^### Threat model" "$case_dir/pubtest/README.md" && [ $rc -ne 0 ] && has "has no Threat model section with text" && [ "$(codex_calls)" = 0 ]'
 
+for body in '<!-- TODO -->' '<!--\n  TODO\n  -->'; do
+  new_case
+  sed -i.bak "s/\*\*Threat model\.\*\* One operator on a home network\./### Threat model\n\n  $body\n\n  ### Next/" "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_dir/pubtest/readme.vars.yaml.bak"
+  ( cd "$case_dir" && deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null )
+  run_publish JP-GO
+  check "a Threat model heading with only an HTML comment refuses ($body)" \
+    eval 'grep -q "^<!--" "$case_dir/pubtest/README.md" && [ $rc -ne 0 ] && has "has no Threat model section with text" && [ "$(codex_calls)" = 0 ]'
+done
+
 new_case
 sed -i.bak 's/\*\*Threat model\.\*\* /### Threat model\n\n  /' "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_dir/pubtest/readme.vars.yaml.bak"
 ( cd "$case_dir" && deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null )

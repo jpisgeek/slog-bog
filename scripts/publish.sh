@@ -274,12 +274,24 @@ for w in (r.get("warnings") or {}).get("review") or []:
 step "6/8 secrets & security review ($model)"
 # The review's stop rule judges findings against the extension's threat model:
 # a "Threat model" heading with text before the next heading, or a
-# "**Threat model.** text" paragraph.
+# "**Threat model.** text" paragraph. HTML comments are not text.
 awk '
-  /^#+[[:space:]]+Threat model[[:space:]]*$/ { inside = 1; next }
-  inside && /^#+[[:space:]]/ { inside = 0 }
-  inside && /[^[:space:]]/ { ok = 1 }
-  /^\*\*Threat model\.?\*\*[[:space:]]+[^[:space:]]/ { ok = 1 }
+  {
+    rest = $0; line = ""
+    while (rest != "") {
+      if (comment) {
+        i = index(rest, "-->"); if (!i) break
+        rest = substr(rest, i + 3); comment = 0
+      } else {
+        i = index(rest, "<!--"); if (!i) { line = line rest; break }
+        line = line substr(rest, 1, i - 1); rest = substr(rest, i + 4); comment = 1
+      }
+    }
+  }
+  line ~ /^#+[[:space:]]+Threat model[[:space:]]*$/ { inside = 1; next }
+  inside && line ~ /^#+[[:space:]]/ { inside = 0 }
+  inside && line ~ /[^[:space:]]/ { ok = 1 }
+  line ~ /^\*\*Threat model\.?\*\*[[:space:]]+[^[:space:]]/ { ok = 1 }
   END { exit !ok }' "$name/README.md" ||
   { rm -f "$skeleton"; echo "REFUSING: $name/README.md has no Threat model section with text." >&2; exit 1; }
 # One review per content hash. An unchanged extension keeps its verdict, and a
