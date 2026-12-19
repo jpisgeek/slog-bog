@@ -274,8 +274,10 @@ for w in (r.get("warnings") or {}).get("review") or []:
 step "6/8 secrets & security review ($model)"
 # The review's stop rule judges findings against the extension's threat model:
 # a "Threat model" heading with text before the next heading, or a
-# "**Threat model.** text" paragraph. HTML comments are not text.
+# "**Threat model.** text" paragraph. HTML comments are not text. A comment
+# still open at the next heading line refuses (it would hide that heading).
 awk '
+  inside && comment && /^#+[[:space:]]/ { bad = 1; exit }
   {
     rest = $0; line = ""
     while (rest != "") {
@@ -292,7 +294,7 @@ awk '
   inside && line ~ /^#+[[:space:]]/ { inside = 0 }
   inside && line ~ /[^[:space:]]/ { ok = 1 }
   line ~ /^\*\*Threat model\.?\*\*[[:space:]]+[^[:space:]]/ { ok = 1 }
-  END { exit !ok }' "$name/README.md" ||
+  END { exit bad || !ok }' "$name/README.md" ||
   { rm -f "$skeleton"; echo "REFUSING: $name/README.md has no Threat model section with text." >&2; exit 1; }
 # One review per content hash. An unchanged extension keeps its verdict, and a
 # FAIL verdict is never rerun. Why existing verdicts stand after a reviewer

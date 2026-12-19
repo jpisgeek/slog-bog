@@ -436,6 +436,13 @@ for body in '<!-- TODO -->' '<!--\n  TODO\n  -->'; do
 done
 
 new_case
+sed -i.bak 's/\*\*Threat model\.\*\* One operator on a home network\./### Threat model\n\n  <!-- TODO\n\n  ### Next\n\n  <!-- note -->\n\n  Unrelated text./' "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_dir/pubtest/readme.vars.yaml.bak"
+( cd "$case_dir" && deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null )
+run_publish JP-GO
+check "an unclosed comment that crosses the next heading refuses" \
+  eval 'grep -q "^### Next" "$case_dir/pubtest/README.md" && grep -q "^Unrelated text" "$case_dir/pubtest/README.md" && [ $rc -ne 0 ] && has "has no Threat model section with text" && [ "$(codex_calls)" = 0 ]'
+
+new_case
 sed -i.bak 's/\*\*Threat model\.\*\* /### Threat model\n\n  /' "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_dir/pubtest/readme.vars.yaml.bak"
 ( cd "$case_dir" && deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null )
 run_publish "" --review-only
