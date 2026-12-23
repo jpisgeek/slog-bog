@@ -289,7 +289,9 @@ globalArguments:
    first in the UEFI boot order with no one-time boot sequence (not checked on a
    BIOS host), no install task runs, and every VM is Off or Saved or named in
    `shutdownVms`. It shuts the named VMs down gracefully and does not start them
-   again.
+   again. Before it requests the restart it sets a volatile registry key, which
+   Windows removes at the next boot; `updatesInstall` refuses while that key
+   exists.
 4. `waitHost` is read-only. After a restart, Windows can restart a second time,
    so it waits until the boot time is newer than `sinceBootTime`, stays the same
    for `stableSec`, and no restart is pending.

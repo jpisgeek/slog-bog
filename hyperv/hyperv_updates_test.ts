@@ -162,6 +162,7 @@ const PRE = {
       componentServicing: false,
       windowsUpdate: false,
       updateAgent: null,
+      restartRequested: false,
     },
   },
   bootOrder: order({}),
@@ -251,6 +252,7 @@ Deno.test("scan record: approvable is the ID and revision list, with restart fac
         componentServicing: false,
         windowsUpdate: true,
         updateAgent: null,
+        restartRequested: false,
       },
     },
     updates: [{
@@ -378,10 +380,20 @@ Deno.test("the work folder is new and only SYSTEM and Administrators can use it"
   assertStringIncludes(s, "'S-1-5-18'");
   assertStringIncludes(s, "'S-1-5-32-544'");
   // Read back after creation and refused unless exactly those two.
-  const check = s.indexOf("($granted -join ',') -cne 'S-1-5-18,S-1-5-32-544'");
+  const check = s.indexOf("if (-not (Test-WorkFolderAcl $folder)");
   assert(check > create && check < register);
-  assertStringIncludes(s, "-not $acl.AreAccessRulesProtected");
-  assertStringIncludes(s, "$denies.Count -ne 0");
+  assertStringIncludes(
+    s,
+    "if (-not $acl.AreAccessRulesProtected) { return $false }",
+  );
+  assertStringIncludes(
+    s,
+    "if (@($rules | Where-Object { [string]$_.AccessControlType -ne 'Allow' }).Count -ne 0) { return $false }",
+  );
+  assertStringIncludes(
+    s,
+    "return ((Get-GrantedSids $path) -join ',') -ceq 'S-1-5-18,S-1-5-32-544'",
+  );
 });
 
 Deno.test("cleanup runs after a failure, never removes a running task, never recurses", () => {
@@ -607,6 +619,7 @@ const state = (lastBootTime: string, pending = false) => ({
     componentServicing: pending,
     windowsUpdate: false,
     updateAgent: false,
+    restartRequested: false,
   },
 });
 
@@ -872,4 +885,48 @@ Deno.test("one host-wide lock serialises install, cleanup and restart", () => {
   );
   // The scan never takes the lock.
   assertFalse(code(ScanScript.slice(UPDATE_FUNCTIONS.length)).includes("Lock"));
+});
+
+// --- review r3 ---------------------------------------------------------------
+
+Deno.test("a leftover folder is removed only when its access list is trusted", () => {
+  const s = code(InstallScript);
+  const body = s.slice(s.indexOf("function Remove-WorkFolder"));
+  const check = body.indexOf(
+    'if (-not (Test-WorkFolderAcl $path)) { throw "hyperv-updates:leftover-untrusted" }',
+  );
+  assert(check >= 0 && check < body.indexOf("Remove-Item"));
+  assertFalse(s.includes("Test-OwnedFolder"));
+});
+
+Deno.test("a requested restart keeps installs out until the next boot", () => {
+  const f = UPDATE_FUNCTIONS;
+  assertStringIncludes(
+    f,
+    "$restartMarker = 'SOFTWARE\\swamp-hyperv-restart-requested'",
+  );
+  // The restart sets a volatile key before it asks Windows to restart, and
+  // removes it if Windows refuses.
+  const r = code(RestartScript.slice(f.length));
+  const marker = r.indexOf("[Microsoft.Win32.RegistryOptions]::Volatile");
+  const restart = r.indexOf("& shutdown.exe /r /t 20");
+  assert(marker > 0 && marker < restart);
+  assertStringIncludes(r, "$hklm.DeleteSubKey($restartMarker, $false)");
+  // The install refuses while the key exists, under the lock, before cleanup.
+  const i = code(InstallScript.slice(f.length));
+  const refuse = i.indexOf(
+    `if (Test-Path -LiteralPath ('HKLM:\\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }`,
+  );
+  assert(refuse > i.indexOf("$installLock = Enter-InstallLock"));
+  assert(refuse < i.indexOf("$leftTasks = Get-UpdateTasks"));
+  // The host state reports it, and it counts as a pending restart.
+  assertStringIncludes(f, "restartRequested = [bool](Test-Path -LiteralPath");
+});
+
+Deno.test("a task counts as registered only after registration succeeds", () => {
+  const s = code(InstallScript);
+  assert(
+    s.indexOf("[void](Register-ScheduledTask") <
+      s.indexOf("$registered = $true"),
+  );
 });

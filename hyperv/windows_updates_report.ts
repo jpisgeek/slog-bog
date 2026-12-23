@@ -201,6 +201,9 @@ export const report = {
     // Run order matters: "before" is a scan before the install, "after" a
     // scan after it. Without an install there is no "after".
     const installAt = mine.findIndex((s) => s.methodName === "updatesInstall");
+    // More than one install on one host in one run is not judged.
+    const installs = mine.filter((s) => s.methodName === "updatesInstall")
+      .length;
     const ok = (s: Step) => s.status === "succeeded";
     const scanAt = mine.map((s, i) => ({ s, i })).filter(({ s }) =>
       s.methodName === "updatesScan" && ok(s)
@@ -231,12 +234,19 @@ export const report = {
       ? await readRecord(ctx, bootStep, "hostBoot", HostBootSchema)
       : null;
     const summary = summarise(before, install, after, restart, boot);
-    const markdown = render(summary);
+    if (installs > 1) {
+      summary.clean = false;
+    }
+    const markdown = render(summary) +
+      (installs > 1
+        ? "\nThis run has more than one install on this host; it is not judged.\n"
+        : "");
     return {
       markdown,
       json: {
         workflowRunId: ctx.workflowRunId,
         workflowStatus: ctx.workflowStatus,
+        ambiguous: installs > 1,
         ...summary,
       },
     };

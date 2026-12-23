@@ -85,6 +85,7 @@ const HOST_STATE = (lastBootTime: string): Json => ({
     componentServicing: false,
     windowsUpdate: false,
     updateAgent: false,
+    restartRequested: false,
   },
 });
 const BOOTMGR = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}";

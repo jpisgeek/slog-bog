@@ -24,6 +24,7 @@ const scan = (updates: ReturnType<typeof upd>[], build: string) => ({
     componentServicing: false,
     windowsUpdate: false,
     updateAgent: null,
+    restartRequested: false,
   },
   pendingCount: updates.length,
   updates,
@@ -164,4 +165,32 @@ Deno.test("only a scan after the install counts as after", async () => {
   assertEquals(j.after, null);
   assertEquals(j.clean, false);
   assertEquals(j.before.pending.length, 1);
+});
+
+Deno.test("two installs on one host in one run are not judged", async () => {
+  const one = {
+    ...install,
+    approved: [{ updateId: A, revision: 1 }],
+    failed: [],
+    notOffered: [],
+  };
+  const out = await report.execute({
+    workflowName: "w",
+    workflowRunId: "r",
+    workflowStatus: "succeeded",
+    stepExecutions: [
+      step("updatesScan", "updateScan", scan([upd(A, 1, "KB1")], "26100.1")),
+      step("updatesInstall", "updateInstall", one),
+      step("updatesInstall", "updateInstall", {
+        ...one,
+        failed: [{ updateId: B, revision: 1 }],
+      }),
+      step("updatesScan", "updateScan", scan([], "26100.2")),
+    ],
+    dataRepository: { getContent: () => Promise.resolve(null) },
+  });
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.ambiguous, true);
+  assertEquals(j.clean, false);
 });

@@ -3482,6 +3482,7 @@ export const UPDATE_REFUSALS = [
   "vm-not-off",
   "vm-stop-failed",
   "restart-refused",
+  "restart-requested",
 ] as const;
 
 /** Task and work folder names start with this, so leftovers can be found. */
@@ -3565,6 +3566,7 @@ export const PsHostState = z.object({
     componentServicing: z.boolean(),
     windowsUpdate: z.boolean(),
     updateAgent: z.boolean().nullable(),
+    restartRequested: z.boolean(),
   }).strict(),
 }).strict();
 
@@ -3572,7 +3574,8 @@ export const PsHostState = z.object({
 export function anyRestartPending(
   s: z.infer<typeof PsHostState>["restartPending"],
 ): boolean {
-  return s.componentServicing || s.windowsUpdate || s.updateAgent === true;
+  return s.componentServicing || s.windowsUpdate || s.updateAgent === true ||
+    s.restartRequested;
 }
 
 /** The firmware boot order as the host reports it. */
@@ -3640,6 +3643,9 @@ $ProgressPreference = 'SilentlyContinue'
 $WarningPreference = 'SilentlyContinue'
 $prefix = '${UPDATE_TASK_PREFIX}'
 $ownName = '^swamp-hyperv-updates-[0-9a-f]{32}$'
+# A volatile key: Windows removes it at the next boot. restartHost sets it
+# before it requests the restart, and updatesInstall refuses while it exists.
+$restartMarker = 'SOFTWARE\swamp-hyperv-restart-requested'
 function Get-HostState {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
   $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
@@ -3652,6 +3658,7 @@ function Get-HostState {
       componentServicing = [bool](Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
       windowsUpdate = [bool](Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
       updateAgent = $agent
+      restartRequested = [bool](Test-Path -LiteralPath ('HKLM:\' + $restartMarker))
     }
   }
 }
@@ -4024,14 +4031,25 @@ if ($Data.taskName -cnotmatch '^swamp-hyperv-updates-[0-9a-f]{32}$') { throw "hy
 if ($Data.taskCommand -cnotmatch '^[A-Za-z0-9+/=]+$') { throw "hyperv-updates:bad-request" }
 $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
 $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
-function Test-OwnedFolder([string]$path) {
+function Get-GrantedSids([string]$path) {
+  @((Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { [string]$_.IdentityReference.Value } | Sort-Object -Unique)
+}
+function Test-WorkFolderAcl([string]$path) {
+  # Trusted only when no other user can change it: not a link, owned by
+  # Administrators or SYSTEM, inheritance off, no deny rule, and allow rules
+  # for exactly SYSTEM and Administrators.
   $item = Get-Item -LiteralPath $path -Force
   if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
-  $owner = (Get-Acl -LiteralPath $path).GetOwner([System.Security.Principal.SecurityIdentifier])
-  return ($owner -eq $admins -or $owner -eq $system)
+  $acl = Get-Acl -LiteralPath $path
+  $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+  if (-not ($owner -eq $admins -or $owner -eq $system)) { return $false }
+  if (-not $acl.AreAccessRulesProtected) { return $false }
+  $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+  if (@($rules | Where-Object { [string]$_.AccessControlType -ne 'Allow' }).Count -ne 0) { return $false }
+  return ((Get-GrantedSids $path) -join ',') -ceq 'S-1-5-18,S-1-5-32-544'
 }
 function Remove-WorkFolder([string]$path) {
-  if (-not (Test-OwnedFolder $path)) { throw "hyperv-updates:leftover-untrusted" }
+  if (-not (Test-WorkFolderAcl $path)) { throw "hyperv-updates:leftover-untrusted" }
   foreach ($f in @(Get-ChildItem -LiteralPath $path -Force)) {
     if ($f.PSIsContainer -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($f.Name -cnotin @('result.json', 'result.tmp'))) {
       throw "hyperv-updates:leftover-untrusted"
@@ -4044,6 +4062,7 @@ function Remove-WorkFolder([string]$path) {
 #    cleanup or restart can act at the same time.
 $installLock = Enter-InstallLock
 try {
+if (Test-Path -LiteralPath ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
 # 1. Leftovers from an earlier run: refuse while one runs, else remove them.
 $cleaned = @()
 $leftTasks = Get-UpdateTasks
@@ -4070,11 +4089,8 @@ foreach ($sid in @($system, $admins)) {
   $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
 }
 [void][IO.Directory]::CreateDirectory($folder, $security)
-$acl = Get-Acl -LiteralPath $folder
-$granted = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { [string]$_.IdentityReference.Value } | Sort-Object -Unique)
-$denies = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object { [string]$_.AccessControlType -ne 'Allow' })
-if (-not (Test-OwnedFolder $folder) -or -not $acl.AreAccessRulesProtected -or $denies.Count -ne 0 -or
-    ($granted -join ',') -cne 'S-1-5-18,S-1-5-32-544' -or @(Get-ChildItem -LiteralPath $folder -Force).Count -ne 0) {
+$granted = Get-GrantedSids $folder
+if (-not (Test-WorkFolderAcl $folder) -or @(Get-ChildItem -LiteralPath $folder -Force).Count -ne 0) {
   Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue
   throw "hyperv-updates:work-folder-acl"
 }
@@ -4089,8 +4105,8 @@ try {
   $action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument ('-NoProfile -NonInteractive -EncodedCommand ' + $Data.taskCommand)
   $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-  $registered = $true
   [void](Register-ScheduledTask -TaskName $Data.taskName -TaskPath '\' -Action $action -Principal $principal -Settings $settings)
+  $registered = $true
   Start-ScheduledTask -TaskName $Data.taskName -TaskPath '\'
   while ($true) {
     if (Test-Path -LiteralPath $resultPath) { $resultJson = [IO.File]::ReadAllText($resultPath); break }
@@ -4365,8 +4381,16 @@ foreach ($vm in @(Get-VM -ErrorAction Stop)) {
 }
 if (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0) { throw "hyperv-updates:install-running" }
 $before = (Get-HostState).lastBootTime
+# The lock ends with this session, before Windows shuts down; the volatile
+# marker keeps installs out until the next boot removes it.
+$hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+$marker = $hklm.CreateSubKey($restartMarker, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
+$marker.Close()
 & shutdown.exe /r /t 20 /d p:2:17 /c 'Restart requested by swamp restartHost' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "hyperv-updates:restart-refused" }
+if ($LASTEXITCODE -ne 0) {
+  $hklm.DeleteSubKey($restartMarker, $false)
+  throw "hyperv-updates:restart-refused"
+}
 [ordered]@{ restartIssued = $true; lastBootTime = $before; vmsStopped = $stopped } | ConvertTo-Json -Compress
 `;
 
