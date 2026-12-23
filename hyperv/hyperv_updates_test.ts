@@ -1000,4 +1000,6 @@ Deno.test("a poll that ends after the deadline does not count as stable", async 
     Error,
     "not stable within 120s",
   );
+  // It gives up at the deadline, without one more full poll interval.
+  assertEquals(t, 150_000);
 });

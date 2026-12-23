@@ -216,10 +216,24 @@ export const report = {
     );
     // "After" is the final scan of the run, and only if it succeeded: an
     // earlier scan never stands in for a final scan that failed.
+    // It must also come after every install, restart and wait step.
+    const changeAt = Math.max(
+      -1,
+      ...mine.map((s, i) =>
+        ["updatesInstall", "restartHost", "waitHost"].includes(s.methodName)
+          ? i
+          : -1
+      ),
+    );
     const lastScan = installAt < 0
       ? undefined
-      : scanAt.filter(({ i }) => i > installAt).at(-1);
+      : scanAt.filter(({ i }) => i > changeAt).at(-1);
     const afterStep = lastScan && ok(lastScan.s) ? lastScan : undefined;
+    // A restart or wait that ran and did not succeed is never clean.
+    const restartFailed = mine.some((s) =>
+      (s.methodName === "restartHost" || s.methodName === "waitHost") &&
+      !ok(s)
+    );
     const before = beforeStep
       ? await readRecord(ctx, beforeStep.s, "updateScan", UpdateScanSchema)
       : null;
@@ -242,7 +256,7 @@ export const report = {
       ? await readRecord(ctx, bootStep, "hostBoot", HostBootSchema)
       : null;
     const summary = summarise(before, install, after, restart, boot);
-    if (installs > 1) {
+    if (installs > 1 || restartFailed) {
       summary.clean = false;
     }
     const markdown = render(summary) +

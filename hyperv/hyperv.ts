@@ -4614,7 +4614,10 @@ export async function waitForStableBoot(
     wait = step.wait;
     // A poll that ends after the deadline does not count.
     if (step.done && last && now() <= deadline) return { wait, last };
-    await sleep(args.pollSec * 1000);
+    // Never sleep past the deadline.
+    const left = deadline - now();
+    if (left <= 0) break;
+    await sleep(Math.min(args.pollSec * 1000, left));
   }
   throw new Error(
     `waitHost: the host was not stable within ${args.timeoutSec}s ` +

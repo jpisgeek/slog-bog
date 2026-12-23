@@ -251,3 +251,35 @@ Deno.test("an update installed with errors is shown and is never clean", async (
   assertEquals(j.clean, false);
   assertStringIncludes(out.markdown, "Installed with errors");
 });
+
+Deno.test("a scan before a failed restart wait never makes the run clean", async () => {
+  const one = {
+    ...install,
+    approved: [{ updateId: A, revision: 1 }],
+    failed: [],
+    notOffered: [],
+  };
+  const restart = {
+    requestedAt: "t",
+    lastBootTimeBefore: "t",
+    bootOrder: "windowsFirst",
+    vmsStopped: [],
+  };
+  const out = await report.execute({
+    workflowName: "w",
+    workflowRunId: "r",
+    workflowStatus: "failed",
+    stepExecutions: [
+      step("updatesScan", "updateScan", scan([upd(A, 1, "KB1")], "26100.1")),
+      step("updatesInstall", "updateInstall", one),
+      step("updatesScan", "updateScan", scan([], "26100.2")),
+      step("restartHost", "hostRestart", restart),
+      { ...step("waitHost", "hostBoot", {}), status: "failed" },
+    ],
+    dataRepository: { getContent: () => Promise.resolve(null) },
+  });
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.after, null);
+  assertEquals(j.clean, false);
+});
