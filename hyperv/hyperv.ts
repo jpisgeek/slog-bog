@@ -4088,20 +4088,22 @@ $security.SetAccessRuleProtection($true, $false)
 foreach ($sid in @($system, $admins)) {
   $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
 }
-[void][IO.Directory]::CreateDirectory($folder, $security)
-$granted = Get-GrantedSids $folder
-if (-not (Test-WorkFolderAcl $folder) -or @(Get-ChildItem -LiteralPath $folder -Force).Count -ne 0) {
-  Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue
-  throw "hyperv-updates:work-folder-acl"
-}
-# 3. Register, start and wait.
 $resultPath = Join-Path $folder 'result.json'
 $stillRunning = $false
 $registered = $false
 $cleanupComplete = $true
 $resultJson = $null
-$timer = [Diagnostics.Stopwatch]::StartNew()
+$granted = @()
+[void][IO.Directory]::CreateDirectory($folder, $security)
+# From here on the folder exists: the finally below removes it on any failure.
 try {
+  $granted = Get-GrantedSids $folder
+  if (-not (Test-WorkFolderAcl $folder) -or @(Get-ChildItem -LiteralPath $folder -Force).Count -ne 0) {
+    Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue
+    throw "hyperv-updates:work-folder-acl"
+  }
+  # 3. Register, start and wait.
+  $timer = [Diagnostics.Stopwatch]::StartNew()
   $action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument ('-NoProfile -NonInteractive -EncodedCommand ' + $Data.taskCommand)
   $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -4194,7 +4196,10 @@ export function summariseInstall(items: z.infer<typeof InstallItem>[]) {
       revision: i.revision,
     }));
   return {
-    installed: pick("installed", "installedWithErrors"),
+    installed: pick("installed"),
+    // Windows says these installed, with errors. They are kept apart and
+    // block a clean result, so the error is never hidden.
+    installedWithErrors: pick("installedWithErrors"),
     failed: pick("failed", "aborted", "selected"),
     notOffered: pick("notOffered", "revisionChanged"),
   };
@@ -4231,6 +4236,7 @@ export const UpdateInstallSchema = z.object({
   approved: z.array(UpdateRef),
   items: z.array(InstallItem),
   installed: z.array(UpdateRef),
+  installedWithErrors: z.array(UpdateRef),
   failed: z.array(UpdateRef),
   notOffered: z.array(UpdateRef),
   error: z.literal("install-failed").nullable(),
@@ -4310,9 +4316,10 @@ async function updatesInstall(
     );
   }
   ctx.logger.info(
-    "updatesInstall: {installed} installed, {failed} failed, {notOffered} not offered",
+    "updatesInstall: {installed} installed, {withErrors} with errors, {failed} failed, {notOffered} not offered",
     {
       installed: summary.installed.length,
+      withErrors: summary.installedWithErrors.length,
       failed: summary.failed.length,
       notOffered: summary.notOffered.length,
     },
@@ -4605,7 +4612,8 @@ export async function waitForStableBoot(
     }
     const step = observeBoot(wait, o, args.stableSec);
     wait = step.wait;
-    if (step.done && last) return { wait, last };
+    // A poll that ends after the deadline does not count.
+    if (step.done && last && now() <= deadline) return { wait, last };
     await sleep(args.pollSec * 1000);
   }
   throw new Error(

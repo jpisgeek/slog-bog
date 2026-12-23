@@ -116,6 +116,7 @@ export function summarise(
       }
       : null,
     installed: (install?.installed ?? []).map(label),
+    installedWithErrors: (install?.installedWithErrors ?? []).map(label),
     failed: (install?.failed ?? []).map(label),
     notOffered: (install?.notOffered ?? []).map(label),
     installError: install?.error ?? null,
@@ -138,7 +139,8 @@ export function summarise(
       : null,
     // The workflow's own assert decides; this repeats it for the reader.
     clean: install !== null && after !== null && leftApproved.length === 0 &&
-      (install.failed.length === 0) && install.error === null,
+      install.failed.length === 0 &&
+      install.installedWithErrors.length === 0 && install.error === null,
   };
 }
 
@@ -162,6 +164,7 @@ export function render(s: ReturnType<typeof summarise>): string {
     out.push(lines("Pending", s.before.pending));
   }
   out.push(lines("Installed", s.installed));
+  out.push(lines("Installed with errors", s.installedWithErrors));
   out.push(lines("Failed", s.failed));
   out.push(lines("No longer offered", s.notOffered));
   if (s.installError) out.push(`Install error: ${s.installError}.\n`);

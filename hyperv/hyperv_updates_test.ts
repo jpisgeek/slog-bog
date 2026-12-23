@@ -489,6 +489,10 @@ Deno.test("not offered is not a failure; an update left selected is", () => {
   assertEquals(s.installed.length, 1);
   assertEquals(s.notOffered.length, 2);
   assertEquals(s.failed.length, 2);
+  // Result code 3 is kept apart, never counted as a plain install.
+  const e = summariseInstall([item(ID_A, "installedWithErrors")]);
+  assertEquals(e.installed.length, 0);
+  assertEquals(e.installedWithErrors.length, 1);
 });
 
 // --- updatesInstall: the method ----------------------------------------------
@@ -953,4 +957,47 @@ Deno.test("a second restart request is refused and never removes the first one's
   assert(refuse < r.indexOf("Stop-VM -VM $vm"));
   // So the marker deleted on a refused shutdown is always this request's own.
   assert(refuse < r.indexOf("$hklm.DeleteSubKey($restartMarker, $false)"));
+});
+
+// --- review r5 ---------------------------------------------------------------
+
+Deno.test("the new folder is inside the cleanup guard from the moment it exists", () => {
+  const s = code(InstallScript.slice(UPDATE_FUNCTIONS.length));
+  const create = s.indexOf(
+    "[void][IO.Directory]::CreateDirectory($folder, $security)",
+  );
+  const guard = s.indexOf("try {", create);
+  const acl = s.indexOf("$granted = Get-GrantedSids $folder");
+  // Nothing but the guard's opening sits between creation and the ACL read.
+  assert(create >= 0 && guard > create && guard < acl);
+  assertEquals(
+    s.slice(create, guard).split("\n").filter((l) => l.trim()).length,
+    1,
+  );
+});
+
+Deno.test("a poll that ends after the deadline does not count as stable", async () => {
+  // Stable from t=0; stableSec 30; the second poll takes the clock past the
+  // 120 s deadline before it returns.
+  let t = 0;
+  let n = 0;
+  const boot = state("2026-12-23T10:05:00Z");
+  await assertRejects(
+    () =>
+      waitForStableBoot(
+        { sinceBootTime: SINCE, timeoutSec: 120, stableSec: 30, pollSec: 100 },
+        () => {
+          n++;
+          if (n === 2) t += 50_000;
+          return Promise.resolve(boot);
+        },
+        () => t,
+        (ms) => {
+          t += ms;
+          return Promise.resolve();
+        },
+      ),
+    Error,
+    "not stable within 120s",
+  );
 });

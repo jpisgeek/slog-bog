@@ -43,6 +43,7 @@ const install = {
   }],
   items: [],
   installed: [{ updateId: A, revision: 1 }],
+  installedWithErrors: [],
   failed: [{ updateId: B, revision: 1 }],
   notOffered: [{ updateId: C, revision: 1 }],
   error: null,
@@ -222,4 +223,31 @@ Deno.test("a failed final scan is never replaced by an earlier clean one", async
   const j = out.json as any;
   assertEquals(j.after, null);
   assertEquals(j.clean, false);
+});
+
+Deno.test("an update installed with errors is shown and is never clean", async () => {
+  const one = {
+    ...install,
+    approved: [{ updateId: A, revision: 1 }],
+    installed: [],
+    installedWithErrors: [{ updateId: A, revision: 1 }],
+    failed: [],
+    notOffered: [],
+  };
+  const out = await report.execute({
+    workflowName: "w",
+    workflowRunId: "r",
+    workflowStatus: "succeeded",
+    stepExecutions: [
+      step("updatesScan", "updateScan", scan([upd(A, 1, "KB1")], "26100.1")),
+      step("updatesInstall", "updateInstall", one),
+      step("updatesScan", "updateScan", scan([], "26100.2")),
+    ],
+    dataRepository: { getContent: () => Promise.resolve(null) },
+  });
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.installedWithErrors[0].kbs, ["KB1"]);
+  assertEquals(j.clean, false);
+  assertStringIncludes(out.markdown, "Installed with errors");
 });
