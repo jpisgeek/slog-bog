@@ -10,7 +10,7 @@ not a periodic sweep. Lifecycle methods mutate, and each destructive one makes
 the caller name what it is about to destroy. There is no REST or JSON-RPC
 surface for Hyper-V, so PowerShell is the API and SSH is how it is reached.
 
-**Version** `2026.12.12.1` · **License** MIT · **Source**
+**Version** `2026.12.23.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/hyperv
 
 ## Install
@@ -31,6 +31,54 @@ swamp extension pull @jpisgeek/hyperv
 | `timeoutSec` | integer | no       | `30`    | Seconds each SSH call may take, 1 to 3600. Methods with their own timeoutSec use that instead.                              |
 
 ### Methods
+
+#### `updatesScan`
+
+Read-only: list pending software updates (ID, revision, KB, title, severity,
+reboot behaviour), the OS build, last boot time, whether a restart is pending,
+leftover install tasks, and whether a restart would be refused. Changes nothing.
+
+| argument     | type    | required | default | description                                                           |
+| ------------ | ------- | -------- | ------- | --------------------------------------------------------------------- |
+| `timeoutSec` | integer | no       | `300`   | Seconds the scan may take. A search just after boot can take minutes. |
+
+#### `updatesInstall`
+
+Install exactly the named updates, by updateId and revision, as SYSTEM in a
+one-time task, in one SSH connection. Never restarts. An update no longer
+offered, or offered at a new revision, is recorded and skipped. Removes the task
+and its folder afterwards, also after a failure, unless the task still runs.
+
+| argument             | type            | required | default | description                                                                                           |
+| -------------------- | --------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| `updates`            | array of object | yes      |         | The approved updates, exactly as updatesScan lists them in approvable.                                |
+| `updates[].updateId` | string          | yes      |         |                                                                                                       |
+| `updates[].revision` | integer         | yes      |         |                                                                                                       |
+| `timeoutSec`         | integer         | no       | `3600`  | Seconds the one SSH call may take. The install waits on the host for up to this time less 60 seconds. |
+
+#### `restartHost`
+
+Restart the host. Refuses, with nothing changed, unless Windows Boot Manager is
+first in the UEFI boot order (not checked on BIOS), no install task runs, and
+every VM is Off or Saved or named in shutdownVms. Named VMs are shut down
+gracefully first. Returns once the restart is requested; follow with waitHost.
+
+| argument      | type            | required | default | description                                                                                                    |
+| ------------- | --------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------- |
+| `shutdownVms` | array of string | no       | `[]`    | VMs to shut down gracefully before the restart. Any other VM that is not Off or Saved makes the method refuse. |
+| `timeoutSec`  | integer         | no       | `900`   | Seconds the restart call may take, including VM shutdown.                                                      |
+
+#### `waitHost`
+
+Read-only: wait until the host has booted after sinceBootTime, kept the same
+boot time for stableSec, and reports no pending restart. Safe to run again.
+
+| argument        | type    | required | default | description                                                           |
+| --------------- | ------- | -------- | ------- | --------------------------------------------------------------------- |
+| `sinceBootTime` | string  | yes      |         | The boot time before the restart, from restartHost's record.          |
+| `timeoutSec`    | integer | no       | `1800`  |                                                                       |
+| `stableSec`     | integer | no       | `180`   | The boot time must stay the same, with no restart pending, this long. |
+| `pollSec`       | integer | no       | `15`    |                                                                       |
 
 #### `buildWindowsImage`
 
@@ -190,15 +238,19 @@ disks in place and use deleteDisk on its child.
 
 ### Data written
 
-| resource     | lifetime | fields                                                                                                                                                  | description                                                                                               |
-| ------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `image`      | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                               | Windows golden image metadata.                                                                            |
-| `exec`       | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                           | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
-| `diskDelete` | infinite | `path`, `vhdType`, `parentPath`                                                                                                                         | Verified removal of one virtual disk.                                                                     |
-| `vmHost`     | infinite | `name`, `logicalProcessorCount`, `memoryCapacityBytes`, `virtualMachinePath`, `vmCount`, `switchCount`                                                  | The Hyper-V host itself: capacity and where it keeps VMs.                                                 |
-| `vm`         | infinite | `name`, `state`, `status`, `generation`, `cpuCount`, `memoryAssignedBytes`, `uptimeSeconds`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs` | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
-| `checkpoint` | infinite | `vmName`, `name`, `checkpointType`, `createdAt`, `parentName`                                                                                           | One record per checkpoint. createdAt is normalised to ISO-8601 from the /Date(ms)/ form PowerShell emits. |
-| `vmSwitch`   | infinite | `name`, `switchType`                                                                                                                                    | One record per virtual switch, with its type resolved from the numeric form PowerShell returns.           |
+| resource        | lifetime | fields                                                                                                                                                                                   | description                                                                                               |
+| --------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `updateScan`    | infinite | `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                   | Pending software updates and host restart facts, from updatesScan.                                        |
+| `updateInstall` | infinite | `installedAt`, `approved`, `items`, `installed`, `failed`, `notOffered`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete` | Each approved update's outcome, from updatesInstall.                                                      |
+| `hostRestart`   | infinite | `requestedAt`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                           | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
+| `hostBoot`      | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                        | Proof of a stable boot after a restart, from waitHost.                                                    |
+| `image`         | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                | Windows golden image metadata.                                                                            |
+| `exec`          | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                            | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
+| `diskDelete`    | infinite | `path`, `vhdType`, `parentPath`                                                                                                                                                          | Verified removal of one virtual disk.                                                                     |
+| `vmHost`        | infinite | `name`, `logicalProcessorCount`, `memoryCapacityBytes`, `virtualMachinePath`, `vmCount`, `switchCount`                                                                                   | The Hyper-V host itself: capacity and where it keeps VMs.                                                 |
+| `vm`            | infinite | `name`, `state`, `status`, `generation`, `cpuCount`, `memoryAssignedBytes`, `uptimeSeconds`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`                                  | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
+| `checkpoint`    | infinite | `vmName`, `name`, `checkpointType`, `createdAt`, `parentName`                                                                                                                            | One record per checkpoint. createdAt is normalised to ISO-8601 from the /Date(ms)/ form PowerShell emits. |
+| `vmSwitch`      | infinite | `name`, `switchType`                                                                                                                                                                     | One record per virtual switch, with its type resolved from the numeric form PowerShell returns.           |
 
 ## Example
 
@@ -212,6 +264,32 @@ globalArguments:
 ```
 
 ## Caveats
+
+**Windows updates (2026.12.23.1).** Four methods patch the Hyper-V host:
+
+1. `updatesScan` is read-only. It lists pending software updates (no drivers)
+   with their `updateId`, `revision`, KB, title, severity and reboot behaviour,
+   and the OS build, last boot time and any pending restart. It also reports
+   leftover install tasks and whether `restartHost` would refuse. Its
+   `approvable` list is the input for `updatesInstall`. A search just after boot
+   can take minutes.
+2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it is
+   given, as SYSTEM in a one-time scheduled task. The task's script is in its
+   own arguments, so SYSTEM runs no file. Its result goes to a new folder that
+   only SYSTEM and Administrators can use. It never restarts. An update that is
+   no longer offered, or offered at another revision, is recorded (`notOffered`)
+   and skipped. It uses one SSH connection for the whole install, so a
+   short-lived agent key is enough. The task and folder are removed afterwards,
+   also after a failure; a task that still runs at the time limit is left alone,
+   and the next install removes it once it has stopped.
+3. `restartHost` refuses, with nothing changed, unless Windows Boot Manager is
+   first in the UEFI boot order with no one-time boot sequence (not checked on a
+   BIOS host), no install task runs, and every VM is Off or Saved or named in
+   `shutdownVms`. It shuts the named VMs down gracefully and does not start them
+   again.
+4. `waitHost` is read-only. After a restart, Windows can restart a second time,
+   so it waits until the boot time is newer than `sinceBootTime`, stays the same
+   for `stableSec`, and no restart is pending.
 
 **Change notes (2026.12.04.1, breaking).**
 

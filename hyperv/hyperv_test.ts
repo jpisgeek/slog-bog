@@ -1049,7 +1049,11 @@ Deno.test("nothing past the point of no return may throw", async () => {
     new URL("./hyperv.ts", import.meta.url),
   );
   const removal = src.indexOf("Remove-VM -VM $vm -Force");
-  const after = src.slice(removal);
+  // Up to the update section, which has its own scripts and no Remove-VM.
+  const after = src.slice(
+    removal,
+    src.indexOf("// Windows updates and host restart"),
+  );
   const loop = after.indexOf("for ($i = 0; $i -lt $disks.Count");
   assertEquals(loop > 0, true);
   // The ownership re-check inside the loop must be wrapped.
@@ -1284,7 +1288,11 @@ Deno.test("no bare Test-Path survives after the point of no return", async () =>
   );
   const removal = src.indexOf("Remove-VM -VM $vm -Force");
   assertEquals(removal > 0, true);
-  const after = src.slice(removal);
+  // Up to the update section, which has its own scripts and no Remove-VM.
+  const after = src.slice(
+    removal,
+    src.indexOf("// Windows updates and host restart"),
+  );
   // Every Test-Path after the removal must sit inside a try. Comment lines
   // are skipped -- the point is what executes, not what is described.
   for (const line of after.split("\n")) {

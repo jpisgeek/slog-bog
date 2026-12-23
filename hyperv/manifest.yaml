@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@jpisgeek/hyperv"
-version: 2026.12.12.1
+version: 2026.12.23.1
 license: MIT
 description: >
   Read a Hyper-V host over SSH and act on its VMs. Collection is read-only:
@@ -14,7 +14,10 @@ description: >
   of succeeding against the wrong machine. There is no REST surface for
   Hyper-V, so PowerShell is the API and SSH is how it is reached; commands go
   as base64 UTF-16LE because the Windows sshd's default shell is cmd.exe and
-  mangles quoting twice before PowerShell sees it.
+  mangles quoting twice before PowerShell sees it. Windows updates: a
+  read-only scan, an install of exactly the named updates that never
+  restarts, a guarded host restart that checks the UEFI boot order, and a
+  read-only wait for a stable boot.
 repository: https://github.com/jpisgeek/slog-bog/tree/main/hyperv
 paths:
   base: manifest
@@ -24,7 +27,8 @@ workflows: []
 vaults: []
 drivers: []
 datastores: []
-reports: []
+reports:
+  - windows_updates_report.ts
 additionalFiles:
   - README.md
   - LICENSE
@@ -37,4 +41,5 @@ labels:
   - windows
   - vm
   - checkpoint
+  - windows-update
 dependencies: []

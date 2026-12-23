@@ -1,0 +1,108 @@
+import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
+import { report } from "./windows_updates_report.ts";
+
+const A = "0b8b1e4c-1d2e-4f3a-9b8c-7d6e5f4a3b2c";
+const B = "1c9c2f5d-2e3f-4a4b-8c9d-8e7f6a5b4c3d";
+const C = "2d0d3a6e-3f4a-4b5c-9d0e-9f8a7b6c5d4e";
+
+const upd = (updateId: string, revision: number, kb: string) => ({
+  updateId,
+  revision,
+  title: `Update ${kb}`,
+  kbs: [kb],
+  severity: null,
+  rebootBehavior: "always",
+  eulaAccepted: true,
+  maxDownloadBytes: 1,
+});
+const scan = (updates: ReturnType<typeof upd>[], build: string) => ({
+  scannedAt: "2026-12-23T10:00:00Z",
+  osBuild: build,
+  lastBootTime: "2026-12-23T09:00:00Z",
+  restartPending: false,
+  restartPendingDetail: {
+    componentServicing: false,
+    windowsUpdate: false,
+    updateAgent: null,
+  },
+  pendingCount: updates.length,
+  updates,
+  approvable: updates.map((u) => ({
+    updateId: u.updateId,
+    revision: u.revision,
+  })),
+  leftovers: [],
+  restartCheck: { bootOrder: "windowsFirst", vmsNotOff: [] },
+});
+const install = {
+  installedAt: "2026-12-23T10:20:00Z",
+  approved: [{ updateId: A, revision: 1 }, { updateId: B, revision: 1 }, {
+    updateId: C,
+    revision: 1,
+  }],
+  items: [],
+  installed: [{ updateId: A, revision: 1 }],
+  failed: [{ updateId: B, revision: 1 }],
+  notOffered: [{ updateId: C, revision: 1 }],
+  error: null,
+  hresult: null,
+  rebootRequired: true,
+  restartPending: true,
+  osBuild: "26100.1",
+  lastBootTime: "2026-12-23T09:00:00Z",
+  cleaned: [],
+  cleanupComplete: true,
+};
+
+const step = (
+  methodName: string,
+  specName: string,
+  attributes: Record<string, unknown>,
+) => ({
+  stepName: methodName,
+  modelType: "@jpisgeek/hyperv",
+  modelId: "m1",
+  methodName,
+  status: "succeeded",
+  dataHandles: [{ name: specName, specName, version: 1, attributes }],
+});
+
+Deno.test("the report lists pending, installed, failed, not offered and left", async () => {
+  const before = scan(
+    [upd(A, 1, "KB1"), upd(B, 1, "KB2"), upd(C, 1, "KB3")],
+    "26100.1",
+  );
+  const after = scan([upd(B, 1, "KB2")], "26100.2");
+  const out = await report.execute({
+    workflowName: "w",
+    workflowRunId: "r",
+    workflowStatus: "failed",
+    stepExecutions: [
+      step("updatesScan", "updateScan", before),
+      step("updatesInstall", "updateInstall", install),
+      step("updatesScan", "updateScan", after),
+    ],
+    dataRepository: { getContent: () => Promise.resolve(null) },
+  });
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.before.pending.length, 3);
+  assertEquals(j.installed[0].kbs, ["KB1"]);
+  assertEquals(j.failed[0].kbs, ["KB2"]);
+  assertEquals(j.notOffered[0].kbs, ["KB3"]);
+  assertEquals(j.after.leftApproved[0].kbs, ["KB2"]);
+  assertEquals(j.clean, false);
+  assertStringIncludes(out.markdown, "Result: NOT clean");
+});
+
+Deno.test("a record of the wrong shape is ignored, not reported as data", async () => {
+  const out = await report.execute({
+    workflowName: "w",
+    workflowRunId: "r",
+    workflowStatus: "succeeded",
+    stepExecutions: [step("updatesScan", "updateScan", { nope: 1 })],
+    dataRepository: { getContent: () => Promise.resolve(null) },
+  });
+  // deno-lint-ignore no-explicit-any
+  assert((out.json as any).before === null);
+});

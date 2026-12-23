@@ -1,0 +1,738 @@
+/**
+ * Windows updates and host restart: the guards that must hold without a host.
+ *
+ * - updatesScan changes nothing.
+ * - updatesInstall installs only the approved {updateId, revision} pairs, as
+ *   SYSTEM, from a script in the task's own arguments, with results in a new
+ *   folder that only SYSTEM and Administrators can use. It never restarts,
+ *   and it cleans up after a failure.
+ * - restartHost refuses before any change unless the boot order, the install
+ *   task and every VM allow it.
+ * - waitHost is done only after a new boot that stays the same, with no
+ *   restart pending, also when Windows restarts a second time.
+ */
+import {
+  assert,
+  assertEquals,
+  assertFalse,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "jsr:@std/assert@1";
+import {
+  blockingVms,
+  checkInstallResult,
+  classifyRemote,
+  INSTALL_OUTCOMES,
+  installRequest,
+  InstallScript,
+  installTaskName,
+  judgeBootOrder,
+  model,
+  observeBoot,
+  PollTransportError,
+  renderInstallTaskScript,
+  restartRefusal,
+  RestartScript,
+  ScanScript,
+  shapeScanRecord,
+  startBootWait,
+  summariseInstall,
+  UPDATE_FUNCTIONS,
+  UPDATE_REFUSALS,
+  UpdatesInstallArgsSchema,
+  waitForStableBoot,
+  WINDOWS_BOOT_MANAGER,
+} from "./hyperv.ts";
+
+const ID_A = "0b8b1e4c-1d2e-4f3a-9b8c-7d6e5f4a3b2c";
+const ID_B = "1c9c2f5d-2e3f-4a4b-8c9d-8e7f6a5b4c3d";
+const OTHER = "{11111111-2222-3333-4444-555555555555}";
+const TASK = "swamp-hyperv-updates-0123456789abcdef0123456789abcdef";
+
+const order = (o: Partial<Parameters<typeof judgeBootOrder>[0]>) =>
+  ({
+    firmwareType: 2,
+    displayOrder: [WINDOWS_BOOT_MANAGER, OTHER],
+    bootSequence: [],
+    error: null,
+    ...o,
+  }) as Parameters<typeof judgeBootOrder>[0];
+
+/** Strip PowerShell comment lines, so a test reads only what executes. */
+function code(script: string): string {
+  return script.split("\n").filter((l) => !l.trim().startsWith("#")).join(
+    "\n",
+  );
+}
+
+// --- boot order --------------------------------------------------------------
+
+Deno.test("boot order: Windows Boot Manager first passes on UEFI", () => {
+  assertEquals(judgeBootOrder(order({})), "windowsFirst");
+  assertEquals(
+    judgeBootOrder(
+      order({ displayOrder: [WINDOWS_BOOT_MANAGER.toUpperCase()] }),
+    ),
+    "windowsFirst",
+  );
+});
+
+Deno.test("boot order: another entry first, as for Proxmox, refuses", () => {
+  assertEquals(
+    judgeBootOrder(order({ displayOrder: [OTHER, WINDOWS_BOOT_MANAGER] })),
+    "otherFirst",
+  );
+  assertEquals(judgeBootOrder(order({ displayOrder: [] })), "otherFirst");
+});
+
+Deno.test("boot order: a one-time boot sequence elsewhere refuses", () => {
+  assertEquals(
+    judgeBootOrder(order({ bootSequence: [OTHER] })),
+    "bootSequenceSet",
+  );
+  assertEquals(
+    judgeBootOrder(order({ bootSequence: [WINDOWS_BOOT_MANAGER] })),
+    "windowsFirst",
+  );
+});
+
+Deno.test("boot order: a BIOS host is not checked; an unreadable one refuses", () => {
+  assertEquals(
+    judgeBootOrder(order({ firmwareType: 1, displayOrder: null })),
+    "notChecked",
+  );
+  assertEquals(
+    judgeBootOrder(order({ error: "unreadable", displayOrder: null })),
+    "unreadable",
+  );
+  // The firmware type itself unreadable: the host may be UEFI.
+  assertEquals(
+    judgeBootOrder(
+      order({ firmwareType: null, error: "unreadable", displayOrder: null }),
+    ),
+    "unreadable",
+  );
+});
+
+Deno.test("boot order is read through the BCD WMI provider, not localised bcdedit text", () => {
+  assertStringIncludes(UPDATE_FUNCTIONS, "root\\wmi:BcdStore");
+  assertStringIncludes(UPDATE_FUNCTIONS, "GetElement(0x24000001)");
+  assertStringIncludes(UPDATE_FUNCTIONS, "GetElement(0x24000002)");
+  assertFalse(UPDATE_FUNCTIONS.includes("bcdedit"));
+});
+
+// --- VM states ---------------------------------------------------------------
+
+Deno.test("each VM state other than Off and Saved blocks, unless named and Running", () => {
+  const vms = [
+    { name: "off", state: "Off" },
+    { name: "saved", state: "Saved" },
+    { name: "run", state: "Running" },
+    { name: "paused", state: "Paused" },
+    { name: "starting", state: "Starting" },
+    { name: "other", state: "Other" },
+  ];
+  assertEquals(blockingVms(vms, []), ["run", "paused", "starting", "other"]);
+  assertEquals(
+    blockingVms(vms, ["RUN", "paused", "starting"]),
+    ["paused", "starting", "other"],
+  );
+});
+
+const PRE = {
+  host: {
+    osBuild: "26100.1",
+    lastBootTime: "2026-12-23T10:00:00Z",
+    restartPending: {
+      componentServicing: false,
+      windowsUpdate: false,
+      updateAgent: null,
+    },
+  },
+  bootOrder: order({}),
+  vms: [{ name: "vm1", state: "Running" }],
+  installRunning: false,
+};
+
+Deno.test("restartHost refusals: boot order, install task, missing and running VMs", () => {
+  assertEquals(restartRefusal(PRE, ["vm1"]), null);
+  assertStringIncludes(restartRefusal(PRE, [])!, "vm1");
+  assertStringIncludes(
+    restartRefusal(PRE, ["vm1", "ghost"])!,
+    "does not have: ghost",
+  );
+  assertStringIncludes(
+    restartRefusal({ ...PRE, installRunning: true }, ["vm1"])!,
+    "install task",
+  );
+  assertStringIncludes(
+    restartRefusal(
+      { ...PRE, bootOrder: order({ displayOrder: [OTHER] }) },
+      ["vm1"],
+    )!,
+    "otherFirst",
+  );
+  assertEquals(
+    restartRefusal(
+      { ...PRE, bootOrder: order({ firmwareType: 1, displayOrder: null }) },
+      ["vm1"],
+    ),
+    null,
+  );
+});
+
+Deno.test("the restart script checks everything again before it stops a VM", () => {
+  const s = code(RestartScript);
+  const at = (t: string) => {
+    const i = s.indexOf(t);
+    assert(i > 0, t);
+    return i;
+  };
+  const boot = at('throw "hyperv-updates:boot-order-changed"');
+  const install = at('throw "hyperv-updates:install-running"');
+  const notOff = at('throw "hyperv-updates:vm-not-off"');
+  const stop = at("Stop-VM -VM $vm");
+  const verify = at('throw "hyperv-updates:vm-stop-failed"');
+  const restart = at("shutdown.exe /r /t 20");
+  assert(boot < install && install < notOff && notOff < stop);
+  assert(stop < verify && verify < restart);
+  // Graceful only: no power cut, and no restart command but the one.
+  assertFalse(/Stop-VM[^\n]*-(TurnOff|Force)/.test(s));
+  assertFalse(s.includes("Restart-Computer"));
+});
+
+// --- updatesScan -------------------------------------------------------------
+
+const MUTATING_CMDLETS = [
+  "Unregister-ScheduledTask",
+  "Register-ScheduledTask",
+  "Start-ScheduledTask",
+  "Remove-Item",
+  "New-Item",
+  "Set-Acl",
+  "CreateDirectory",
+  "AcceptEula",
+  "CreateUpdateInstaller",
+  "CreateUpdateDownloader",
+  "shutdown.exe",
+  "Stop-VM",
+  "Set-ItemProperty",
+];
+
+Deno.test("updatesScan changes nothing: no mutating call in its script", () => {
+  for (const verb of MUTATING_CMDLETS) {
+    assertFalse(ScanScript.includes(verb), verb);
+  }
+});
+
+Deno.test("scan record: approvable is the ID and revision list, with restart facts", () => {
+  const rec = shapeScanRecord({
+    host: {
+      ...PRE.host,
+      restartPending: {
+        componentServicing: false,
+        windowsUpdate: true,
+        updateAgent: null,
+      },
+    },
+    updates: [{
+      updateId: ID_A,
+      revision: 200,
+      title: "Security Intelligence Update",
+      kbs: ["KB2267602"],
+      severity: null,
+      rebootBehavior: 0,
+      eulaAccepted: true,
+      maxDownloadBytes: 10,
+    }],
+    leftovers: [{ kind: "task", name: TASK, state: "Ready" }],
+    bootOrder: order({ displayOrder: [OTHER] }),
+    vms: [{ name: "vm1", state: "Running" }],
+  }, "2026-12-23T11:00:00Z");
+  assertEquals(rec.approvable, [{ updateId: ID_A, revision: 200 }]);
+  assertEquals(rec.updates[0].rebootBehavior, "never");
+  assertEquals(rec.restartPending, true);
+  assertEquals(rec.restartCheck, {
+    bootOrder: "otherFirst",
+    vmsNotOff: ["vm1"],
+  });
+  assertEquals(rec.leftovers.length, 1);
+});
+
+// --- updatesInstall: arguments and the SYSTEM task ---------------------------
+
+Deno.test("install arguments name updates by GUID and revision, each once", () => {
+  const ok = UpdatesInstallArgsSchema.parse({
+    updates: [{ updateId: ID_A, revision: 1 }],
+  });
+  assertEquals(ok.timeoutSec, 3600);
+  for (
+    const bad of [
+      { updates: [] },
+      { updates: [{ updateId: "KB5000001", revision: 1 }] },
+      { updates: [{ updateId: ID_A.toUpperCase(), revision: 1 }] },
+      { updates: [{ updateId: ID_A }] },
+      { updates: [{ updateId: ID_A, revision: 1, kb: "KB1" }] },
+      {
+        updates: [{ updateId: ID_A, revision: 1 }, {
+          updateId: ID_A,
+          revision: 2,
+        }],
+      },
+      { updates: [{ updateId: `${ID_A}'; Remove-Item C:\\`, revision: 1 }] },
+    ]
+  ) {
+    assertThrows(() => UpdatesInstallArgsSchema.parse(bad));
+  }
+});
+
+Deno.test("task names are the prefix and 128 random bits", () => {
+  const a = installTaskName();
+  assert(/^swamp-hyperv-updates-[0-9a-f]{32}$/.test(a));
+  assert(a !== installTaskName());
+});
+
+Deno.test("the SYSTEM script holds only the approved pairs and never restarts", () => {
+  const s = renderInstallTaskScript(TASK, [
+    { updateId: ID_A, revision: 3 },
+    { updateId: ID_B, revision: 0 },
+  ]);
+  assertStringIncludes(
+    s,
+    `$approved = @(@{ id = '${ID_A}'; rev = 3 }, @{ id = '${ID_B}'; rev = 0 })`,
+  );
+  assertStringIncludes(s, `Join-Path $env:ProgramData '${TASK}'`);
+  for (const bad of ["shutdown", "Restart-Computer", "Stop-Computer"]) {
+    assertFalse(s.includes(bad), bad);
+  }
+  // A new revision is skipped, never installed in place of the approved one.
+  const revCheck = s.indexOf("$item.outcome = 'revisionChanged'; continue");
+  const eula = s.indexOf("$u.AcceptEula()");
+  const add = s.indexOf("[void]$selected.Add($u)");
+  assert(revCheck > 0 && revCheck < eula && eula < add);
+  // The result appears whole or not at all.
+  assert(
+    s.indexOf("WriteAllText($tmp") < s.indexOf("Move-Item -LiteralPath $tmp"),
+  );
+  assertThrows(() => renderInstallTaskScript("swamp-hyperv-updates-x", []));
+  assertThrows(() =>
+    renderInstallTaskScript("../../evil", [{ updateId: ID_A, revision: 1 }])
+  );
+});
+
+Deno.test("the task runs the script from its arguments, not from a file", () => {
+  const req = installRequest(
+    { updates: [{ updateId: ID_A, revision: 3 }], timeoutSec: 1800 },
+    TASK,
+  );
+  const data = req.data as Record<string, unknown>;
+  assertEquals(data.taskName, TASK);
+  assertEquals(data.waitSec, 1740);
+  const bytes = Uint8Array.from(
+    atob(data.taskCommand as string),
+    (c) => c.charCodeAt(0),
+  );
+  const decoded = new TextDecoder("utf-16le").decode(bytes);
+  assertEquals(
+    decoded,
+    renderInstallTaskScript(TASK, [{ updateId: ID_A, revision: 3 }]),
+  );
+  assertStringIncludes(
+    InstallScript,
+    "-Argument ('-NoProfile -NonInteractive -EncodedCommand ' + $Data.taskCommand)",
+  );
+  assertStringIncludes(InstallScript, "-UserId 'S-1-5-18'");
+  assertFalse(/-File\b/.test(InstallScript));
+  assertFalse(/\.ps1\b/.test(InstallScript));
+});
+
+Deno.test("the work folder is new and only SYSTEM and Administrators can use it", () => {
+  const s = code(InstallScript);
+  const exists = s.indexOf('throw "hyperv-updates:work-folder-exists"');
+  const create = s.indexOf(
+    "[IO.Directory]::CreateDirectory($folder, $security)",
+  );
+  const register = s.indexOf("Register-ScheduledTask");
+  assert(exists > 0 && exists < create && create < register);
+  // Inheritance off, nothing kept from ProgramData, two allow rules only.
+  assertStringIncludes(s, "$security.SetAccessRuleProtection($true, $false)");
+  assertStringIncludes(s, "foreach ($sid in @($system, $admins))");
+  assertStringIncludes(s, "'S-1-5-18'");
+  assertStringIncludes(s, "'S-1-5-32-544'");
+  // Read back after creation and refused unless exactly those two.
+  const check = s.indexOf("($granted -join ',') -cne 'S-1-5-18,S-1-5-32-544'");
+  assert(check > create && check < register);
+  assertStringIncludes(s, "-not $acl.AreAccessRulesProtected");
+  assertStringIncludes(s, "$denies.Count -ne 0");
+});
+
+Deno.test("cleanup runs after a failure, never removes a running task, never recurses", () => {
+  const s = code(InstallScript);
+  // A running leftover refuses before any leftover is removed.
+  const running = s.indexOf('throw "hyperv-updates:install-running"');
+  assert(running > 0 && running < s.indexOf("Unregister-ScheduledTask"));
+  const fin = s.slice(s.indexOf("} finally {"));
+  assertStringIncludes(fin, "if (-not $stillRunning)");
+  assertStringIncludes(
+    fin,
+    "Unregister-ScheduledTask -TaskName $Data.taskName",
+  );
+  assertStringIncludes(fin, "Remove-WorkFolder $folder");
+  assertFalse(/-Recurse/.test(s));
+  // Only the two known file names, and no link, are removed from a folder.
+  assertStringIncludes(s, "($f.Name -cnotin @('result.json', 'result.tmp'))");
+  assertStringIncludes(s, "[IO.FileAttributes]::ReparsePoint");
+});
+
+Deno.test("every refusal the update scripts throw is a known class", () => {
+  for (const script of [ScanScript, InstallScript, RestartScript]) {
+    for (const m of script.matchAll(/throw "hyperv-updates:([a-z-]+)"/g)) {
+      assert((UPDATE_REFUSALS as readonly string[]).includes(m[1]), m[1]);
+      assertEquals(classifyRemote(`... hyperv-updates:${m[1]} ...`), m[1]);
+    }
+    // No other literal throw leaves these scripts.
+    for (const m of script.matchAll(/\bthrow "([^"]*)"/g)) {
+      assert(m[1].startsWith("hyperv-updates:"), m[1]);
+    }
+  }
+});
+
+// --- updatesInstall: results -------------------------------------------------
+
+const item = (
+  updateId: string,
+  outcome: typeof INSTALL_OUTCOMES[number],
+  revision = 1,
+) => ({
+  updateId,
+  revision,
+  outcome,
+  offeredRevision: revision,
+  resultCode: null,
+  hresult: null,
+  rebootRequired: false,
+});
+
+Deno.test("results must list exactly the approved pairs", () => {
+  const approved = [{ updateId: ID_A, revision: 1 }];
+  const ok = JSON.stringify({
+    error: null,
+    hresult: null,
+    rebootRequired: false,
+    items: [item(ID_A, "notOffered")],
+  });
+  assertEquals(checkInstallResult(approved, ok).items.length, 1);
+  for (
+    const items of [
+      [],
+      [item(ID_B, "installed")],
+      [item(ID_A, "installed", 2)],
+      [item(ID_A, "installed"), item(ID_B, "installed")],
+    ]
+  ) {
+    assertThrows(
+      () =>
+        checkInstallResult(
+          approved,
+          JSON.stringify({
+            error: null,
+            hresult: null,
+            rebootRequired: false,
+            items,
+          }),
+        ),
+      Error,
+      "exactly the approved updates",
+    );
+  }
+  assertThrows(() => checkInstallResult(approved, "not json"));
+});
+
+Deno.test("not offered is not a failure; an update left selected is", () => {
+  const s = summariseInstall([
+    item(ID_A, "installed"),
+    item(ID_B, "notOffered"),
+    item("2d0d3a6e-3f4a-4b5c-9d0e-9f8a7b6c5d4e", "revisionChanged"),
+    item("3e1e4b7f-4a5b-4c6d-8e1f-0a9b8c7d6e5f", "selected"),
+    item("4f2f5c8a-5b6c-4d7e-9f2a-1b0c9d8e7f6a", "aborted"),
+  ]);
+  assertEquals(s.installed.length, 1);
+  assertEquals(s.notOffered.length, 2);
+  assertEquals(s.failed.length, 2);
+});
+
+// --- updatesInstall: the method ----------------------------------------------
+
+const GLOBAL = { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 };
+const HOST = PRE.host;
+
+async function runInstall(reply: unknown, written: unknown[]) {
+  const real = Deno.Command;
+  // deno-lint-ignore no-explicit-any
+  (Deno as any).Command = class {
+    spawn() {
+      return {
+        stdout: new Blob([JSON.stringify(reply)]).stream(),
+        stderr: new Blob([]).stream(),
+        status: Promise.resolve({ code: 0, success: true, signal: null }),
+        stdin: new WritableStream<Uint8Array>(),
+        kill() {},
+      };
+    }
+  };
+  try {
+    // deno-lint-ignore no-explicit-any
+    await (model.methods.updatesInstall.execute as any)(
+      { updates: [{ updateId: ID_A, revision: 1 }], timeoutSec: 3600 },
+      {
+        globalArgs: GLOBAL,
+        signal: new AbortController().signal,
+        logger: { info() {}, warning() {} },
+        writeResource: (_s: string, _i: string, d: unknown) => {
+          written.push(d);
+          return Promise.resolve({});
+        },
+      },
+    );
+  } finally {
+    // deno-lint-ignore no-explicit-any
+    (Deno as any).Command = real;
+  }
+}
+
+const DONE_REPLY = (result: unknown, acl = ["S-1-5-18", "S-1-5-32-544"]) => ({
+  stillRunning: false,
+  resultJson: JSON.stringify(result),
+  host: HOST,
+  cleaned: [],
+  cleanupComplete: true,
+  workFolderAcl: acl,
+});
+
+Deno.test("an install that still runs is reported and nothing is recorded", async () => {
+  const written: unknown[] = [];
+  await assertRejects(
+    () => runInstall({ stillRunning: true, taskName: TASK }, written),
+    Error,
+    "install-still-running",
+  );
+  assertEquals(written.length, 0);
+});
+
+Deno.test("a failed install is recorded first, then reported", async () => {
+  const written: unknown[] = [];
+  await assertRejects(
+    () =>
+      runInstall(
+        DONE_REPLY({
+          error: "install-failed",
+          hresult: -2145124329,
+          rebootRequired: false,
+          items: [item(ID_A, "selected")],
+        }),
+        written,
+      ),
+    Error,
+    "the install failed on the host",
+  );
+  assertEquals(written.length, 1);
+  // deno-lint-ignore no-explicit-any
+  assertEquals((written[0] as any).failed, [{ updateId: ID_A, revision: 1 }]);
+});
+
+Deno.test("a wrong work folder access list fails without a record", async () => {
+  const written: unknown[] = [];
+  await assertRejects(
+    () =>
+      runInstall(
+        DONE_REPLY(
+          {
+            error: null,
+            hresult: null,
+            rebootRequired: false,
+            items: [item(ID_A, "installed")],
+          },
+          ["S-1-5-18", "S-1-5-32-544", "S-1-5-32-545"],
+        ),
+        written,
+      ),
+    Error,
+    "access list",
+  );
+  assertEquals(written.length, 0);
+});
+
+Deno.test("a reboot need from the installer marks a restart pending", async () => {
+  const written: unknown[] = [];
+  await runInstall(
+    DONE_REPLY({
+      error: null,
+      hresult: null,
+      rebootRequired: true,
+      items: [item(ID_A, "installed")],
+    }),
+    written,
+  );
+  // deno-lint-ignore no-explicit-any
+  const rec = written[0] as any;
+  assertEquals(rec.restartPending, true);
+  assertEquals(rec.installed, [{ updateId: ID_A, revision: 1 }]);
+});
+
+// --- waitHost ----------------------------------------------------------------
+
+const SINCE = "2026-12-23T10:00:00Z";
+const state = (lastBootTime: string, pending = false) => ({
+  osBuild: "26100.2",
+  lastBootTime,
+  restartPending: {
+    componentServicing: pending,
+    windowsUpdate: false,
+    updateAgent: false,
+  },
+});
+
+/** Run the wait against a script of poll results, on a fake clock. */
+async function waitWith(
+  polls: (ReturnType<typeof state> | Error)[],
+  args: Partial<Parameters<typeof waitForStableBoot>[0]> = {},
+) {
+  let t = 0;
+  let i = 0;
+  return await waitForStableBoot(
+    {
+      sinceBootTime: SINCE,
+      timeoutSec: 1800,
+      stableSec: 180,
+      pollSec: 15,
+      ...args,
+    },
+    () => {
+      const p = polls[Math.min(i++, polls.length - 1)];
+      return p instanceof Error ? Promise.reject(p) : Promise.resolve(p);
+    },
+    () => t,
+    (ms) => {
+      t += ms;
+      return Promise.resolve();
+    },
+  );
+}
+
+Deno.test("the old boot time is never taken as the new boot", async () => {
+  await assertRejects(
+    () => waitWith([state(SINCE), state("2026-12-23T10:00:20Z")]),
+    Error,
+    "new boots seen: 0",
+  );
+});
+
+Deno.test("a second restart by Windows is waited out", async () => {
+  const down = new PollTransportError("connection-failed");
+  const first = state("2026-12-23T10:03:00Z");
+  const second = state("2026-12-23T10:05:30Z");
+  const polls = [
+    state(SINCE),
+    down,
+    first,
+    first,
+    first,
+    first,
+    first,
+    first,
+    down,
+    down,
+    ...Array(20).fill(second),
+  ];
+  const { wait, last } = await waitWith(polls);
+  assertEquals(wait.boots, 2);
+  assertEquals(last.lastBootTime, second.lastBootTime);
+});
+
+Deno.test("a pending restart or a failed poll starts the stable window again", () => {
+  let w = startBootWait(SINCE);
+  const boot = "2026-12-23T10:05:00Z";
+  const step = (o: Parameters<typeof observeBoot>[1]) => {
+    const r = observeBoot(w, o, 60);
+    w = r.wait;
+    return r.done;
+  };
+  assertFalse(step({ at: 0, ok: true, bootTime: boot, restartPending: false }));
+  assertFalse(
+    step({ at: 50_000, ok: true, bootTime: boot, restartPending: true }),
+  );
+  assertFalse(
+    step({ at: 60_000, ok: true, bootTime: boot, restartPending: false }),
+  );
+  assertFalse(step({ at: 100_000, ok: false }));
+  assertFalse(
+    step({ at: 110_000, ok: true, bootTime: boot, restartPending: false }),
+  );
+  assert(
+    step({ at: 170_000, ok: true, bootTime: boot, restartPending: false }),
+  );
+  assertEquals(w.boots, 1);
+});
+
+Deno.test("a boot time that moves by a second is the same boot", () => {
+  let w = startBootWait(SINCE);
+  w = observeBoot(w, {
+    at: 0,
+    ok: true,
+    bootTime: "2026-12-23T10:05:00Z",
+    restartPending: false,
+  }, 30).wait;
+  const r = observeBoot(w, {
+    at: 30_000,
+    ok: true,
+    bootTime: "2026-12-23T10:05:01Z",
+    restartPending: false,
+  }, 30);
+  assert(r.done);
+  assertEquals(r.wait.boots, 1);
+});
+
+Deno.test("an expired key or changed host key stops the wait at once", async () => {
+  await assertRejects(
+    () =>
+      waitWith([
+        new PollTransportError(
+          "powershell over ssh failed (exit 255): permission-denied",
+        ),
+      ]),
+    Error,
+    "waitHost stopped: permission-denied",
+  );
+  await assertRejects(
+    () => waitWith([new PollTransportError("x host-key-refused")]),
+    Error,
+    "host-key-refused",
+  );
+});
+
+Deno.test("a reply of the wrong shape fails; it is not taken as the host being down", async () => {
+  await assertRejects(
+    () =>
+      waitWith([
+        new Error(
+          "waitHost reply from the host did not match the expected shape",
+        ),
+      ]),
+    Error,
+    "did not match the expected shape",
+  );
+});
+
+Deno.test("the new methods are wired, and only install and restart mutate", () => {
+  for (
+    const m of ["updatesScan", "updatesInstall", "restartHost", "waitHost"]
+  ) {
+    assert(m in model.methods, m);
+  }
+  const live = model.checks["host-answers"].appliesTo as readonly string[];
+  assert(live.includes("updatesInstall"));
+  assert(live.includes("restartHost"));
+  assertFalse(live.includes("updatesScan"));
+  assertFalse(live.includes("waitHost"));
+});

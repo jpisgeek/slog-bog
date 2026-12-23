@@ -18,6 +18,33 @@ example: |
     port: 22
     timeoutSec: 30
 caveats: |
+  **Windows updates (2026.12.23.1).** Four methods patch the Hyper-V host:
+
+  1. `updatesScan` is read-only. It lists pending software updates (no
+     drivers) with their `updateId`, `revision`, KB, title, severity and
+     reboot behaviour, and the OS build, last boot time and any pending
+     restart. It also reports leftover install tasks and whether
+     `restartHost` would refuse. Its `approvable` list is the input for
+     `updatesInstall`. A search just after boot can take minutes.
+  2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it
+     is given, as SYSTEM in a one-time scheduled task. The task's script is
+     in its own arguments, so SYSTEM runs no file. Its result goes to a new
+     folder that only SYSTEM and Administrators can use. It never restarts.
+     An update that is no longer offered, or offered at another revision, is
+     recorded (`notOffered`) and skipped. It uses one SSH connection for the
+     whole install, so a short-lived agent key is enough. The task and folder
+     are removed afterwards, also after a failure; a task that still runs at
+     the time limit is left alone, and the next install removes it once it
+     has stopped.
+  3. `restartHost` refuses, with nothing changed, unless Windows Boot
+     Manager is first in the UEFI boot order with no one-time boot sequence
+     (not checked on a BIOS host), no install task runs, and every VM is Off
+     or Saved or named in `shutdownVms`. It shuts the named VMs down
+     gracefully and does not start them again.
+  4. `waitHost` is read-only. After a restart, Windows can restart a second
+     time, so it waits until the boot time is newer than `sinceBootTime`,
+     stays the same for `stableSec`, and no restart is pending.
+
   **Change notes (2026.12.04.1, breaking).**
 
   - **`createVm` no longer takes `guest`**, and refuses it rather than

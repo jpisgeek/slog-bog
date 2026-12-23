@@ -1115,6 +1115,11 @@ export function classifyRemote(stderr: string): string {
     new RegExp(`hyperv-delete:(${DELETE_REFUSALS.join("|")})\\b`),
   );
   if (refusal) return refusal[1];
+  // The update and restart scripts name their guards the same way.
+  const update = stderr.match(
+    new RegExp(`hyperv-updates:(${UPDATE_REFUSALS.join("|")})\\b`),
+  );
+  if (update) return update[1];
   const patterns: [RegExp, string][] = [
     [/base disk refused/i, "base-disk-refused"],
     [/command line is too long/i, "command-line-too-long"],
@@ -3445,6 +3450,1145 @@ async function deleteVm(args: z.infer<typeof DeleteArgsSchema>, ctx: Ctx) {
  * accept the first half should not accept the resource records either, and
  * that is the operator-decision the README already asks them to make.
  */
+// ---------------------------------------------------------------------------
+// Windows updates and host restart
+//
+// Learned by hand on a real host (2026-12-23), and the reason for each shape:
+//   - The Windows Update COM search works over the SSH session; the install
+//     runs as SYSTEM in a one-time scheduled task. It takes about ten minutes.
+//   - updatesInstall holds ONE SSH connection for the whole install. SSH uses
+//     the key only to connect, so a short-lived agent key is enough however
+//     long the install takes.
+//   - After a restart, TrustedInstaller can restart the host a second time.
+//     "It answers again" is not proof: waitHost waits until the boot time
+//     stays the same and no restart is pending.
+//   - The host can dual boot, so restartHost refuses unless Windows Boot
+//     Manager is first in the UEFI boot order.
+//   - SYSTEM runs no file: the task's script is in its own action arguments.
+// ---------------------------------------------------------------------------
+
+/** The fixed refusals the update and restart scripts can throw. */
+export const UPDATE_REFUSALS = [
+  "bad-request",
+  "search-failed",
+  "install-running",
+  "leftover-untrusted",
+  "work-folder-exists",
+  "work-folder-acl",
+  "task-no-result",
+  "boot-order-unreadable",
+  "boot-order-changed",
+  "vm-not-unique",
+  "vm-not-off",
+  "vm-stop-failed",
+  "restart-refused",
+] as const;
+
+/** Task and work folder names start with this, so leftovers can be found. */
+export const UPDATE_TASK_PREFIX = "swamp-hyperv-updates-";
+
+/** Windows Boot Manager's fixed BCD object ID. */
+export const WINDOWS_BOOT_MANAGER = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}";
+
+/** The UEFI firmware boot manager's fixed BCD object ID. */
+export const FIRMWARE_BOOT_MANAGER = "{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}";
+
+/** The two SIDs the install work folder may grant: SYSTEM, Administrators. */
+export const WORK_FOLDER_SIDS = ["S-1-5-18", "S-1-5-32-544"] as const;
+
+/** The longest task action argument this model sends (Windows allows 32767). */
+export const MAX_TASK_COMMAND = 30000;
+
+const UpdateId = z.string().regex(
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  "updateId must be a lower-case GUID, as updatesScan reports it",
+);
+
+/** One update, named by its Windows Update ID and revision. */
+export const UpdateRef = z.object({
+  updateId: UpdateId,
+  revision: z.number().int().min(0).max(100_000_000),
+}).strict();
+
+/** Arguments of updatesScan. */
+export const UpdatesScanArgsSchema = z.object({
+  timeoutSec: z.number().int().min(30).max(3600).default(300).describe(
+    "Seconds the scan may take. A search just after boot can take minutes.",
+  ),
+});
+
+/** Arguments of updatesInstall: the approved updates and the time limit. */
+export const UpdatesInstallArgsSchema = z.object({
+  updates: z.array(UpdateRef).min(1).max(40).refine(
+    (list) => new Set(list.map((u) => u.updateId)).size === list.length,
+    { message: "each updateId must appear once" },
+  ).describe(
+    "The approved updates, exactly as updatesScan lists them in approvable.",
+  ),
+  timeoutSec: z.number().int().min(300).max(3600).default(3600).describe(
+    "Seconds the one SSH call may take. The install waits on the host for " +
+      "up to this time less 60 seconds.",
+  ),
+});
+
+/** Arguments of restartHost: the VMs to shut down and the time limit. */
+export const RestartHostArgsSchema = z.object({
+  shutdownVms: z.array(SafeName).max(32).default([]).refine(
+    (list) => new Set(list.map((n) => n.toLowerCase())).size === list.length,
+    { message: "each VM name must appear once" },
+  ).describe(
+    "VMs to shut down gracefully before the restart. Any other VM that is " +
+      "not Off or Saved makes the method refuse.",
+  ),
+  timeoutSec: z.number().int().min(60).max(3600).default(900).describe(
+    "Seconds the restart call may take, including VM shutdown.",
+  ),
+});
+
+/** Arguments of waitHost: the old boot time and how long the new one must hold. */
+export const WaitHostArgsSchema = z.object({
+  sinceBootTime: z.string().regex(ISO_DATE).describe(
+    "The boot time before the restart, from restartHost's record.",
+  ),
+  timeoutSec: z.number().int().min(120).max(3600).default(1800),
+  stableSec: z.number().int().min(30).max(1800).default(180).describe(
+    "The boot time must stay the same, with no restart pending, this long.",
+  ),
+  pollSec: z.number().int().min(5).max(120).default(15),
+});
+
+/** Host facts every update method reads. */
+export const PsHostState = z.object({
+  osBuild: z.string().regex(/^\d{1,6}\.\d{1,8}$/),
+  lastBootTime: z.string().regex(ISO_DATE),
+  restartPending: z.object({
+    componentServicing: z.boolean(),
+    windowsUpdate: z.boolean(),
+    updateAgent: z.boolean().nullable(),
+  }).strict(),
+}).strict();
+
+/** True when any of the three restart signals is set. */
+export function anyRestartPending(
+  s: z.infer<typeof PsHostState>["restartPending"],
+): boolean {
+  return s.componentServicing || s.windowsUpdate || s.updateAgent === true;
+}
+
+/** The firmware boot order as the host reports it. */
+export const PsBootOrder = z.object({
+  firmwareType: z.number().int().nullable(),
+  displayOrder: z.array(RemoteText(40)).max(64).nullable(),
+  bootSequence: z.array(RemoteText(40)).max(64).nullable(),
+  error: z.literal("unreadable").nullable(),
+}).strict();
+
+/** One VM's name and state, as text. */
+export const PsVmStateRow = z.object({
+  name: SafeName,
+  state: RemoteText(64),
+}).strict();
+
+/** What judgeBootOrder decided. */
+export const BootOrderVerdict = z.enum([
+  "windowsFirst",
+  "notChecked",
+  "otherFirst",
+  "bootSequenceSet",
+  "unreadable",
+]);
+
+/**
+ * Judge the firmware boot order. Only a UEFI host (firmware type 2) has a
+ * firmware boot manager; on a host that reports another type the order is
+ * not checked and the restart goes on. A firmware type that cannot be read
+ * is unreadable, because that host may be UEFI. A UEFI host passes only when Windows Boot Manager is first
+ * and no one-time boot sequence points elsewhere.
+ */
+export function judgeBootOrder(
+  b: z.infer<typeof PsBootOrder>,
+): z.infer<typeof BootOrderVerdict> {
+  // An unreadable firmware type may be a UEFI host: refuse, do not guess.
+  if (b.error !== null && b.firmwareType === null) return "unreadable";
+  if (b.firmwareType !== 2) return "notChecked";
+  if (b.error !== null || b.displayOrder === null) return "unreadable";
+  const seq = b.bootSequence ?? [];
+  if (seq.length > 0 && seq[0].toLowerCase() !== WINDOWS_BOOT_MANAGER) {
+    return "bootSequenceSet";
+  }
+  if (b.displayOrder[0]?.toLowerCase() !== WINDOWS_BOOT_MANAGER) {
+    return "otherFirst";
+  }
+  return "windowsFirst";
+}
+
+/** The VMs that would block a restart: not Off or Saved, and not named. */
+export function blockingVms(
+  vms: z.infer<typeof PsVmStateRow>[],
+  shutdownVms: string[],
+): string[] {
+  const named = new Set(shutdownVms.map((n) => n.toLowerCase()));
+  return vms.filter((v) =>
+    v.state !== "Off" && v.state !== "Saved" &&
+    !(named.has(v.name.toLowerCase()) && v.state === "Running")
+  ).map((v) => v.name);
+}
+
+/** PowerShell functions shared by the update and restart scripts. */
+export const UPDATE_FUNCTIONS = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$WarningPreference = 'SilentlyContinue'
+$prefix = '${UPDATE_TASK_PREFIX}'
+function Get-HostState {
+  $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+  $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+  $agent = $null
+  try { $agent = [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired } catch { $agent = $null }
+  [ordered]@{
+    osBuild = '{0}.{1}' -f $cv.CurrentBuild, $cv.UBR
+    lastBootTime = $os.LastBootUpTime.ToUniversalTime().ToString('o')
+    restartPending = [ordered]@{
+      componentServicing = [bool](Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+      windowsUpdate = [bool](Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+      updateAgent = $agent
+    }
+  }
+}
+function Get-UpdateTasks {
+  @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -like ($prefix + '*') })
+}
+function Get-Leftovers {
+  $found = @()
+  foreach ($t in Get-UpdateTasks) {
+    $found += [ordered]@{ kind = 'task'; name = [string]$t.TaskName; state = [string]$t.State }
+  }
+  foreach ($d in @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -Filter ($prefix + '*') -ErrorAction Stop)) {
+    $state = 'noResult'
+    if (Test-Path -LiteralPath (Join-Path $d.FullName 'result.json')) { $state = 'hasResult' }
+    $found += [ordered]@{ kind = 'folder'; name = [string]$d.Name; state = $state }
+  }
+  ,$found
+}
+function Get-BootOrder {
+  $order = [ordered]@{ firmwareType = $null; displayOrder = $null; bootSequence = $null; error = $null }
+  try {
+    $order.firmwareType = [int](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name PEFirmwareType -ErrorAction Stop).PEFirmwareType
+  } catch { $order.error = 'unreadable'; return $order }
+  if ($order.firmwareType -ne 2) { return $order }
+  try {
+    $store = ([wmiclass]'root\wmi:BcdStore').OpenStore('')
+    if (-not $store.ReturnValue) { throw 'store' }
+    $fw = $store.Store.OpenObject('${FIRMWARE_BOOT_MANAGER}')
+    if (-not $fw.ReturnValue) { throw 'fwbootmgr' }
+    $display = $fw.Object.GetElement(0x24000001)
+    if (-not $display.ReturnValue) { throw 'displayorder' }
+    $order.displayOrder = @($display.Element.Ids | ForEach-Object { ([string]$_).ToLowerInvariant() })
+    $sequence = $fw.Object.GetElement(0x24000002)
+    if ($sequence.ReturnValue) {
+      $order.bootSequence = @($sequence.Element.Ids | ForEach-Object { ([string]$_).ToLowerInvariant() })
+    } else { $order.bootSequence = @() }
+  } catch { $order.error = 'unreadable' }
+  $order
+}
+function Get-VmStates {
+  ,@(Get-VM -ErrorAction Stop | ForEach-Object { [ordered]@{ name = [string]$_.Name; state = $_.State.ToString() } })
+}
+`;
+
+// --- updatesScan -----------------------------------------------------------
+
+/** Windows Update's reboot behaviour values, by number. */
+export const REBOOT_BEHAVIOURS = ["never", "always", "canRequest"] as const;
+
+/** One pending update, as the host reports it. */
+export const PsUpdateRow = z.object({
+  updateId: UpdateId,
+  revision: z.number().int().min(0).max(100_000_000),
+  title: RemoteText(512),
+  kbs: z.array(z.string().regex(/^KB\d{1,10}$/)).max(16),
+  severity: RemoteText(32).nullable(),
+  rebootBehavior: z.number().int().min(0).max(2),
+  eulaAccepted: z.boolean(),
+  maxDownloadBytes: Measure(0, 1e12),
+}).strict();
+
+/** An install task or work folder left by an earlier run. */
+export const LeftoverRow = z.object({
+  kind: z.enum(["task", "folder"]),
+  name: RemoteText(120),
+  state: RemoteText(32),
+}).strict();
+
+/** The whole updatesScan reply. */
+export const ScanEnvelope = z.object({
+  host: PsHostState,
+  updates: z.array(PsUpdateRow).max(500),
+  leftovers: z.array(LeftoverRow).max(64),
+  bootOrder: PsBootOrder,
+  vms: z.array(PsVmStateRow).max(1024),
+}).strict();
+
+/** Read-only: the COM search and host facts. It changes nothing. */
+export const ScanScript = UPDATE_FUNCTIONS + String.raw`
+$session = New-Object -ComObject Microsoft.Update.Session
+$session.ClientApplicationID = 'swamp-hyperv'
+$search = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+if ([int]$search.ResultCode -ne 2) { throw "hyperv-updates:search-failed" }
+$updates = @(foreach ($u in $search.Updates) {
+  $severity = $null
+  if ($u.MsrcSeverity) { $severity = [string]$u.MsrcSeverity }
+  [ordered]@{
+    updateId = ([string]$u.Identity.UpdateID).ToLowerInvariant()
+    revision = [int]$u.Identity.RevisionNumber
+    title = [string]$u.Title
+    kbs = @(foreach ($k in $u.KBArticleIDs) { 'KB' + [string]$k })
+    severity = $severity
+    rebootBehavior = [int]$u.InstallationBehavior.RebootBehavior
+    eulaAccepted = [bool]$u.EulaAccepted
+    maxDownloadBytes = [double]$u.MaxDownloadSize
+  }
+})
+[ordered]@{
+  host = Get-HostState
+  updates = $updates
+  leftovers = Get-Leftovers
+  bootOrder = Get-BootOrder
+  vms = Get-VmStates
+} | ConvertTo-Json -Depth 6 -Compress
+`;
+
+/** Shape one scan reply into the stored record. */
+export function shapeScanRecord(
+  scan: z.infer<typeof ScanEnvelope>,
+  scannedAt: string,
+) {
+  const updates = scan.updates.map((u) => ({
+    updateId: u.updateId,
+    revision: u.revision,
+    title: u.title,
+    kbs: u.kbs,
+    severity: u.severity,
+    rebootBehavior: REBOOT_BEHAVIOURS[u.rebootBehavior],
+    eulaAccepted: u.eulaAccepted,
+    maxDownloadBytes: u.maxDownloadBytes,
+  }));
+  return {
+    scannedAt,
+    osBuild: scan.host.osBuild,
+    lastBootTime: scan.host.lastBootTime,
+    restartPending: anyRestartPending(scan.host.restartPending),
+    restartPendingDetail: scan.host.restartPending,
+    pendingCount: updates.length,
+    updates,
+    approvable: updates.map((u) => ({
+      updateId: u.updateId,
+      revision: u.revision,
+    })),
+    leftovers: scan.leftovers,
+    restartCheck: {
+      bootOrder: judgeBootOrder(scan.bootOrder),
+      vmsNotOff: blockingVms(scan.vms, []),
+    },
+  };
+}
+
+/** The stored updateScan record. */
+export const UpdateScanSchema = z.object({
+  scannedAt: z.string(),
+  osBuild: z.string(),
+  lastBootTime: z.string(),
+  restartPending: z.boolean(),
+  restartPendingDetail: PsHostState.shape.restartPending,
+  pendingCount: z.number().int(),
+  updates: z.array(
+    z.object({
+      updateId: UpdateId,
+      revision: z.number().int(),
+      title: RemoteText(512),
+      kbs: z.array(z.string()),
+      severity: RemoteText(32).nullable(),
+      rebootBehavior: z.enum(REBOOT_BEHAVIOURS),
+      eulaAccepted: z.boolean(),
+      maxDownloadBytes: z.number(),
+    }).strict(),
+  ),
+  approvable: z.array(UpdateRef),
+  leftovers: z.array(LeftoverRow),
+  restartCheck: z.object({
+    bootOrder: BootOrderVerdict,
+    vmsNotOff: z.array(SafeName),
+  }).strict(),
+}).strict();
+
+async function updatesScan(
+  input: z.infer<typeof UpdatesScanArgsSchema>,
+  ctx: Ctx,
+) {
+  const args = UpdatesScanArgsSchema.parse(input);
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const raw = await runPowerShell(
+    { ...g, timeoutSec: args.timeoutSec },
+    "",
+    ctx.signal,
+    { script: ScanScript, data: {} },
+  );
+  const scan = parseRow(
+    ScanEnvelope,
+    oneEnvelope(raw, "updatesScan"),
+    "updatesScan reply",
+  );
+  const record = UpdateScanSchema.parse(
+    shapeScanRecord(scan, new Date().toISOString()),
+  );
+  ctx.logger.info("updatesScan: {count} pending update(s)", {
+    count: record.pendingCount,
+  });
+  return [
+    await ctx.writeResource("updateScan", "updates-scan", record, {
+      tags: { pending: String(record.pendingCount) },
+    }),
+  ];
+}
+
+// --- updatesInstall --------------------------------------------------------
+
+/** Every outcome one approved update can have. */
+export const INSTALL_OUTCOMES = [
+  "notOffered",
+  "revisionChanged",
+  "selected",
+  "installed",
+  "installedWithErrors",
+  "failed",
+  "aborted",
+] as const;
+
+/** One approved update's outcome from the install task. */
+export const InstallItem = z.object({
+  updateId: UpdateId,
+  revision: z.number().int().min(0),
+  outcome: z.enum(INSTALL_OUTCOMES),
+  offeredRevision: z.number().int().min(0).nullable(),
+  resultCode: z.number().int().nullable(),
+  hresult: z.number().int().nullable(),
+  rebootRequired: z.boolean(),
+}).strict();
+
+/** The result file the install task writes. */
+export const TaskResult = z.object({
+  error: z.literal("install-failed").nullable(),
+  hresult: z.number().int().nullable(),
+  rebootRequired: z.boolean(),
+  items: z.array(InstallItem).max(40),
+}).strict();
+
+/** The updatesInstall reply: still running, or finished with a result. */
+export const InstallEnvelope = z.union([
+  z.object({
+    stillRunning: z.literal(true),
+    taskName: RemoteText(120),
+  }).strict(),
+  z.object({
+    stillRunning: z.literal(false),
+    resultJson: z.string().max(1_000_000),
+    host: PsHostState,
+    cleaned: z.array(RemoteText(120)).max(64),
+    cleanupComplete: z.boolean(),
+    workFolderAcl: z.array(RemoteText(64)).max(16),
+  }).strict(),
+]);
+
+/** A fresh task and folder name: the prefix and 128 random bits. */
+export function installTaskName(): string {
+  return UPDATE_TASK_PREFIX + crypto.randomUUID().replaceAll("-", "");
+}
+
+/**
+ * The script SYSTEM runs, carried whole in the task's own action arguments,
+ * so there is no file another user could change. Its only inputs are the
+ * folder name and the approved list, both validated here and written as
+ * literals. It installs only those updates, never restarts, and writes one
+ * result file atomically.
+ */
+export function renderInstallTaskScript(
+  taskName: string,
+  updates: z.infer<typeof UpdateRef>[],
+): string {
+  if (!/^swamp-hyperv-updates-[0-9a-f]{32}$/.test(taskName)) {
+    throw new Error("install task name is not a generated name");
+  }
+  const list = z.array(UpdateRef).min(1).max(40).parse(updates);
+  const approved = list.map((u) =>
+    `@{ id = '${u.updateId}'; rev = ${u.revision} }`
+  ).join(", ");
+  return String.raw`$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$folder = Join-Path $env:ProgramData '${taskName}'
+$approved = @(${approved})
+$items = [ordered]@{}
+foreach ($a in $approved) {
+  $items[$a.id] = [ordered]@{ updateId = $a.id; revision = $a.rev; outcome = 'notOffered'; offeredRevision = $null; resultCode = $null; hresult = $null; rebootRequired = $false }
+}
+$reply = [ordered]@{ error = $null; hresult = $null; rebootRequired = $false; items = @() }
+try {
+  $session = New-Object -ComObject Microsoft.Update.Session
+  $session.ClientApplicationID = 'swamp-hyperv'
+  $search = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+  if ([int]$search.ResultCode -ne 2) { throw 'search' }
+  $selected = New-Object -ComObject Microsoft.Update.UpdateColl
+  foreach ($u in $search.Updates) {
+    $id = ([string]$u.Identity.UpdateID).ToLowerInvariant()
+    if (-not $items.Contains($id)) { continue }
+    $item = $items[$id]
+    if ($item.outcome -ne 'notOffered') { continue }
+    $item.offeredRevision = [int]$u.Identity.RevisionNumber
+    if ($item.offeredRevision -ne $item.revision) { $item.outcome = 'revisionChanged'; continue }
+    if (-not $u.EulaAccepted) { $u.AcceptEula() }
+    [void]$selected.Add($u)
+    $item.outcome = 'selected'
+  }
+  if ($selected.Count -gt 0) {
+    $downloader = $session.CreateUpdateDownloader()
+    $downloader.Updates = $selected
+    [void]$downloader.Download()
+    $installer = $session.CreateUpdateInstaller()
+    $installer.Updates = $selected
+    $result = $installer.Install()
+    $reply.rebootRequired = [bool]$result.RebootRequired
+    for ($i = 0; $i -lt $selected.Count; $i++) {
+      $r = $result.GetUpdateResult($i)
+      $item = $items[([string]$selected.Item($i).Identity.UpdateID).ToLowerInvariant()]
+      $item.resultCode = [int]$r.ResultCode
+      $item.hresult = [int]$r.HResult
+      $item.rebootRequired = [bool]$r.RebootRequired
+      $item.outcome = switch ($item.resultCode) { 2 { 'installed' } 3 { 'installedWithErrors' } 5 { 'aborted' } default { 'failed' } }
+    }
+  }
+} catch {
+  $reply.error = 'install-failed'
+  $reply.hresult = [int]$_.Exception.HResult
+}
+$reply.items = @($items.Values)
+$tmp = Join-Path $folder 'result.tmp'
+[IO.File]::WriteAllText($tmp, ($reply | ConvertTo-Json -Depth 4 -Compress), (New-Object Text.UTF8Encoding($false)))
+Move-Item -LiteralPath $tmp -Destination (Join-Path $folder 'result.json') -Force
+`;
+}
+
+/**
+ * The SSH side of an install, run in one session: clean leftovers that do
+ * not run, make a new folder that only SYSTEM and Administrators can use,
+ * register and start the task, wait for its result, then remove the task and
+ * the folder, also after a failure. A task that still runs at the limit is
+ * left alone and reported, never stopped.
+ */
+export const InstallScript = UPDATE_FUNCTIONS + String.raw`
+if ($Data.taskName -cnotmatch '^swamp-hyperv-updates-[0-9a-f]{32}$') { throw "hyperv-updates:bad-request" }
+if ($Data.taskCommand -cnotmatch '^[A-Za-z0-9+/=]+$') { throw "hyperv-updates:bad-request" }
+$system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+$admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+function Test-OwnedFolder([string]$path) {
+  $item = Get-Item -LiteralPath $path -Force
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+  $owner = (Get-Acl -LiteralPath $path).GetOwner([System.Security.Principal.SecurityIdentifier])
+  return ($owner -eq $admins -or $owner -eq $system)
+}
+function Remove-WorkFolder([string]$path) {
+  if (-not (Test-OwnedFolder $path)) { throw "hyperv-updates:leftover-untrusted" }
+  foreach ($f in @(Get-ChildItem -LiteralPath $path -Force)) {
+    if ($f.PSIsContainer -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($f.Name -cnotin @('result.json', 'result.tmp'))) {
+      throw "hyperv-updates:leftover-untrusted"
+    }
+    Remove-Item -LiteralPath $f.FullName -Force
+  }
+  Remove-Item -LiteralPath $path -Force
+}
+# 1. Leftovers from an earlier run: refuse while one runs, else remove them.
+$cleaned = @()
+foreach ($t in Get-UpdateTasks) {
+  if ([string]$t.State -eq 'Running') { throw "hyperv-updates:install-running" }
+}
+foreach ($t in Get-UpdateTasks) {
+  Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath '\' -Confirm:$false
+  $cleaned += [string]$t.TaskName
+}
+foreach ($d in @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -Filter ($prefix + '*'))) {
+  Remove-WorkFolder $d.FullName
+  $cleaned += [string]$d.Name
+}
+# 2. A new folder, created with its access list: SYSTEM and Administrators only.
+$folder = Join-Path $env:ProgramData $Data.taskName
+if (Test-Path -LiteralPath $folder) { throw "hyperv-updates:work-folder-exists" }
+$security = New-Object System.Security.AccessControl.DirectorySecurity
+$security.SetOwner($admins)
+$security.SetAccessRuleProtection($true, $false)
+foreach ($sid in @($system, $admins)) {
+  $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+}
+[void][IO.Directory]::CreateDirectory($folder, $security)
+$acl = Get-Acl -LiteralPath $folder
+$granted = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { [string]$_.IdentityReference.Value } | Sort-Object -Unique)
+$denies = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object { [string]$_.AccessControlType -ne 'Allow' })
+if (-not (Test-OwnedFolder $folder) -or -not $acl.AreAccessRulesProtected -or $denies.Count -ne 0 -or
+    ($granted -join ',') -cne 'S-1-5-18,S-1-5-32-544' -or @(Get-ChildItem -LiteralPath $folder -Force).Count -ne 0) {
+  Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue
+  throw "hyperv-updates:work-folder-acl"
+}
+# 3. Register, start and wait.
+$resultPath = Join-Path $folder 'result.json'
+$stillRunning = $false
+$cleanupComplete = $true
+$resultJson = $null
+$timer = [Diagnostics.Stopwatch]::StartNew()
+try {
+  $action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument ('-NoProfile -NonInteractive -EncodedCommand ' + $Data.taskCommand)
+  $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+  $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+  [void](Register-ScheduledTask -TaskName $Data.taskName -TaskPath '\' -Action $action -Principal $principal -Settings $settings)
+  Start-ScheduledTask -TaskName $Data.taskName -TaskPath '\'
+  while ($true) {
+    if (Test-Path -LiteralPath $resultPath) { $resultJson = [IO.File]::ReadAllText($resultPath); break }
+    $state = [string](Get-ScheduledTask -TaskName $Data.taskName -TaskPath '\').State
+    if ($state -ne 'Running' -and $timer.Elapsed.TotalSeconds -gt 30) {
+      Start-Sleep -Seconds 2
+      if (Test-Path -LiteralPath $resultPath) { continue }
+      throw "hyperv-updates:task-no-result"
+    }
+    if ($timer.Elapsed.TotalSeconds -ge $Data.waitSec) {
+      if ($state -eq 'Running') { $stillRunning = $true; break }
+    }
+    Start-Sleep -Seconds $Data.pollSec
+  }
+} finally {
+  if (-not $stillRunning) {
+    try { Unregister-ScheduledTask -TaskName $Data.taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop } catch { $cleanupComplete = $false }
+    try { Remove-WorkFolder $folder } catch { $cleanupComplete = $false }
+  }
+}
+if ($stillRunning) {
+  [ordered]@{ stillRunning = $true; taskName = $Data.taskName } | ConvertTo-Json -Compress
+  return
+}
+[ordered]@{
+  stillRunning = $false
+  resultJson = $resultJson
+  host = Get-HostState
+  cleaned = $cleaned
+  cleanupComplete = $cleanupComplete
+  workFolderAcl = $granted
+} | ConvertTo-Json -Depth 6 -Compress
+`;
+
+/** Build the install request; exported so tests can read what is sent. */
+export function installRequest(
+  input: unknown,
+  taskName: string = installTaskName(),
+): StdinRequest {
+  const args = UpdatesInstallArgsSchema.parse(input);
+  const taskCommand = encodeCommand(
+    renderInstallTaskScript(taskName, args.updates),
+  );
+  if (taskCommand.length > MAX_TASK_COMMAND) {
+    throw new Error(
+      `install task command is ${taskCommand.length} characters, over the ` +
+        `${MAX_TASK_COMMAND} this model sends`,
+    );
+  }
+  return {
+    script: InstallScript,
+    data: {
+      taskName,
+      taskCommand,
+      waitSec: args.timeoutSec - 60,
+      pollSec: 15,
+    },
+  };
+}
+
+/** Sort the per-update outcomes into what the report and the assert read. */
+export function summariseInstall(items: z.infer<typeof InstallItem>[]) {
+  const pick = (...o: string[]) =>
+    items.filter((i) => o.includes(i.outcome)).map((i) => ({
+      updateId: i.updateId,
+      revision: i.revision,
+    }));
+  return {
+    installed: pick("installed", "installedWithErrors"),
+    failed: pick("failed", "aborted", "selected"),
+    notOffered: pick("notOffered", "revisionChanged"),
+  };
+}
+
+/**
+ * Check the task's result against what was approved: one item per approved
+ * update, with the same ID and revision, and nothing else.
+ */
+export function checkInstallResult(
+  approved: z.infer<typeof UpdateRef>[],
+  resultJson: string,
+): z.infer<typeof TaskResult> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(resultJson);
+  } catch {
+    throw new Error("updatesInstall: the task's result is not JSON");
+  }
+  const result = parseRow(TaskResult, parsed, "updatesInstall task result");
+  const want = approved.map((u) => `${u.updateId}#${u.revision}`).sort();
+  const got = result.items.map((u) => `${u.updateId}#${u.revision}`).sort();
+  if (want.join(",") !== got.join(",")) {
+    throw new Error(
+      "updatesInstall: the task's result does not list exactly the approved updates",
+    );
+  }
+  return result;
+}
+
+/** The stored updateInstall record. */
+export const UpdateInstallSchema = z.object({
+  installedAt: z.string(),
+  approved: z.array(UpdateRef),
+  items: z.array(InstallItem),
+  installed: z.array(UpdateRef),
+  failed: z.array(UpdateRef),
+  notOffered: z.array(UpdateRef),
+  error: z.literal("install-failed").nullable(),
+  hresult: z.number().int().nullable(),
+  rebootRequired: z.boolean(),
+  restartPending: z.boolean(),
+  osBuild: z.string(),
+  lastBootTime: z.string(),
+  cleaned: z.array(RemoteText(120)),
+  cleanupComplete: z.boolean(),
+}).strict();
+
+async function updatesInstall(
+  input: z.infer<typeof UpdatesInstallArgsSchema>,
+  ctx: Ctx,
+) {
+  const args = UpdatesInstallArgsSchema.parse(input);
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const raw = await runPowerShell(
+    { ...g, timeoutSec: args.timeoutSec },
+    "",
+    ctx.signal,
+    installRequest(args),
+  );
+  const reply = parseRow(
+    InstallEnvelope,
+    oneEnvelope(raw, "updatesInstall"),
+    "updatesInstall reply",
+  );
+  if (reply.stillRunning) {
+    throw new Error(
+      "install-still-running: the install task still runs on the host. It " +
+        "was left alone. Run updatesScan later; the next updatesInstall " +
+        "removes it once it has stopped.",
+    );
+  }
+  if (reply.workFolderAcl.join(",") !== WORK_FOLDER_SIDS.join(",")) {
+    throw new Error("updatesInstall: the work folder access list was wrong");
+  }
+  const result = checkInstallResult(args.updates, reply.resultJson);
+  const summary = summariseInstall(result.items);
+  const record = UpdateInstallSchema.parse({
+    installedAt: new Date().toISOString(),
+    approved: args.updates,
+    items: result.items,
+    ...summary,
+    error: result.error,
+    hresult: result.hresult,
+    rebootRequired: result.rebootRequired,
+    restartPending: result.rebootRequired ||
+      anyRestartPending(reply.host.restartPending),
+    osBuild: reply.host.osBuild,
+    lastBootTime: reply.host.lastBootTime,
+    cleaned: reply.cleaned,
+    cleanupComplete: reply.cleanupComplete,
+  });
+  const handle = await ctx.writeResource(
+    "updateInstall",
+    "updates-install",
+    record,
+    {
+      tags: {
+        installed: String(summary.installed.length),
+        failed: String(summary.failed.length),
+      },
+    },
+  );
+  if (!reply.cleanupComplete) {
+    ctx.logger.warning(
+      "updatesInstall: the task or work folder could not be removed",
+    );
+  }
+  if (result.error !== null) {
+    throw new Error(
+      "updatesInstall: the install failed on the host; the record lists " +
+        "each update's outcome",
+    );
+  }
+  ctx.logger.info(
+    "updatesInstall: {installed} installed, {failed} failed, {notOffered} not offered",
+    {
+      installed: summary.installed.length,
+      failed: summary.failed.length,
+      notOffered: summary.notOffered.length,
+    },
+  );
+  return [handle];
+}
+
+// --- restartHost -----------------------------------------------------------
+
+/** The read-only facts restartHost judges before it changes anything. */
+export const RestartPreflight = z.object({
+  host: PsHostState,
+  bootOrder: PsBootOrder,
+  vms: z.array(PsVmStateRow).max(1024),
+  installRunning: z.boolean(),
+}).strict();
+
+/** Read-only script for the restartHost preflight. */
+export const RestartPreflightScript = UPDATE_FUNCTIONS + String.raw`
+[ordered]@{
+  host = Get-HostState
+  bootOrder = Get-BootOrder
+  vms = Get-VmStates
+  installRunning = (@(Get-UpdateTasks | Where-Object { [string]$_.State -eq 'Running' }).Count -gt 0)
+} | ConvertTo-Json -Depth 5 -Compress
+`;
+
+/**
+ * The restart itself. It checks again what the preflight judged, in the same
+ * order (boot order, install task, VM states), before it stops any VM. Only
+ * then it stops the named VMs, proves every VM is Off or Saved, and asks
+ * Windows to restart in 20 seconds, so this reply gets back first.
+ */
+export const RestartScript = UPDATE_FUNCTIONS + String.raw`
+$order = Get-BootOrder
+if ($order.error) { throw "hyperv-updates:boot-order-unreadable" }
+if ([string]$order.firmwareType -cne [string]$Data.firmwareType -or
+    (@($order.displayOrder) -join ',') -cne $Data.displayOrder -or
+    (@($order.bootSequence) -join ',') -cne $Data.bootSequence) {
+  throw "hyperv-updates:boot-order-changed"
+}
+if (@(Get-UpdateTasks | Where-Object { [string]$_.State -eq 'Running' }).Count -gt 0) { throw "hyperv-updates:install-running" }
+$named = @($Data.shutdownVms)
+$all = @(Get-VM -ErrorAction Stop)
+foreach ($n in $named) {
+  if (@($all | Where-Object { $_.Name -eq $n }).Count -ne 1) { throw "hyperv-updates:vm-not-unique" }
+}
+$toStop = @()
+foreach ($vm in $all) {
+  $state = $vm.State.ToString()
+  if ($state -ceq 'Off' -or $state -ceq 'Saved') { continue }
+  $isNamed = @($named | Where-Object { $_ -eq $vm.Name }).Count -gt 0
+  if (-not $isNamed -or $state -cne 'Running') { throw "hyperv-updates:vm-not-off" }
+  $toStop += $vm
+}
+$stopped = @()
+foreach ($vm in $toStop) {
+  Stop-VM -VM $vm
+  $stopped += [string]$vm.Name
+}
+foreach ($vm in @(Get-VM -ErrorAction Stop)) {
+  $state = $vm.State.ToString()
+  if ($state -cne 'Off' -and $state -cne 'Saved') { throw "hyperv-updates:vm-stop-failed" }
+}
+$before = (Get-HostState).lastBootTime
+& shutdown.exe /r /t 20 /d p:2:17 /c 'Restart requested by swamp restartHost' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "hyperv-updates:restart-refused" }
+[ordered]@{ restartIssued = $true; lastBootTime = $before; vmsStopped = $stopped } | ConvertTo-Json -Compress
+`;
+
+/** The restartHost reply after the restart is requested. */
+export const RestartReply = z.object({
+  restartIssued: z.literal(true),
+  lastBootTime: z.string().regex(ISO_DATE),
+  vmsStopped: z.array(SafeName).max(32),
+}).strict();
+
+/** The stored hostRestart record. */
+export const HostRestartSchema = z.object({
+  requestedAt: z.string(),
+  lastBootTimeBefore: z.string(),
+  bootOrder: BootOrderVerdict,
+  vmsStopped: z.array(SafeName),
+}).strict();
+
+/** Turn a preflight into a refusal, or null when the restart may go on. */
+export function restartRefusal(
+  pre: z.infer<typeof RestartPreflight>,
+  shutdownVms: string[],
+): string | null {
+  const verdict = judgeBootOrder(pre.bootOrder);
+  if (verdict !== "windowsFirst" && verdict !== "notChecked") {
+    return `boot order is ${verdict}: Windows Boot Manager must be first in ` +
+      "the UEFI boot order, with no one-time boot sequence";
+  }
+  if (pre.installRunning) return "an install task still runs";
+  const known = new Set(pre.vms.map((v) => v.name.toLowerCase()));
+  const missing = shutdownVms.filter((n) => !known.has(n.toLowerCase()));
+  if (missing.length) {
+    return `shutdownVms names VMs the host does not have: ${
+      missing.join(", ")
+    }`;
+  }
+  const blocking = blockingVms(pre.vms, shutdownVms);
+  if (blocking.length) {
+    return "these VMs are not Off or Saved and shutdownVms does not name " +
+      `them as running: ${blocking.join(", ")}`;
+  }
+  return null;
+}
+
+async function restartHost(
+  input: z.infer<typeof RestartHostArgsSchema>,
+  ctx: Ctx,
+) {
+  const args = RestartHostArgsSchema.parse(input);
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const pre = parseRow(
+    RestartPreflight,
+    oneEnvelope(
+      await runPowerShell(
+        { ...g, timeoutSec: Math.min(args.timeoutSec, 120) },
+        "",
+        ctx.signal,
+        { script: RestartPreflightScript, data: {} },
+      ),
+      "restartHost preflight",
+    ),
+    "restartHost preflight",
+  );
+  const refusal = restartRefusal(pre, args.shutdownVms);
+  if (refusal) {
+    throw new Error(`restartHost refused, nothing changed: ${refusal}`);
+  }
+  const raw = await runPowerShell(
+    { ...g, timeoutSec: args.timeoutSec },
+    "",
+    ctx.signal,
+    {
+      script: RestartScript,
+      data: {
+        shutdownVms: args.shutdownVms,
+        firmwareType: String(pre.bootOrder.firmwareType ?? ""),
+        displayOrder: (pre.bootOrder.displayOrder ?? []).join(","),
+        bootSequence: (pre.bootOrder.bootSequence ?? []).join(","),
+      },
+    },
+  );
+  const reply = parseRow(
+    RestartReply,
+    oneEnvelope(raw, "restartHost"),
+    "restartHost reply",
+  );
+  const record = HostRestartSchema.parse({
+    requestedAt: new Date().toISOString(),
+    lastBootTimeBefore: reply.lastBootTime,
+    bootOrder: judgeBootOrder(pre.bootOrder),
+    vmsStopped: reply.vmsStopped,
+  });
+  ctx.logger.info("restartHost: restart requested, {vms} VM(s) stopped", {
+    vms: reply.vmsStopped.length,
+  });
+  return [await ctx.writeResource("hostRestart", "host-restart", record)];
+}
+
+// --- waitHost --------------------------------------------------------------
+
+/** A boot time this much later than the old one is a new boot. */
+export const NEW_BOOT_MARGIN_MS = 30_000;
+/** Boot times this close are the same boot (WMI's value can move a little). */
+export const SAME_BOOT_MS = 5_000;
+
+/** One waitHost poll: the host's boot time, or no answer. */
+export type BootObservation =
+  | { at: number; ok: true; bootTime: string; restartPending: boolean }
+  | { at: number; ok: false };
+
+/** What waitHost knows so far. */
+export type BootWait = {
+  since: number;
+  current: number | null;
+  boots: number;
+  stableFrom: number | null;
+};
+
+/** Start a wait from the boot time before the restart. */
+export function startBootWait(sinceBootTime: string): BootWait {
+  const since = Date.parse(sinceBootTime);
+  if (!Number.isFinite(since)) throw new Error("sinceBootTime is not a time");
+  return { since, current: null, boots: 0, stableFrom: null };
+}
+
+/**
+ * Fold one observation into the wait. The host is done only when it has
+ * booted after `since`, has kept the same boot time for stableSec, and has
+ * reported no pending restart through all of it. A failed poll, a new boot or
+ * a pending restart starts the stable window again.
+ */
+export function observeBoot(
+  w: BootWait,
+  o: BootObservation,
+  stableSec: number,
+): { wait: BootWait; done: boolean } {
+  if (!o.ok) return { wait: { ...w, stableFrom: null }, done: false };
+  const boot = Date.parse(o.bootTime);
+  if (!Number.isFinite(boot) || boot <= w.since + NEW_BOOT_MARGIN_MS) {
+    return { wait: { ...w, stableFrom: null }, done: false };
+  }
+  let next = w;
+  if (w.current === null || Math.abs(boot - w.current) > SAME_BOOT_MS) {
+    next = { ...w, current: boot, boots: w.boots + 1, stableFrom: null };
+  }
+  if (o.restartPending) {
+    return { wait: { ...next, stableFrom: null }, done: false };
+  }
+  const stableFrom = next.stableFrom ?? o.at;
+  return {
+    wait: { ...next, stableFrom },
+    done: o.at - stableFrom >= stableSec * 1000,
+  };
+}
+
+/**
+ * A poll that did not get an answer from the host. Only this counts as "the
+ * host is down"; a reply of the wrong shape is a failure, not a restart.
+ */
+export class PollTransportError extends Error {}
+
+/** The clock and sleep waitHost uses; tests replace them. */
+export const waitClock = {
+  now: () => Date.now(),
+  sleep: (ms: number, signal: AbortSignal) => abortableSleep(ms, signal),
+};
+
+/** Failures that end the wait at once: retrying cannot fix them. */
+export const FATAL_POLL_FAILURES = ["host-key-refused", "permission-denied"];
+
+/**
+ * Poll until the host is stable after a new boot, or the time runs out. The
+ * poll, clock and sleep are passed in so the logic is testable without a host.
+ */
+export async function waitForStableBoot(
+  args: z.infer<typeof WaitHostArgsSchema>,
+  poll: () => Promise<z.infer<typeof PsHostState>>,
+  now: () => number,
+  sleep: (ms: number) => Promise<void>,
+): Promise<{ wait: BootWait; last: z.infer<typeof PsHostState> }> {
+  let wait = startBootWait(args.sinceBootTime);
+  const deadline = now() + args.timeoutSec * 1000;
+  let last: z.infer<typeof PsHostState> | null = null;
+  while (now() < deadline) {
+    let o: BootObservation;
+    try {
+      const s = await poll();
+      last = s;
+      o = {
+        at: now(),
+        ok: true,
+        bootTime: s.lastBootTime,
+        restartPending: anyRestartPending(s.restartPending),
+      };
+    } catch (e) {
+      if (!(e instanceof PollTransportError)) throw e;
+      const msg = e.message;
+      const fatal = FATAL_POLL_FAILURES.find((f) => msg.includes(f));
+      if (fatal) {
+        throw new Error(
+          `waitHost stopped: ${fatal}. If the SSH key expired, run waitHost ` +
+            "again with a new key; it changes nothing.",
+        );
+      }
+      o = { at: now(), ok: false };
+    }
+    const step = observeBoot(wait, o, args.stableSec);
+    wait = step.wait;
+    if (step.done && last) return { wait, last };
+    await sleep(args.pollSec * 1000);
+  }
+  throw new Error(
+    `waitHost: the host was not stable within ${args.timeoutSec}s ` +
+      `(new boots seen: ${wait.boots})`,
+  );
+}
+
+/** Read-only script that returns the host state only. */
+export const HostStateScript = UPDATE_FUNCTIONS + String.raw`
+Get-HostState | ConvertTo-Json -Depth 4 -Compress
+`;
+
+/** The stored hostBoot record. */
+export const HostBootSchema = z.object({
+  checkedAt: z.string(),
+  sinceBootTime: z.string(),
+  lastBootTime: z.string(),
+  bootsSeen: z.number().int().min(1),
+  osBuild: z.string(),
+  stableSec: z.number().int(),
+}).strict();
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error("cancelled"));
+    const t = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new Error("cancelled"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function waitHost(input: z.infer<typeof WaitHostArgsSchema>, ctx: Ctx) {
+  const args = WaitHostArgsSchema.parse(input);
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const poll = async () => {
+    let raw: string;
+    try {
+      raw = await runPowerShell({ ...g, timeoutSec: 60 }, "", ctx.signal, {
+        script: HostStateScript,
+        data: {},
+      });
+    } catch (e) {
+      if (ctx.signal.aborted) throw e;
+      throw new PollTransportError(
+        e instanceof Error ? e.message : "unknown failure",
+      );
+    }
+    return parseRow(
+      PsHostState,
+      oneEnvelope(raw, "waitHost"),
+      "waitHost reply",
+    );
+  };
+  const { wait, last } = await waitForStableBoot(
+    args,
+    poll,
+    waitClock.now,
+    (ms) => waitClock.sleep(ms, ctx.signal),
+  );
+  const record = HostBootSchema.parse({
+    checkedAt: new Date().toISOString(),
+    sinceBootTime: args.sinceBootTime,
+    lastBootTime: last.lastBootTime,
+    bootsSeen: wait.boots,
+    osBuild: last.osBuild,
+    stableSec: args.stableSec,
+  });
+  ctx.logger.info("waitHost: stable after {boots} boot(s)", {
+    boots: wait.boots,
+  });
+  return [await ctx.writeResource("hostBoot", "host-boot", record)];
+}
+
 /** Methods that change the host or a guest; the live check runs before these. */
 export const MUTATING_METHODS = [
   "buildWindowsImage",
@@ -3458,6 +4602,8 @@ export const MUTATING_METHODS = [
   "restoreCheckpoint",
   "removeCheckpoint",
   "delete",
+  "updatesInstall",
+  "restartHost",
 ] as const;
 
 /**
@@ -3525,7 +4671,7 @@ export function logged<A>(
  */
 export const model = {
   type: "@jpisgeek/hyperv",
-  version: "2026.12.12.1",
+  version: "2026.12.23.1",
   globalArguments: GlobalArgsSchema,
   /**
    * Swamp runs these before the methods named in appliesTo. Checks receive
@@ -3551,7 +4697,8 @@ export const model = {
    * 2026.12.04.1 caps timeoutSec at 3600; 2026.11.25.1 accepted any positive
    * integer. A larger stored number is clamped to 3600, the most any SSH call
    * may now take. Anything else, including a value that is not a plain number,
-   * is left exactly as it was. 2026.12.12.1 changes no stored argument.
+   * is left exactly as it was. 2026.12.12.1 and 2026.12.23.1 change no
+   * stored argument.
    */
   upgrades: [
     {
@@ -3571,9 +4718,43 @@ export const model = {
         old: Record<string, unknown>,
       ): Record<string, unknown> => old,
     },
+    {
+      toVersion: "2026.12.23.1",
+      description: "No argument changes; the release adds Windows update " +
+        "and host restart methods",
+      upgradeAttributes: (
+        old: Record<string, unknown>,
+      ): Record<string, unknown> => old,
+    },
   ],
 
   resources: {
+    updateScan: {
+      description: "Pending software updates and host restart facts, from " +
+        "updatesScan.",
+      schema: UpdateScanSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    updateInstall: {
+      description: "Each approved update's outcome, from updatesInstall.",
+      schema: UpdateInstallSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    hostRestart: {
+      description: "A requested host restart: boot time before, boot order " +
+        "verdict, VMs stopped.",
+      schema: HostRestartSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    hostBoot: {
+      description: "Proof of a stable boot after a restart, from waitHost.",
+      schema: HostBootSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
     image: {
       description: "Windows golden image metadata.",
       schema: ImageSchema,
@@ -3623,6 +4804,39 @@ export const model = {
   },
 
   methods: {
+    updatesScan: {
+      description: "Read-only: list pending software updates (ID, revision, " +
+        "KB, title, severity, reboot behaviour), the OS build, last boot " +
+        "time, whether a restart is pending, leftover install tasks, and " +
+        "whether a restart would be refused. Changes nothing.",
+      arguments: UpdatesScanArgsSchema,
+      execute: logged("updatesScan", updatesScan),
+    },
+    updatesInstall: {
+      description: "Install exactly the named updates, by updateId and " +
+        "revision, as SYSTEM in a one-time task, in one SSH connection. " +
+        "Never restarts. An update no longer offered, or offered at a new " +
+        "revision, is recorded and skipped. Removes the task and its folder " +
+        "afterwards, also after a failure, unless the task still runs.",
+      arguments: UpdatesInstallArgsSchema,
+      execute: logged("updatesInstall", updatesInstall),
+    },
+    restartHost: {
+      description: "Restart the host. Refuses, with nothing changed, unless " +
+        "Windows Boot Manager is first in the UEFI boot order (not checked " +
+        "on BIOS), no install task runs, and every VM is Off or Saved or " +
+        "named in shutdownVms. Named VMs are shut down gracefully first. " +
+        "Returns once the restart is requested; follow with waitHost.",
+      arguments: RestartHostArgsSchema,
+      execute: logged("restartHost", restartHost),
+    },
+    waitHost: {
+      description: "Read-only: wait until the host has booted after " +
+        "sinceBootTime, kept the same boot time for stableSec, and reports " +
+        "no pending restart. Safe to run again.",
+      arguments: WaitHostArgsSchema,
+      execute: logged("waitHost", waitHost),
+    },
     buildWindowsImage: {
       description: "Build a generic Windows image from an exact ISO edition.",
       arguments: BuildImageArgsSchema,

@@ -1,0 +1,237 @@
+/**
+ * Report over one Windows update workflow run: what was pending, what was
+ * installed, what failed, what was no longer offered, and what is left.
+ *
+ * It reads only the records this run's hyperv steps wrote. The first
+ * updatesScan is "before", the last one is "after". An update counts as left
+ * when the same {updateId, revision} that was approved is still pending after.
+ */
+import { z } from "npm:zod@4";
+import {
+  HostBootSchema,
+  HostRestartSchema,
+  UpdateInstallSchema,
+  UpdateScanSchema,
+} from "./hyperv.ts";
+
+type Handle = {
+  name: string;
+  specName?: string;
+  version: number;
+  attributes?: Record<string, unknown>;
+};
+
+type Step = {
+  stepName: string;
+  modelType: string;
+  modelId: string;
+  methodName: string;
+  status: string;
+  dataHandles: Handle[];
+};
+
+export type WorkflowContext = {
+  workflowName: string;
+  workflowRunId: string;
+  workflowStatus: string;
+  stepExecutions: Step[];
+  signal?: AbortSignal;
+  dataRepository: {
+    getContent(
+      type: unknown,
+      modelId: string,
+      dataName: string,
+      version?: number,
+    ): Promise<Uint8Array | null>;
+  };
+};
+
+type Scan = z.infer<typeof UpdateScanSchema>;
+type Install = z.infer<typeof UpdateInstallSchema>;
+type Ref = { updateId: string; revision: number };
+
+const TYPE = "@jpisgeek/hyperv";
+
+/** Read one record a step wrote, from the handle or from the store. */
+async function readRecord<T>(
+  ctx: WorkflowContext,
+  step: Step,
+  spec: string,
+  schema: z.ZodType<T>,
+): Promise<T | null> {
+  const handle = step.dataHandles.find((h) => (h.specName ?? spec) === spec);
+  if (!handle) return null;
+  let value: unknown = handle.attributes;
+  if (value === undefined) {
+    const bytes = await ctx.dataRepository.getContent(
+      step.modelType,
+      step.modelId,
+      handle.name,
+      handle.version,
+    );
+    if (!bytes) return null;
+    try {
+      value = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return null;
+    }
+  }
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+const key = (r: Ref) => `${r.updateId}#${r.revision}`;
+
+/** Build the report data; exported for tests. */
+export function summarise(
+  before: Scan | null,
+  install: Install | null,
+  after: Scan | null,
+  restart: z.infer<typeof HostRestartSchema> | null,
+  boot: z.infer<typeof HostBootSchema> | null,
+) {
+  const names = new Map<string, { title: string; kbs: string[] }>();
+  for (const s of [before, after]) {
+    for (const u of s?.updates ?? []) {
+      names.set(key(u), { title: u.title, kbs: u.kbs });
+    }
+  }
+  const label = (r: Ref) => ({
+    ...r,
+    kbs: names.get(key(r))?.kbs ?? [],
+    title: names.get(key(r))?.title ?? null,
+  });
+  const afterKeys = new Set((after?.updates ?? []).map(key));
+  const approved = install?.approved ?? [];
+  const leftApproved = after
+    ? approved.filter((r) => afterKeys.has(key(r)))
+    : [];
+  const approvedKeys = new Set(approved.map(key));
+  return {
+    before: before
+      ? {
+        osBuild: before.osBuild,
+        lastBootTime: before.lastBootTime,
+        pending: before.updates.map(label),
+      }
+      : null,
+    installed: (install?.installed ?? []).map(label),
+    failed: (install?.failed ?? []).map(label),
+    notOffered: (install?.notOffered ?? []).map(label),
+    installError: install?.error ?? null,
+    restart: restart
+      ? {
+        vmsStopped: restart.vmsStopped,
+        bootOrder: restart.bootOrder,
+        bootsSeen: boot?.bootsSeen ?? null,
+        lastBootTime: boot?.lastBootTime ?? null,
+      }
+      : null,
+    after: after
+      ? {
+        osBuild: after.osBuild,
+        restartPending: after.restartPending,
+        leftApproved: leftApproved.map(label),
+        otherPending: after.updates.filter((u) => !approvedKeys.has(key(u)))
+          .map(label),
+      }
+      : null,
+    // The workflow's own assert decides; this repeats it for the reader.
+    clean: install !== null && after !== null && leftApproved.length === 0 &&
+      (install.failed.length === 0) && install.error === null,
+  };
+}
+
+function lines(
+  title: string,
+  rows: { kbs: string[]; title: string | null; updateId: string }[],
+) {
+  if (rows.length === 0) return `**${title}:** none\n`;
+  return `**${title}:**\n\n` +
+    rows.map((r) =>
+      `- ${r.kbs.join(", ") || "(no KB)"} ${r.title ?? r.updateId}`
+    ).join("\n") + "\n";
+}
+
+export function render(s: ReturnType<typeof summarise>): string {
+  const out: string[] = ["# Windows updates\n"];
+  if (s.before) {
+    out.push(
+      `Before: build ${s.before.osBuild}, booted ${s.before.lastBootTime}.\n`,
+    );
+    out.push(lines("Pending", s.before.pending));
+  }
+  out.push(lines("Installed", s.installed));
+  out.push(lines("Failed", s.failed));
+  out.push(lines("No longer offered", s.notOffered));
+  if (s.installError) out.push(`Install error: ${s.installError}.\n`);
+  if (s.restart) {
+    out.push(
+      `Restart: boot order ${s.restart.bootOrder}, ` +
+        `${s.restart.vmsStopped.length} VM(s) stopped, ` +
+        `${s.restart.bootsSeen ?? "?"} boot(s) seen.\n`,
+    );
+  }
+  if (s.after) {
+    out.push(
+      `After: build ${s.after.osBuild}, restart pending: ` +
+        `${s.after.restartPending ? "yes" : "no"}.\n`,
+    );
+    out.push(lines("Approved and still pending", s.after.leftApproved));
+    out.push(lines("Other pending", s.after.otherPending));
+  }
+  out.push(`Result: ${s.clean ? "clean" : "NOT clean"}.\n`);
+  return out.join("\n");
+}
+
+export const report = {
+  name: "@jpisgeek/windows-updates",
+  description:
+    "Windows updates in one workflow run: pending, installed, failed, not offered and left",
+  scope: "workflow",
+  labels: ["windows-update"],
+  execute: async (ctx: WorkflowContext) => {
+    ctx.signal?.throwIfAborted();
+    const steps = ctx.stepExecutions.filter((s) =>
+      String(s.modelType) === TYPE && s.status === "succeeded"
+    );
+    const of = (m: string) => steps.filter((s) => s.methodName === m);
+    const scans = of("updatesScan");
+    const before = scans.length
+      ? await readRecord(ctx, scans[0], "updateScan", UpdateScanSchema)
+      : null;
+    const after = scans.length > 1
+      ? await readRecord(
+        ctx,
+        scans[scans.length - 1],
+        "updateScan",
+        UpdateScanSchema,
+      )
+      : null;
+    // A failed install still writes its record before it reports.
+    const installStep = ctx.stepExecutions.find((s) =>
+      String(s.modelType) === TYPE && s.methodName === "updatesInstall"
+    );
+    const install = installStep
+      ? await readRecord(ctx, installStep, "updateInstall", UpdateInstallSchema)
+      : null;
+    const restartStep = of("restartHost")[0];
+    const restart = restartStep
+      ? await readRecord(ctx, restartStep, "hostRestart", HostRestartSchema)
+      : null;
+    const bootStep = of("waitHost")[0];
+    const boot = bootStep
+      ? await readRecord(ctx, bootStep, "hostBoot", HostBootSchema)
+      : null;
+    const summary = summarise(before, install, after, restart, boot);
+    const markdown = render(summary);
+    return {
+      markdown,
+      json: {
+        workflowRunId: ctx.workflowRunId,
+        workflowStatus: ctx.workflowStatus,
+        ...summary,
+      },
+    };
+  },
+};

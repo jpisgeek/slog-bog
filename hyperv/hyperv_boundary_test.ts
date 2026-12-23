@@ -1,5 +1,5 @@
 /**
- * Every reply that crosses the PowerShell boundary, in all 13 methods, is
+ * Every reply that crosses the PowerShell boundary, in all 17 methods, is
  * parsed whole against a closed schema before any field is read.
  *
  * These tests run each method's real handler with `Deno.Command` replaced by
@@ -15,7 +15,7 @@ import {
   assertRejects,
   assertStringIncludes,
 } from "jsr:@std/assert@1.0.13";
-import { model } from "./hyperv.ts";
+import { model, waitClock } from "./hyperv.ts";
 
 type Json = Record<string, unknown>;
 type Step = Json;
@@ -76,6 +76,38 @@ const GUEST = {
   computerName: "VM1",
   adminPassword: ADMIN_FIXTURE,
   authorizedKeys: [],
+};
+
+const HOST_STATE = (lastBootTime: string): Json => ({
+  osBuild: "26100.1000",
+  lastBootTime,
+  restartPending: {
+    componentServicing: false,
+    windowsUpdate: false,
+    updateAgent: false,
+  },
+});
+const BOOTMGR = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}";
+const BOOT_ORDER: Json = {
+  firmwareType: 2,
+  displayOrder: [BOOTMGR],
+  bootSequence: [],
+  error: null,
+};
+const UPDATE_ID = "0b8b1e4c-1d2e-4f3a-9b8c-7d6e5f4a3b2c";
+const TASK_RESULT = {
+  error: null,
+  hresult: null,
+  rebootRequired: true,
+  items: [{
+    updateId: UPDATE_ID,
+    revision: 1,
+    outcome: "installed",
+    offeredRevision: 1,
+    resultCode: 2,
+    hresult: 0,
+    rebootRequired: true,
+  }],
 };
 
 /** One successful run per method, listing every boundary reply in order. */
@@ -178,6 +210,67 @@ const CASES: Case[] = [
     replies: [VM_READY],
   },
   {
+    method: "updatesScan",
+    args: {},
+    replies: [{
+      host: HOST_STATE("2026-12-23T10:00:00.0000000Z"),
+      updates: [{
+        updateId: UPDATE_ID,
+        revision: 1,
+        title: "Cumulative Update",
+        kbs: ["KB5000001"],
+        severity: "Critical",
+        rebootBehavior: 1,
+        eulaAccepted: true,
+        maxDownloadBytes: 1000,
+      }],
+      leftovers: [],
+      bootOrder: BOOT_ORDER,
+      vms: [{ name: "vm1", state: "Off" }],
+    }],
+  },
+  {
+    method: "updatesInstall",
+    args: { updates: [{ updateId: UPDATE_ID, revision: 1 }] },
+    replies: [{
+      stillRunning: false,
+      resultJson: JSON.stringify(TASK_RESULT),
+      host: HOST_STATE("2026-12-23T10:00:00.0000000Z"),
+      cleaned: [],
+      cleanupComplete: true,
+      workFolderAcl: ["S-1-5-18", "S-1-5-32-544"],
+    }],
+  },
+  {
+    method: "restartHost",
+    args: { shutdownVms: ["vm1"] },
+    replies: [
+      {
+        host: HOST_STATE("2026-12-23T10:00:00.0000000Z"),
+        bootOrder: BOOT_ORDER,
+        vms: [{ name: "vm1", state: "Running" }],
+        installRunning: false,
+      },
+      {
+        restartIssued: true,
+        lastBootTime: "2026-12-23T10:00:00.0000000Z",
+        vmsStopped: ["vm1"],
+      },
+    ],
+  },
+  {
+    method: "waitHost",
+    args: {
+      sinceBootTime: "2026-12-23T10:00:00.0000000Z",
+      stableSec: 30,
+      pollSec: 30,
+    },
+    replies: [
+      HOST_STATE("2026-12-23T10:05:00.0000000Z"),
+      HOST_STATE("2026-12-23T10:05:00.0000000Z"),
+    ],
+  },
+  {
     method: "guestExec",
     args: {
       vmName: "vm1",
@@ -214,6 +307,13 @@ class FakeCommand {
  */
 async function run(c: Case, replies: unknown[], written: unknown[] = []) {
   const real = Deno.Command;
+  const clock = { ...waitClock };
+  let fakeNow = 0;
+  waitClock.now = () => fakeNow;
+  waitClock.sleep = (ms: number) => {
+    fakeNow += ms;
+    return Promise.resolve();
+  };
   // deno-lint-ignore no-explicit-any
   (Deno as any).Command = FakeCommand;
   queue = replies.map((r) => JSON.stringify(r));
@@ -239,6 +339,7 @@ async function run(c: Case, replies: unknown[], written: unknown[] = []) {
   } finally {
     // deno-lint-ignore no-explicit-any
     (Deno as any).Command = real;
+    Object.assign(waitClock, clock);
   }
 }
 
@@ -264,7 +365,7 @@ Deno.test("every method is covered by a boundary case", () => {
     new Set(CASES.map((c) => c.method)),
     new Set(Object.keys(model.methods)),
   );
-  assertEquals(CASES.length, 13);
+  assertEquals(CASES.length, 17);
 });
 
 for (const c of CASES) {
