@@ -3609,6 +3609,8 @@ export function judgeBootOrder(
   b: z.infer<typeof PsBootOrder>,
 ): z.infer<typeof BootOrderVerdict> {
   // An unreadable firmware type may be a UEFI host: refuse, do not guess.
+  // The type comes from the firmware_type environment value Windows sets;
+  // some builds have no PEFirmwareType registry value (seen live).
   if (b.error !== null && b.firmwareType === null) return "unreadable";
   if (b.firmwareType !== 2) return "notChecked";
   if (b.error !== null || b.displayOrder === null) return "unreadable";
@@ -3672,22 +3674,28 @@ function Get-Leftovers {
 }
 function Get-BootOrder {
   $order = [ordered]@{ firmwareType = $null; displayOrder = $null; bootSequence = $null; error = $null }
-  try {
-    $order.firmwareType = [int](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name PEFirmwareType -ErrorAction Stop).PEFirmwareType
-  } catch { $order.error = 'unreadable'; return $order }
+  switch ([string]$env:firmware_type) {
+    'UEFI' { $order.firmwareType = 2 }
+    'Legacy' { $order.firmwareType = 1 }
+    default { $order.error = 'unreadable'; return $order }
+  }
   if ($order.firmwareType -ne 2) { return $order }
   try {
-    $store = ([wmiclass]'root\wmi:BcdStore').OpenStore('')
+    $store = Invoke-CimMethod -Namespace root\wmi -ClassName BcdStore -MethodName OpenStore -Arguments @{ File = '' }
     if (-not $store.ReturnValue) { throw 'store' }
-    $fw = $store.Store.OpenObject('${FIRMWARE_BOOT_MANAGER}')
+    $fw = Invoke-CimMethod -InputObject $store.Store -MethodName OpenObject -Arguments @{ Id = '${FIRMWARE_BOOT_MANAGER}' }
     if (-not $fw.ReturnValue) { throw 'fwbootmgr' }
-    $display = $fw.Object.GetElement(0x24000001)
+    $types = Invoke-CimMethod -InputObject $fw.Object -MethodName EnumerateElementTypes
+    if (-not $types.ReturnValue) { throw 'types' }
+    $display = Invoke-CimMethod -InputObject $fw.Object -MethodName GetElement -Arguments @{ Type = [uint32]0x24000001 }
     if (-not $display.ReturnValue) { throw 'displayorder' }
     $order.displayOrder = @($display.Element.Ids | ForEach-Object { ([string]$_).ToLowerInvariant() })
-    $sequence = $fw.Object.GetElement(0x24000002)
-    if ($sequence.ReturnValue) {
+    $order.bootSequence = @()
+    if (@($types.Types) -contains [uint32]0x24000002) {
+      $sequence = Invoke-CimMethod -InputObject $fw.Object -MethodName GetElement -Arguments @{ Type = [uint32]0x24000002 }
+      if (-not $sequence.ReturnValue) { throw 'bootsequence' }
       $order.bootSequence = @($sequence.Element.Ids | ForEach-Object { ([string]$_).ToLowerInvariant() })
-    } else { $order.bootSequence = @() }
+    }
   } catch { $order.error = 'unreadable' }
   $order
 }

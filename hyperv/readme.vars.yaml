@@ -25,7 +25,10 @@ caveats: |
      reboot behaviour, and the OS build, last boot time and any pending
      restart. It also reports leftover install tasks and whether
      `restartHost` would refuse. Its `approvable` list is the input for
-     `updatesInstall`. A search just after boot can take minutes.
+     `updatesInstall`. A search just after boot can take minutes. Its
+     `updateAgent` restart flag is null over SSH, because Windows refuses
+     that COM object to a remote session; the two registry flags still
+     apply.
   2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it
      is given, as SYSTEM in a one-time scheduled task. The task's script is
      in its own arguments, so SYSTEM runs no file. Its result goes to a new

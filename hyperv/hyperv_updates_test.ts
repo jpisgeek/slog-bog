@@ -116,10 +116,22 @@ Deno.test("boot order: a BIOS host is not checked; an unreadable one refuses", (
 });
 
 Deno.test("boot order is read through the BCD WMI provider, not localised bcdedit text", () => {
-  assertStringIncludes(UPDATE_FUNCTIONS, "root\\wmi:BcdStore");
-  assertStringIncludes(UPDATE_FUNCTIONS, "GetElement(0x24000001)");
-  assertStringIncludes(UPDATE_FUNCTIONS, "GetElement(0x24000002)");
+  assertStringIncludes(UPDATE_FUNCTIONS, "-ClassName BcdStore");
+  assertStringIncludes(UPDATE_FUNCTIONS, "Type = [uint32]0x24000001");
+  assertStringIncludes(UPDATE_FUNCTIONS, "Type = [uint32]0x24000002");
   assertFalse(UPDATE_FUNCTIONS.includes("bcdedit"));
+  // A missing boot sequence is read from the element list, not from an
+  // error, because GetElement throws the same error for both (seen live).
+  const f = UPDATE_FUNCTIONS;
+  assert(
+    f.indexOf("EnumerateElementTypes") <
+      f.indexOf("-contains [uint32]0x24000002"),
+  );
+  // Only UEFI and Legacy are known; anything else is unreadable.
+  assertStringIncludes(
+    f,
+    "default { $order.error = 'unreadable'; return $order }",
+  );
 });
 
 // --- VM states ---------------------------------------------------------------
