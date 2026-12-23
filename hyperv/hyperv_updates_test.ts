@@ -930,3 +930,27 @@ Deno.test("a task counts as registered only after registration succeeds", () => 
       s.indexOf("$registered = $true"),
   );
 });
+
+// --- review r4 ---------------------------------------------------------------
+
+Deno.test("a second restart request is refused and never removes the first one's marker", () => {
+  assertStringIncludes(
+    restartRefusal({
+      ...PRE,
+      host: {
+        ...PRE.host,
+        restartPending: { ...PRE.host.restartPending, restartRequested: true },
+      },
+    }, ["vm1"])!,
+    "already requested",
+  );
+  const r = code(RestartScript.slice(UPDATE_FUNCTIONS.length));
+  const lock = r.indexOf("$installLock = Enter-InstallLock");
+  const refuse = r.indexOf(
+    `if (Test-Path -LiteralPath ('HKLM:\\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }`,
+  );
+  assert(lock >= 0 && lock < refuse);
+  assert(refuse < r.indexOf("Stop-VM -VM $vm"));
+  // So the marker deleted on a refused shutdown is always this request's own.
+  assert(refuse < r.indexOf("$hklm.DeleteSubKey($restartMarker, $false)"));
+});

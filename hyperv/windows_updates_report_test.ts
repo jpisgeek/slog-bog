@@ -194,3 +194,32 @@ Deno.test("two installs on one host in one run are not judged", async () => {
   assertEquals(j.ambiguous, true);
   assertEquals(j.clean, false);
 });
+
+Deno.test("a failed final scan is never replaced by an earlier clean one", async () => {
+  const one = {
+    ...install,
+    approved: [{ updateId: A, revision: 1 }],
+    failed: [],
+    notOffered: [],
+  };
+  const failedFinal = {
+    ...step("updatesScan", "updateScan", scan([], "26100.3")),
+    status: "failed",
+  };
+  const out = await report.execute({
+    workflowName: "w",
+    workflowRunId: "r",
+    workflowStatus: "failed",
+    stepExecutions: [
+      step("updatesScan", "updateScan", scan([upd(A, 1, "KB1")], "26100.1")),
+      step("updatesInstall", "updateInstall", one),
+      step("updatesScan", "updateScan", scan([], "26100.2")),
+      failedFinal,
+    ],
+    dataRepository: { getContent: () => Promise.resolve(null) },
+  });
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.after, null);
+  assertEquals(j.clean, false);
+});

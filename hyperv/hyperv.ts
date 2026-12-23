@@ -4349,6 +4349,8 @@ export const RestartPreflightScript = UPDATE_FUNCTIONS + String.raw`
 export const RestartScript = UPDATE_FUNCTIONS + String.raw`
 # Hold the install lock until the restart is requested: no install starts.
 $installLock = Enter-InstallLock
+# A restart already requested in this boot: refuse, and leave its marker.
+if (Test-Path -LiteralPath ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
 $order = Get-BootOrder
 if ($order.error) { throw "hyperv-updates:boot-order-unreadable" }
 if ([string]$order.firmwareType -cne [string]$Data.firmwareType -or
@@ -4420,6 +4422,9 @@ export function restartRefusal(
       "the UEFI boot order, with no one-time boot sequence";
   }
   if (pre.installRunning) return "an install task still runs";
+  if (pre.host.restartPending.restartRequested) {
+    return "a restart was already requested in this boot";
+  }
   const known = new Set(pre.vms.map((v) => v.name.toLowerCase()));
   const missing = shutdownVms.filter((n) => !known.has(n.toLowerCase()));
   if (missing.length) {

@@ -206,12 +206,17 @@ export const report = {
       .length;
     const ok = (s: Step) => s.status === "succeeded";
     const scanAt = mine.map((s, i) => ({ s, i })).filter(({ s }) =>
-      s.methodName === "updatesScan" && ok(s)
+      s.methodName === "updatesScan"
     );
-    const beforeStep = scanAt.find(({ i }) => installAt < 0 || i < installAt);
-    const afterStep = installAt < 0
+    const beforeStep = scanAt.find(({ s, i }) =>
+      ok(s) && (installAt < 0 || i < installAt)
+    );
+    // "After" is the final scan of the run, and only if it succeeded: an
+    // earlier scan never stands in for a final scan that failed.
+    const lastScan = installAt < 0
       ? undefined
       : scanAt.filter(({ i }) => i > installAt).at(-1);
+    const afterStep = lastScan && ok(lastScan.s) ? lastScan : undefined;
     const before = beforeStep
       ? await readRecord(ctx, beforeStep.s, "updateScan", UpdateScanSchema)
       : null;
