@@ -198,25 +198,30 @@ export const report = {
     const anchor = ours.find((s) => s.methodName === "updatesInstall") ??
       ours.find((s) => s.methodName === "updatesScan");
     const mine = ours.filter((s) => s.modelId === anchor?.modelId);
-    const steps = mine.filter((s) => s.status === "succeeded");
-    const of = (m: string) => steps.filter((s) => s.methodName === m);
-    const scans = of("updatesScan");
-    const before = scans.length
-      ? await readRecord(ctx, scans[0], "updateScan", UpdateScanSchema)
+    // Run order matters: "before" is a scan before the install, "after" a
+    // scan after it. Without an install there is no "after".
+    const installAt = mine.findIndex((s) => s.methodName === "updatesInstall");
+    const ok = (s: Step) => s.status === "succeeded";
+    const scanAt = mine.map((s, i) => ({ s, i })).filter(({ s }) =>
+      s.methodName === "updatesScan" && ok(s)
+    );
+    const beforeStep = scanAt.find(({ i }) => installAt < 0 || i < installAt);
+    const afterStep = installAt < 0
+      ? undefined
+      : scanAt.filter(({ i }) => i > installAt).at(-1);
+    const before = beforeStep
+      ? await readRecord(ctx, beforeStep.s, "updateScan", UpdateScanSchema)
       : null;
-    const after = scans.length > 1
-      ? await readRecord(
-        ctx,
-        scans[scans.length - 1],
-        "updateScan",
-        UpdateScanSchema,
-      )
+    const after = afterStep
+      ? await readRecord(ctx, afterStep.s, "updateScan", UpdateScanSchema)
       : null;
     // A failed install still writes its record before it reports.
-    const installStep = mine.find((s) => s.methodName === "updatesInstall");
+    const installStep = installAt < 0 ? undefined : mine[installAt];
     const install = installStep
       ? await readRecord(ctx, installStep, "updateInstall", UpdateInstallSchema)
       : null;
+    const steps = mine.filter(ok);
+    const of = (m: string) => steps.filter((s) => s.methodName === m);
     const restartStep = of("restartHost")[0];
     const restart = restartStep
       ? await readRecord(ctx, restartStep, "hostRestart", HostRestartSchema)

@@ -32,6 +32,7 @@ import {
   observeBoot,
   PollTransportError,
   renderInstallTaskScript,
+  RestartPreflightScript,
   restartRefusal,
   RestartScript,
   ScanScript,
@@ -198,7 +199,8 @@ Deno.test("restartHost refusals: boot order, install task, missing and running V
 });
 
 Deno.test("the restart script checks everything again before it stops a VM", () => {
-  const s = code(RestartScript);
+  // The restart part only, after the shared functions.
+  const s = code(RestartScript.slice(UPDATE_FUNCTIONS.length));
   const at = (t: string) => {
     const i = s.indexOf(t);
     assert(i > 0, t);
@@ -768,29 +770,31 @@ Deno.test("only exact generated names are treated as this model's tasks and fold
   assertFalse(re.test("swamp-hyperv-updates-maintenance"));
 });
 
-Deno.test("the scan never probes inside a link", () => {
+Deno.test("the scan reads nothing inside a leftover folder", () => {
   const f = UPDATE_FUNCTIONS;
   const body = f.slice(
     f.indexOf("function Get-Leftovers"),
     f.indexOf("function Test-TaskActive"),
   );
-  const guard = body.indexOf(
-    "if (-not ($d.Attributes -band [IO.FileAttributes]::ReparsePoint))",
+  assertFalse(body.includes("Test-Path"));
+  assertFalse(body.includes("Join-Path"));
+  assertFalse(ScanScript.includes("result.json"));
+  assertStringIncludes(
+    body,
+    "if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { $state = 'link' }",
   );
-  const probe = body.indexOf("Test-Path -LiteralPath (Join-Path $d.FullName");
-  assert(guard > 0 && guard < probe);
 });
 
-Deno.test("Queued counts as active everywhere a task is judged", () => {
+Deno.test("only Ready or Disabled is idle; every other state counts as active", () => {
   assertStringIncludes(
     UPDATE_FUNCTIONS,
-    "return ($state -ceq 'Running' -or $state -ceq 'Queued')",
+    "return -not ($state -ceq 'Ready' -or $state -ceq 'Disabled')",
   );
   for (const script of [InstallScript, RestartScript]) {
     assertFalse(/\.State -eq 'Running'/.test(code(script)));
   }
   // The restart checks the install task again just before it restarts.
-  const s = code(RestartScript);
+  const s = code(RestartScript.slice(UPDATE_FUNCTIONS.length));
   assert(
     s.lastIndexOf('throw "hyperv-updates:install-running"') >
       s.indexOf('throw "hyperv-updates:vm-stop-failed"'),
@@ -835,4 +839,37 @@ Deno.test("an active or unreadable task keeps its task and folder", () => {
     s,
     "$active = Test-TaskActive (Get-ScheduledTask -TaskName $Data.taskName -TaskPath '\\' -ErrorAction Stop)",
   );
+});
+
+// --- review r2 ---------------------------------------------------------------
+
+Deno.test("one host-wide lock serialises install, cleanup and restart", () => {
+  const f = UPDATE_FUNCTIONS;
+  assertStringIncludes(f, "$lockName = 'Global\\swamp-hyperv-updates'");
+  assertStringIncludes(f, "$held = $lock.WaitOne(0)");
+  assertStringIncludes(
+    f,
+    'if (-not $held) { $lock.Dispose(); throw "hyperv-updates:install-running" }',
+  );
+  // The install takes the lock before it touches any leftover, and lets it
+  // go only at the very end.
+  const install = code(InstallScript.slice(UPDATE_FUNCTIONS.length));
+  const enter = install.indexOf("$installLock = Enter-InstallLock");
+  assert(enter >= 0);
+  assert(enter < install.indexOf("$leftTasks = Get-UpdateTasks"));
+  assert(enter < install.indexOf("Get-UpdateFolders"));
+  const exit = install.lastIndexOf("Exit-InstallLock $installLock");
+  assert(exit > install.indexOf("ConvertTo-Json -Depth 6 -Compress"));
+  // The restart takes it before it checks anything and keeps it.
+  const restart = code(RestartScript.slice(UPDATE_FUNCTIONS.length));
+  const take = restart.indexOf("$installLock = Enter-InstallLock");
+  assert(take >= 0 && take < restart.indexOf("Stop-VM -VM $vm"));
+  assertFalse(restart.includes("Exit-InstallLock"));
+  // The preflight sees a held lock as an install in progress.
+  assertStringIncludes(
+    code(RestartPreflightScript),
+    "installRunning = ((Test-InstallLocked) -or",
+  );
+  // The scan never takes the lock.
+  assertFalse(code(ScanScript.slice(UPDATE_FUNCTIONS.length)).includes("Lock"));
 });

@@ -3667,19 +3667,38 @@ function Get-Leftovers {
     $found += [ordered]@{ kind = 'task'; name = [string]$t.TaskName; state = [string]$t.State }
   }
   foreach ($d in Get-UpdateFolders) {
-    # A link is reported, never followed: no probe inside it.
-    $state = 'link'
-    if (-not ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-      $state = 'noResult'
-      if (Test-Path -LiteralPath (Join-Path $d.FullName 'result.json')) { $state = 'hasResult' }
-    }
+    # Reported from the listing only: nothing inside a folder is read, so a
+    # folder swapped for a link is never followed.
+    $state = 'folder'
+    if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { $state = 'link' }
     $found += [ordered]@{ kind = 'folder'; name = [string]$d.Name; state = $state }
   }
   ,$found
 }
 function Test-TaskActive($task) {
+  # Only a known idle state is idle. Running, Queued, Unknown and anything
+  # new count as active, so nothing is removed or restarted under them.
   $state = [string]$task.State
-  return ($state -ceq 'Running' -or $state -ceq 'Queued')
+  return -not ($state -ceq 'Ready' -or $state -ceq 'Disabled')
+}
+$lockName = 'Global\swamp-hyperv-updates'
+function Enter-InstallLock {
+  # One host-wide lock serialises install, its cleanup and restart. Windows
+  # releases it when the holding session ends, also after a crash.
+  $lock = New-Object System.Threading.Mutex($false, $lockName)
+  $held = $false
+  try { $held = $lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $held = $true }
+  if (-not $held) { $lock.Dispose(); throw "hyperv-updates:install-running" }
+  $lock
+}
+function Exit-InstallLock($lock) {
+  try { $lock.ReleaseMutex() } catch { }
+  $lock.Dispose()
+}
+function Test-InstallLocked {
+  try { $lock = Enter-InstallLock } catch { return $true }
+  Exit-InstallLock $lock
+  return $false
 }
 function Get-BootOrder {
   $order = [ordered]@{ firmwareType = $null; displayOrder = $null; bootSequence = $null; error = $null }
@@ -4021,6 +4040,10 @@ function Remove-WorkFolder([string]$path) {
   }
   Remove-Item -LiteralPath $path -Force
 }
+# 0. Hold the host-wide lock for the whole install, so no other install,
+#    cleanup or restart can act at the same time.
+$installLock = Enter-InstallLock
+try {
 # 1. Leftovers from an earlier run: refuse while one runs, else remove them.
 $cleaned = @()
 $leftTasks = Get-UpdateTasks
@@ -4106,16 +4129,19 @@ try {
 }
 if ($stillRunning) {
   [ordered]@{ stillRunning = $true; taskName = $Data.taskName } | ConvertTo-Json -Compress
-  return
+} else {
+  [ordered]@{
+    stillRunning = $false
+    resultJson = $resultJson
+    host = Get-HostState
+    cleaned = $cleaned
+    cleanupComplete = $cleanupComplete
+    workFolderAcl = $granted
+  } | ConvertTo-Json -Depth 6 -Compress
 }
-[ordered]@{
-  stillRunning = $false
-  resultJson = $resultJson
-  host = Get-HostState
-  cleaned = $cleaned
-  cleanupComplete = $cleanupComplete
-  workFolderAcl = $granted
-} | ConvertTo-Json -Depth 6 -Compress
+} finally {
+  Exit-InstallLock $installLock
+}
 `;
 
 /** Build the install request; exported so tests can read what is sent. */
@@ -4294,7 +4320,7 @@ export const RestartPreflightScript = UPDATE_FUNCTIONS + String.raw`
   host = Get-HostState
   bootOrder = Get-BootOrder
   vms = Get-VmStates
-  installRunning = (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0)
+  installRunning = ((Test-InstallLocked) -or @(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0)
 } | ConvertTo-Json -Depth 5 -Compress
 `;
 
@@ -4305,6 +4331,8 @@ export const RestartPreflightScript = UPDATE_FUNCTIONS + String.raw`
  * Windows to restart in 20 seconds, so this reply gets back first.
  */
 export const RestartScript = UPDATE_FUNCTIONS + String.raw`
+# Hold the install lock until the restart is requested: no install starts.
+$installLock = Enter-InstallLock
 $order = Get-BootOrder
 if ($order.error) { throw "hyperv-updates:boot-order-unreadable" }
 if ([string]$order.firmwareType -cne [string]$Data.firmwareType -or

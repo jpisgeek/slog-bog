@@ -134,3 +134,34 @@ Deno.test("a scan of another host in the same run never makes this host clean", 
   assertEquals(j.after.leftApproved.length, 1);
   assertEquals(j.clean, false);
 });
+
+Deno.test("only a scan after the install counts as after", async () => {
+  const pending = scan([upd(A, 1, "KB1")], "26100.1");
+  const one = {
+    ...install,
+    approved: [{ updateId: A, revision: 1 }],
+    failed: [],
+    notOffered: [],
+  };
+  const failedScan = {
+    ...step("updatesScan", "updateScan", scan([], "26100.2")),
+    status: "failed",
+  };
+  const out = await report.execute({
+    workflowName: "w",
+    workflowRunId: "r",
+    workflowStatus: "failed",
+    stepExecutions: [
+      step("updatesScan", "updateScan", pending),
+      step("updatesScan", "updateScan", scan([], "26100.1")),
+      step("updatesInstall", "updateInstall", one),
+      failedScan,
+    ],
+    dataRepository: { getContent: () => Promise.resolve(null) },
+  });
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.after, null);
+  assertEquals(j.clean, false);
+  assertEquals(j.before.pending.length, 1);
+});

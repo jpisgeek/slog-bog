@@ -283,7 +283,8 @@ globalArguments:
    and skipped. It uses one SSH connection for the whole install, so a
    short-lived agent key is enough. The task and folder are removed afterwards,
    also after a failure; a task that still runs at the time limit is left alone,
-   and the next install removes it once it has stopped.
+   and the next install removes it once it is idle. One host-wide lock lets only
+   one install, or one restart, act at a time.
 3. `restartHost` refuses, with nothing changed, unless Windows Boot Manager is
    first in the UEFI boot order with no one-time boot sequence (not checked on a
    BIOS host), no install task runs, and every VM is Off or Saved or named in
