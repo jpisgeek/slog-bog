@@ -192,9 +192,13 @@ export const report = {
   labels: ["windows-update"],
   execute: async (ctx: WorkflowContext) => {
     ctx.signal?.throwIfAborted();
-    const steps = ctx.stepExecutions.filter((s) =>
-      String(s.modelType) === TYPE && s.status === "succeeded"
-    );
+    // One host per report: the model of the install step, or of the first
+    // scan. Steps of any other model in the same run are left out.
+    const ours = ctx.stepExecutions.filter((s) => String(s.modelType) === TYPE);
+    const anchor = ours.find((s) => s.methodName === "updatesInstall") ??
+      ours.find((s) => s.methodName === "updatesScan");
+    const mine = ours.filter((s) => s.modelId === anchor?.modelId);
+    const steps = mine.filter((s) => s.status === "succeeded");
     const of = (m: string) => steps.filter((s) => s.methodName === m);
     const scans = of("updatesScan");
     const before = scans.length
@@ -209,9 +213,7 @@ export const report = {
       )
       : null;
     // A failed install still writes its record before it reports.
-    const installStep = ctx.stepExecutions.find((s) =>
-      String(s.modelType) === TYPE && s.methodName === "updatesInstall"
-    );
+    const installStep = mine.find((s) => s.methodName === "updatesInstall");
     const install = installStep
       ? await readRecord(ctx, installStep, "updateInstall", UpdateInstallSchema)
       : null;

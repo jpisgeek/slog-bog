@@ -91,9 +91,10 @@ Deno.test("boot order: a one-time boot sequence elsewhere refuses", () => {
     judgeBootOrder(order({ bootSequence: [OTHER] })),
     "bootSequenceSet",
   );
+  // Any one-time sequence refuses, even one that names Windows first.
   assertEquals(
     judgeBootOrder(order({ bootSequence: [WINDOWS_BOOT_MANAGER] })),
-    "windowsFirst",
+    "bootSequenceSet",
   );
 });
 
@@ -169,11 +170,13 @@ const PRE = {
 
 Deno.test("restartHost refusals: boot order, install task, missing and running VMs", () => {
   assertEquals(restartRefusal(PRE, ["vm1"]), null);
-  assertStringIncludes(restartRefusal(PRE, [])!, "vm1");
-  assertStringIncludes(
-    restartRefusal(PRE, ["vm1", "ghost"])!,
-    "does not have: ghost",
-  );
+  // Counts, never names: VM names are host data.
+  const blocked = restartRefusal(PRE, [])!;
+  assertStringIncludes(blocked, "1 VM(s) are not Off or Saved");
+  assertFalse(blocked.includes("vm1"));
+  const missing = restartRefusal(PRE, ["vm1", "ghost"])!;
+  assertStringIncludes(missing, "names 1 VM(s) the host does not have");
+  assertFalse(missing.includes("ghost"));
   assertStringIncludes(
     restartRefusal({ ...PRE, installRunning: true }, ["vm1"])!,
     "install task",
@@ -385,7 +388,7 @@ Deno.test("cleanup runs after a failure, never removes a running task, never rec
   const running = s.indexOf('throw "hyperv-updates:install-running"');
   assert(running > 0 && running < s.indexOf("Unregister-ScheduledTask"));
   const fin = s.slice(s.indexOf("} finally {"));
-  assertStringIncludes(fin, "if (-not $stillRunning)");
+  assertStringIncludes(fin, "if ($registered -and -not $stillRunning)");
   assertStringIncludes(
     fin,
     "Unregister-ScheduledTask -TaskName $Data.taskName",
@@ -747,4 +750,89 @@ Deno.test("the new methods are wired, and only install and restart mutate", () =
   assert(live.includes("restartHost"));
   assertFalse(live.includes("updatesScan"));
   assertFalse(live.includes("waitHost"));
+});
+
+// --- review r1 ---------------------------------------------------------------
+
+Deno.test("only exact generated names are treated as this model's tasks and folders", () => {
+  const f = UPDATE_FUNCTIONS;
+  assertStringIncludes(f, "$ownName = '^swamp-hyperv-updates-[0-9a-f]{32}$'");
+  assertStringIncludes(f, "$_.TaskName -cmatch $ownName");
+  assertStringIncludes(f, "$_.Name -cmatch $ownName");
+  // No prefix wildcard is left anywhere in the update scripts.
+  for (const script of [ScanScript, InstallScript, RestartScript]) {
+    assertFalse(script.includes("($prefix + '*')"));
+  }
+  const re = /^swamp-hyperv-updates-[0-9a-f]{32}$/;
+  assert(re.test(TASK));
+  assertFalse(re.test("swamp-hyperv-updates-maintenance"));
+});
+
+Deno.test("the scan never probes inside a link", () => {
+  const f = UPDATE_FUNCTIONS;
+  const body = f.slice(
+    f.indexOf("function Get-Leftovers"),
+    f.indexOf("function Test-TaskActive"),
+  );
+  const guard = body.indexOf(
+    "if (-not ($d.Attributes -band [IO.FileAttributes]::ReparsePoint))",
+  );
+  const probe = body.indexOf("Test-Path -LiteralPath (Join-Path $d.FullName");
+  assert(guard > 0 && guard < probe);
+});
+
+Deno.test("Queued counts as active everywhere a task is judged", () => {
+  assertStringIncludes(
+    UPDATE_FUNCTIONS,
+    "return ($state -ceq 'Running' -or $state -ceq 'Queued')",
+  );
+  for (const script of [InstallScript, RestartScript]) {
+    assertFalse(/\.State -eq 'Running'/.test(code(script)));
+  }
+  // The restart checks the install task again just before it restarts.
+  const s = code(RestartScript);
+  assert(
+    s.lastIndexOf('throw "hyperv-updates:install-running"') >
+      s.indexOf('throw "hyperv-updates:vm-stop-failed"'),
+  );
+});
+
+Deno.test("leftover tasks are judged and removed from one list, each read again first", () => {
+  // The install part only, after the shared functions.
+  const s = code(InstallScript.slice(UPDATE_FUNCTIONS.length));
+  assertStringIncludes(s, "$leftTasks = Get-UpdateTasks");
+  assertEquals(s.match(/Get-UpdateTasks/g)!.length, 1);
+  const reread = s.indexOf(
+    "if (Test-TaskActive (Get-ScheduledTask -TaskName $t.TaskName",
+  );
+  const remove = s.indexOf(
+    "Unregister-ScheduledTask -TaskName $t.TaskName",
+  );
+  assert(reread > 0 && reread < remove);
+});
+
+Deno.test("an active or unreadable task keeps its task and folder", () => {
+  const s = code(InstallScript);
+  const fin = s.slice(s.indexOf("} finally {"));
+  // Removable only when not registered, or read back as not active.
+  assertStringIncludes(fin, "$removable = -not $registered");
+  assertStringIncludes(
+    fin,
+    "try { $removable = -not (Test-TaskActive (Get-ScheduledTask -TaskName $Data.taskName",
+  );
+  assertStringIncludes(fin, "} catch { $removable = $false }");
+  const guarded = fin.indexOf("if ($removable) {");
+  assert(guarded > 0 && guarded < fin.indexOf("Unregister-ScheduledTask"));
+  assert(guarded < fin.indexOf("Remove-WorkFolder $folder"));
+  // A result can appear before the process ends: wait for the end first.
+  assert(
+    s.indexOf("$settle = [Diagnostics.Stopwatch]::StartNew()") <
+      s.indexOf("} finally {"),
+  );
+  // A state read that fails in the wait loop stops it (to finally), not
+  // a silent "not running".
+  assertStringIncludes(
+    s,
+    "$active = Test-TaskActive (Get-ScheduledTask -TaskName $Data.taskName -TaskPath '\\' -ErrorAction Stop)",
+  );
 });

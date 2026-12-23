@@ -58,10 +58,11 @@ const step = (
   methodName: string,
   specName: string,
   attributes: Record<string, unknown>,
+  modelId = "m1",
 ) => ({
   stepName: methodName,
   modelType: "@jpisgeek/hyperv",
-  modelId: "m1",
+  modelId,
   methodName,
   status: "succeeded",
   dataHandles: [{ name: specName, specName, version: 1, attributes }],
@@ -105,4 +106,31 @@ Deno.test("a record of the wrong shape is ignored, not reported as data", async 
   });
   // deno-lint-ignore no-explicit-any
   assert((out.json as any).before === null);
+});
+
+Deno.test("a scan of another host in the same run never makes this host clean", async () => {
+  const before = scan([upd(A, 1, "KB1")], "26100.1");
+  const one = {
+    ...install,
+    approved: [{ updateId: A, revision: 1 }],
+    failed: [],
+    notOffered: [],
+  };
+  const out = await report.execute({
+    workflowName: "w",
+    workflowRunId: "r",
+    workflowStatus: "succeeded",
+    stepExecutions: [
+      step("updatesScan", "updateScan", before, "m1"),
+      step("updatesInstall", "updateInstall", one, "m1"),
+      step("updatesScan", "updateScan", before, "m1"),
+      step("updatesScan", "updateScan", scan([], "26100.9"), "m2"),
+    ],
+    dataRepository: { getContent: () => Promise.resolve(null) },
+  });
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.after.osBuild, "26100.1");
+  assertEquals(j.after.leftApproved.length, 1);
+  assertEquals(j.clean, false);
 });

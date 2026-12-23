@@ -3602,8 +3602,8 @@ export const BootOrderVerdict = z.enum([
  * Judge the firmware boot order. Only a UEFI host (firmware type 2) has a
  * firmware boot manager; on a host that reports another type the order is
  * not checked and the restart goes on. A firmware type that cannot be read
- * is unreadable, because that host may be UEFI. A UEFI host passes only when Windows Boot Manager is first
- * and no one-time boot sequence points elsewhere.
+ * is unreadable, because that host may be UEFI. A UEFI host passes only when
+ * Windows Boot Manager is first and no one-time boot sequence is set.
  */
 export function judgeBootOrder(
   b: z.infer<typeof PsBootOrder>,
@@ -3614,10 +3614,7 @@ export function judgeBootOrder(
   if (b.error !== null && b.firmwareType === null) return "unreadable";
   if (b.firmwareType !== 2) return "notChecked";
   if (b.error !== null || b.displayOrder === null) return "unreadable";
-  const seq = b.bootSequence ?? [];
-  if (seq.length > 0 && seq[0].toLowerCase() !== WINDOWS_BOOT_MANAGER) {
-    return "bootSequenceSet";
-  }
+  if ((b.bootSequence ?? []).length > 0) return "bootSequenceSet";
   if (b.displayOrder[0]?.toLowerCase() !== WINDOWS_BOOT_MANAGER) {
     return "otherFirst";
   }
@@ -3642,6 +3639,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $WarningPreference = 'SilentlyContinue'
 $prefix = '${UPDATE_TASK_PREFIX}'
+$ownName = '^swamp-hyperv-updates-[0-9a-f]{32}$'
 function Get-HostState {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
   $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
@@ -3658,19 +3656,30 @@ function Get-HostState {
   }
 }
 function Get-UpdateTasks {
-  @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -like ($prefix + '*') })
+  @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -cmatch $ownName })
+}
+function Get-UpdateFolders {
+  @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -ErrorAction Stop | Where-Object { $_.Name -cmatch $ownName })
 }
 function Get-Leftovers {
   $found = @()
   foreach ($t in Get-UpdateTasks) {
     $found += [ordered]@{ kind = 'task'; name = [string]$t.TaskName; state = [string]$t.State }
   }
-  foreach ($d in @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -Filter ($prefix + '*') -ErrorAction Stop)) {
-    $state = 'noResult'
-    if (Test-Path -LiteralPath (Join-Path $d.FullName 'result.json')) { $state = 'hasResult' }
+  foreach ($d in Get-UpdateFolders) {
+    # A link is reported, never followed: no probe inside it.
+    $state = 'link'
+    if (-not ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      $state = 'noResult'
+      if (Test-Path -LiteralPath (Join-Path $d.FullName 'result.json')) { $state = 'hasResult' }
+    }
     $found += [ordered]@{ kind = 'folder'; name = [string]$d.Name; state = $state }
   }
   ,$found
+}
+function Test-TaskActive($task) {
+  $state = [string]$task.State
+  return ($state -ceq 'Running' -or $state -ceq 'Queued')
 }
 function Get-BootOrder {
   $order = [ordered]@{ firmwareType = $null; displayOrder = $null; bootSequence = $null; error = $null }
@@ -4014,14 +4023,17 @@ function Remove-WorkFolder([string]$path) {
 }
 # 1. Leftovers from an earlier run: refuse while one runs, else remove them.
 $cleaned = @()
-foreach ($t in Get-UpdateTasks) {
-  if ([string]$t.State -eq 'Running') { throw "hyperv-updates:install-running" }
+$leftTasks = Get-UpdateTasks
+foreach ($t in $leftTasks) {
+  if (Test-TaskActive $t) { throw "hyperv-updates:install-running" }
 }
-foreach ($t in Get-UpdateTasks) {
+foreach ($t in $leftTasks) {
+  # Read again just before removal: removed only while still not active.
+  if (Test-TaskActive (Get-ScheduledTask -TaskName $t.TaskName -TaskPath '\' -ErrorAction Stop)) { throw "hyperv-updates:install-running" }
   Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath '\' -Confirm:$false
   $cleaned += [string]$t.TaskName
 }
-foreach ($d in @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -Filter ($prefix + '*'))) {
+foreach ($d in Get-UpdateFolders) {
   Remove-WorkFolder $d.FullName
   $cleaned += [string]$d.Name
 }
@@ -4046,6 +4058,7 @@ if (-not (Test-OwnedFolder $folder) -or -not $acl.AreAccessRulesProtected -or $d
 # 3. Register, start and wait.
 $resultPath = Join-Path $folder 'result.json'
 $stillRunning = $false
+$registered = $false
 $cleanupComplete = $true
 $resultJson = $null
 $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -4053,25 +4066,42 @@ try {
   $action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument ('-NoProfile -NonInteractive -EncodedCommand ' + $Data.taskCommand)
   $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+  $registered = $true
   [void](Register-ScheduledTask -TaskName $Data.taskName -TaskPath '\' -Action $action -Principal $principal -Settings $settings)
   Start-ScheduledTask -TaskName $Data.taskName -TaskPath '\'
   while ($true) {
     if (Test-Path -LiteralPath $resultPath) { $resultJson = [IO.File]::ReadAllText($resultPath); break }
-    $state = [string](Get-ScheduledTask -TaskName $Data.taskName -TaskPath '\').State
-    if ($state -ne 'Running' -and $timer.Elapsed.TotalSeconds -gt 30) {
+    $active = Test-TaskActive (Get-ScheduledTask -TaskName $Data.taskName -TaskPath '\' -ErrorAction Stop)
+    if (-not $active -and $timer.Elapsed.TotalSeconds -gt 30) {
       Start-Sleep -Seconds 2
       if (Test-Path -LiteralPath $resultPath) { continue }
       throw "hyperv-updates:task-no-result"
     }
     if ($timer.Elapsed.TotalSeconds -ge $Data.waitSec) {
-      if ($state -eq 'Running') { $stillRunning = $true; break }
+      if ($active) { $stillRunning = $true; break }
     }
     Start-Sleep -Seconds $Data.pollSec
   }
+  # The result can appear before the task process ends: let it end first.
+  $settle = [Diagnostics.Stopwatch]::StartNew()
+  while (-not $stillRunning -and $settle.Elapsed.TotalSeconds -lt 60 -and
+         (Test-TaskActive (Get-ScheduledTask -TaskName $Data.taskName -TaskPath '\' -ErrorAction Stop))) {
+    Start-Sleep -Seconds 2
+  }
 } finally {
-  if (-not $stillRunning) {
-    try { Unregister-ScheduledTask -TaskName $Data.taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop } catch { $cleanupComplete = $false }
+  # Clean up only a task known not to be active. An active task, or one
+  # whose state cannot be read, keeps its task and folder for a later run.
+  $removable = -not $registered
+  if ($registered -and -not $stillRunning) {
+    try { $removable = -not (Test-TaskActive (Get-ScheduledTask -TaskName $Data.taskName -TaskPath '\' -ErrorAction Stop)) } catch { $removable = $false }
+  }
+  if ($removable) {
+    if ($registered) {
+      try { Unregister-ScheduledTask -TaskName $Data.taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop } catch { $cleanupComplete = $false }
+    }
     try { Remove-WorkFolder $folder } catch { $cleanupComplete = $false }
+  } else {
+    $cleanupComplete = $false
   }
 }
 if ($stillRunning) {
@@ -4264,7 +4294,7 @@ export const RestartPreflightScript = UPDATE_FUNCTIONS + String.raw`
   host = Get-HostState
   bootOrder = Get-BootOrder
   vms = Get-VmStates
-  installRunning = (@(Get-UpdateTasks | Where-Object { [string]$_.State -eq 'Running' }).Count -gt 0)
+  installRunning = (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0)
 } | ConvertTo-Json -Depth 5 -Compress
 `;
 
@@ -4282,7 +4312,7 @@ if ([string]$order.firmwareType -cne [string]$Data.firmwareType -or
     (@($order.bootSequence) -join ',') -cne $Data.bootSequence) {
   throw "hyperv-updates:boot-order-changed"
 }
-if (@(Get-UpdateTasks | Where-Object { [string]$_.State -eq 'Running' }).Count -gt 0) { throw "hyperv-updates:install-running" }
+if (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0) { throw "hyperv-updates:install-running" }
 $named = @($Data.shutdownVms)
 $all = @(Get-VM -ErrorAction Stop)
 foreach ($n in $named) {
@@ -4305,6 +4335,7 @@ foreach ($vm in @(Get-VM -ErrorAction Stop)) {
   $state = $vm.State.ToString()
   if ($state -cne 'Off' -and $state -cne 'Saved') { throw "hyperv-updates:vm-stop-failed" }
 }
+if (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0) { throw "hyperv-updates:install-running" }
 $before = (Get-HostState).lastBootTime
 & shutdown.exe /r /t 20 /d p:2:17 /c 'Restart requested by swamp restartHost' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "hyperv-updates:restart-refused" }
@@ -4340,14 +4371,15 @@ export function restartRefusal(
   const known = new Set(pre.vms.map((v) => v.name.toLowerCase()));
   const missing = shutdownVms.filter((n) => !known.has(n.toLowerCase()));
   if (missing.length) {
-    return `shutdownVms names VMs the host does not have: ${
-      missing.join(", ")
-    }`;
+    return `shutdownVms names ${missing.length} VM(s) the host does not have`;
   }
+  // Counts only: VM names are host data and stay out of errors and logs.
+  // updatesScan's restartCheck.vmsNotOff lists the blocking VMs.
   const blocking = blockingVms(pre.vms, shutdownVms);
   if (blocking.length) {
-    return "these VMs are not Off or Saved and shutdownVms does not name " +
-      `them as running: ${blocking.join(", ")}`;
+    return `${blocking.length} VM(s) are not Off or Saved and shutdownVms ` +
+      "does not name them as running; updatesScan lists them in " +
+      "restartCheck.vmsNotOff";
   }
   return null;
 }
