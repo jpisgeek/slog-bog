@@ -46,6 +46,7 @@ import {
   oneEnvelope,
   parseRow,
   PART_SEP,
+  PathPresence,
   PsCheckpointRow,
   psQuote,
   PsStateRow,
@@ -1424,7 +1425,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
   });
   assertEquals(
     await sha256Hex(script),
-    "94395f4e59c592c638618244db49e433a1050091f5d70e5b031435f121a9712f",
+    "6dbf72de20aaeafa4ad9cbca69caa6787b7db119ba00dac3d06fce4ad28a6e91",
   );
 });
 
@@ -1643,7 +1644,7 @@ Deno.test("buildWindowsImage refuses a case-sensitive output folder before anyth
     "if (Get-FolderCaseSensitive $caseFolder) { throw 'output folder is case-sensitive' }",
   );
   assert(check > 0);
-  assert(check < script.indexOf("$exists = Test-Path"));
+  assert(check < script.indexOf("$exists = Test-Present $output"));
   assert(check < script.indexOf("New-VHD"));
   // The three answers: a read uses the flag, "not supported" errors mean
   // not case-sensitive, any other error refuses.
@@ -1715,4 +1716,52 @@ Deno.test("the host-answers check forwards a cancel signal when it has one", asy
     "hostAnswersCheck(context.globalArgs, context.signal)",
   );
   assertStringIncludes(src, "signal ?? new AbortController().signal,");
+});
+
+Deno.test("no check reads a failed Test-Path as absent where absent is the good answer", async () => {
+  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  assertStringIncludes(
+    PathPresence,
+    "catch [System.Management.Automation.ItemNotFoundException] { return $false }",
+  );
+  for (
+    const needle of [
+      "if (Test-Present $path) { throw 'disk remains present' }",
+      "$exists = Test-Present $output",
+      "while ($caseFolder -and -not (Test-Present $caseFolder)) {",
+      "if (Test-Present $folder) { throw 'VM folder already exists' }",
+      "try { $present = Test-Present $d } catch { $present = $true }",
+      "try { if (Test-Present $d) { $ok = $false } } catch { $ok = $false }",
+      "componentServicing = (Test-Present 'HKLM:",
+      "windowsUpdate = (Test-Present 'HKLM:",
+      "restartRequested = (Test-Present ('HKLM:",
+      'if (Test-Present $folder) { throw "hyperv-updates:work-folder-exists" }',
+      "catch [System.Management.Automation.ItemNotFoundException] { $gone = $true }",
+    ]
+  ) assertStringIncludes(src, needle);
+  for (
+    const old of [
+      "if (Test-Path -LiteralPath $path) { throw 'disk remains present' }",
+      "[bool](Test-Path -LiteralPath 'HKLM:",
+      "if (Test-Path -LiteralPath ('HKLM:\\' + $restartMarker))",
+      "-not (Test-Path -LiteralPath (Join-Path $scripts 'SetupComplete.ps1'))",
+    ]
+  ) assertFalse(src.includes(old), old);
+});
+
+Deno.test("names, extensions and IDs compare ordinal where a match acts", async () => {
+  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  // A linguistic -eq matches spellings Windows keeps apart (and ignores a
+  // soft hyphen); these matches now pick or protect a target ordinally.
+  const code = src.split("\n").filter((l) => !/^\s*(#|\/\/|\*)/.test(l));
+  for (const l of code) {
+    assertFalse(
+      /\$_\.Name -eq /.test(l) && !l.includes("VM already exists"),
+      l,
+    );
+  }
+  assertStringIncludes(
+    src,
+    "[string]::Equals([System.IO.Path]::GetExtension($child), '.avhdx', [StringComparison]::OrdinalIgnoreCase)",
+  );
 });

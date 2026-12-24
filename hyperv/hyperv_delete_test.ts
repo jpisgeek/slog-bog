@@ -90,7 +90,7 @@ Deno.test("a parent is the VM's own only behind a checkpoint disk in the same fo
   // only Hyper-V's own .avhdx checkpoint disks point at the VM's own disk.
   assertStringIncludes(
     fn,
-    "if ([System.IO.Path]::GetExtension($child) -ne '.avhdx') { return $false }",
+    "if (-not [string]::Equals([System.IO.Path]::GetExtension($child), '.avhdx', [StringComparison]::OrdinalIgnoreCase)) { return $false }",
   );
   assertStringIncludes(fn, "GetDirectoryName((Normalise-Path $child))");
   assertStringIncludes(fn, "GetDirectoryName((Normalise-Path $parent))");

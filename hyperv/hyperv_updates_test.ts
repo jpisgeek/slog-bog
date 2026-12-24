@@ -941,12 +941,15 @@ Deno.test("a requested restart keeps installs out until the next boot", () => {
   // The install refuses while the key exists, under the lock, before cleanup.
   const i = code(InstallScript.slice(f.length));
   const refuse = i.indexOf(
-    `if (Test-Path -LiteralPath ('HKLM:\\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }`,
+    `if (Test-Present ('HKLM:\\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }`,
   );
   assert(refuse > i.indexOf("$installLock = Enter-InstallLock"));
   assert(refuse < i.indexOf("$leftTasks = Get-UpdateTasks"));
   // The host state reports it, and it counts as a pending restart.
-  assertStringIncludes(f, "restartRequested = [bool](Test-Path -LiteralPath");
+  assertStringIncludes(
+    f,
+    "restartRequested = (Test-Present ('HKLM:\\' + $restartMarker))",
+  );
 });
 
 Deno.test("a task counts as registered only after registration succeeds", () => {
@@ -973,7 +976,7 @@ Deno.test("a second restart request is refused and never removes the first one's
   const r = code(RestartScript.slice(UPDATE_FUNCTIONS.length));
   const lock = r.indexOf("$installLock = Enter-InstallLock");
   const refuse = r.indexOf(
-    `if (Test-Path -LiteralPath ('HKLM:\\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }`,
+    `if (Test-Present ('HKLM:\\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }`,
   );
   assert(lock >= 0 && lock < refuse);
   assert(refuse < r.indexOf("Stop-VM -VM $vm"));

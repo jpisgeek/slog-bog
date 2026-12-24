@@ -386,6 +386,20 @@ holding host inventory, like the resources this model writes.
   exactly), or nothing is written (`buildWindowsImage target
   mismatch`), as
   `deleteDisk` already checked its reply.
+- **A failed read no longer passes as "absent".** `Test-Path` answers false when
+  it cannot read a path, so "is the disk gone?", "is a restart pending?" and
+  "does this folder exist?" could take a failed read for the good answer. Those
+  checks now treat only a real not-found as absent, and fail on any other error:
+  the disk-removal checks of `delete` and `deleteDisk`, the restart signals and
+  restart marker of the update methods, the output and folder checks of
+  `buildWindowsImage`, `createVm` and `updatesInstall`, and the end-of-setup
+  check of `provisionWindows`.
+- **Names that pick a target compare ordinally.** PowerShell's `-eq` compares
+  text linguistically, so it matched spellings Windows keeps apart and ignored
+  characters such as a soft hyphen. The VM, checkpoint and switch lookups,
+  `restartHost`'s VM list and the check for Hyper-V's own `.avhdx` disks now
+  compare ordinally, ignoring case as Hyper-V does. Each still refuses unless
+  exactly one object matches.
 - **A sweep refuses same-named objects instead of keeping one.** Hyper-V allows
   two VMs, two virtual switches, or two checkpoints of one VM with the same
   name. They got one resource ID, so `discover` (or a checkpoint method's record

@@ -1814,7 +1814,7 @@ async function vmState(
   const ps = `
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
-$hits = @(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq ${name} })
+$hits = @(Get-VM -ErrorAction Stop | Where-Object { [string]::Equals($_.Name, ${name}, [StringComparison]::OrdinalIgnoreCase) })
 if ($hits.Count -gt 1) {
   throw "expected at most one VM matching the given name, found $($hits.Count)"
 }
@@ -1925,7 +1925,7 @@ $vm = $hits[0]`;
  * only on `$vm` or its immutable `$vm.Id`, never on the name again.
  */
 export const RESOLVE_ONE_VM_FROM_DATA = String
-  .raw`$hits = @(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq $Data.vmName })
+  .raw`$hits = @(Get-VM -ErrorAction Stop | Where-Object { [string]::Equals($_.Name, [string]$Data.vmName, [StringComparison]::OrdinalIgnoreCase) })
 if ($hits.Count -ne 1) {
   throw "expected exactly one VM matching the given name, found $($hits.Count)"
 }
@@ -2119,7 +2119,9 @@ async function checkpoint(
 # That keeps the earlier requirement -- a suppressed error must never read as
 # "no duplicate" -- without manufacturing the failure it was guarding against.
 $all = @(Get-VMSnapshot -VM $vm)
-$existing = @($all | Where-Object { $_.Name -eq ${psQuote(args.name)} })
+$existing = @($all | Where-Object { [string]::Equals($_.Name, ${
+      psQuote(args.name)
+    }, [StringComparison]::OrdinalIgnoreCase) })
 if ($existing.Count -ne 0) {
   throw "a checkpoint with that name already exists on this VM"
 }
@@ -2177,7 +2179,9 @@ async function restoreCheckpoint(
 # could appear, and Restore-VMSnapshot would then roll back to whichever it
 # matched -- discarding a different span of work than was acknowledged.
 $all = @(Get-VMSnapshot -VM $vm)
-$snaps = @($all | Where-Object { $_.Name -eq ${psQuote(args.name)} })
+$snaps = @($all | Where-Object { [string]::Equals($_.Name, ${
+      psQuote(args.name)
+    }, [StringComparison]::OrdinalIgnoreCase) })
 if ($snaps.Count -ne 1) {
   throw "expected exactly one checkpoint matching the given name, found $($snaps.Count)"
 }
@@ -2223,7 +2227,9 @@ async function removeCheckpoint(
     `${resolveOneVm(args.vmName)}
 # Same reason as restore: the check and the deletion have to be one operation.
 $all = @(Get-VMSnapshot -VM $vm)
-$snaps = @($all | Where-Object { $_.Name -eq ${psQuote(args.name)} })
+$snaps = @($all | Where-Object { [string]::Equals($_.Name, ${
+      psQuote(args.name)
+    }, [StringComparison]::OrdinalIgnoreCase) })
 if ($snaps.Count -ne 1) {
   throw "expected exactly one checkpoint matching the given name, found $($snaps.Count)"
 }
@@ -2411,6 +2417,20 @@ function Get-DiskChain([string]$path) {
 `;
 
 /**
+ * Whether an item exists, without turning a failed read into "absent".
+ * Test-Path answers false when it cannot read a path (no access, a broken
+ * volume), so a check like "is the disk gone?" or "is a restart pending?"
+ * read a failure as the good answer. Test-Present is false only for a real
+ * not-found error, and throws on any other.
+ */
+export const PathPresence = String.raw`
+function Test-Present([string]$path) {
+  try { $null = Get-Item -LiteralPath $path -Force -ErrorAction Stop; return $true }
+  catch [System.Management.Automation.ItemNotFoundException] { return $false }
+}
+`;
+
+/**
  * The one rule for which disks a VM uses: its current drives and the drives
  * of every checkpoint it has. A disk that only a checkpoint keeps is storage
  * that VM needs to restore the checkpoint. Any enumeration error stops the
@@ -2430,7 +2450,8 @@ function Get-VmDrivePaths($vm) {
 
 // This walk uses the same drive rule, depth bound and fail-closed semantics
 // as delete.
-const FindAttachedDisk = VmDrivePaths + FileIdentity + DiskChain + String.raw`
+const FindAttachedDisk = PathPresence + VmDrivePaths + FileIdentity +
+  DiskChain + String.raw`
 function Find-AttachedDisk([string]$path) {
   # Compared by file identity, not path text (see Get-FileIdentity).
   $target = Get-FileIdentity $path
@@ -2464,7 +2485,7 @@ if ($disk.Attached -or (Find-AttachedDisk $path)) { throw 'disk is attached' }
 if ($disk.VhdType -ne 'Differencing' -and -not $Data.allowBaseDisk) { throw 'base disk refused' }
 if ((Get-VHD -Path $path).Attached -or (Find-AttachedDisk $path)) { throw 'disk is attached' }
 Remove-Item -LiteralPath $path
-if (Test-Path -LiteralPath $path) { throw 'disk remains present' }
+if (Test-Present $path) { throw 'disk remains present' }
 @{ path = $path; vhdType = $disk.VhdType.ToString(); parentPath = $(if ($disk.ParentPath) { [string]$disk.ParentPath } else { $null }) } |
   ConvertTo-Json -Compress
 `,
@@ -2511,13 +2532,13 @@ $output = $Data.outputPath
 # before anything is read or written. A folder not yet made inherits the
 # setting of the nearest folder above it, so that one is checked.
 $caseFolder = Split-Path -Parent $output
-while ($caseFolder -and -not (Test-Path -LiteralPath $caseFolder -PathType Container)) {
+while ($caseFolder -and -not (Test-Present $caseFolder)) {
   $caseFolder = Split-Path -Parent $caseFolder
 }
 if (-not $caseFolder) { throw 'case sensitivity unreadable' }
 if (Get-FolderCaseSensitive $caseFolder) { throw 'output folder is case-sensitive' }
 $stamp = $iso.LastWriteTimeUtc.ToString('o')
-$exists = Test-Path -LiteralPath $output
+$exists = Test-Present $output
 $prior = $Data.prior
 if ($exists -and -not $Data.rebuild) {
   # Ordinal, case-insensitive: the prior record was found by the image ID,
@@ -2729,17 +2750,17 @@ export function createVmRequest(input: unknown): StdinRequest {
  * Create the VM and its disk, writing any first-boot files into the disk.
  * On failure it removes what it created and rethrows.
  */
-const CreateVmScript = String.raw`
+const CreateVmScript = PathPresence + String.raw`
 $ProgressPreference = 'SilentlyContinue'
 $name = $Data.vmName
 if (Get-VM | Where-Object { $_.Name -eq $name }) { throw 'VM already exists' }
-if (@(Get-VMSwitch | Where-Object { $_.Name -eq $Data.switchName }).Count -ne 1) {
+if (@(Get-VMSwitch | Where-Object { [string]::Equals($_.Name, [string]$Data.switchName, [StringComparison]::OrdinalIgnoreCase) }).Count -ne 1) {
   throw 'switch does not exist'
 }
 $root = (Get-VMHost).VirtualMachinePath
 if ($name -match '[\\/:<>|"?*]' -or $name.EndsWith('.')) { throw 'VM name is not a safe directory component' }
 $folder = Join-Path $root $name
-if (Test-Path -LiteralPath $folder) { throw 'VM folder already exists' }
+if (Test-Present $folder) { throw 'VM folder already exists' }
 $diskPath = Join-Path $folder 'system.vhdx'
 $parentPath = $null
 $folderCreated = $false
@@ -2998,8 +3019,12 @@ try {
       param([string]$nonce, [string]$marker)
       $scripts = Join-Path $env:WINDIR 'Setup\Scripts'
       $path = Join-Path $scripts $marker
-      (Test-Path -LiteralPath $path) -and ([IO.File]::ReadAllText($path) -ceq $nonce) -and
-        -not (Test-Path -LiteralPath (Join-Path $scripts 'SetupComplete.ps1'))
+      # SetupComplete.ps1 counts as gone only on a real not-found error: a
+      # read that fails is not "removed" (it throws, and the wait goes on).
+      $gone = $false
+      try { $null = Get-Item -LiteralPath (Join-Path $scripts 'SetupComplete.ps1') -Force -ErrorAction Stop }
+      catch [System.Management.Automation.ItemNotFoundException] { $gone = $true }
+      (Test-Path -LiteralPath $path) -and ([IO.File]::ReadAllText($path) -ceq $nonce) -and $gone
     } @($Data.nonce, $Data.doneMarker)
     if ($state.kind -eq 'auth') { throw 'stage' }
     if ($state.kind -eq 'ok' -and ($state.value | Select-Object -Last 1) -eq $true) { $done = $true }
@@ -3352,7 +3377,7 @@ $allowForce = ${args.confirmForcePowerOff ? "$true" : "$false"}
 $allowBase = ${args.allowBaseDisk ? "$true" : "$false"}
 ${
     args.deleteDisks
-      ? `${VmDrivePaths}${FileIdentity}${DiskChain}
+      ? `${PathPresence}${VmDrivePaths}${FileIdentity}${DiskChain}
 # Disks are compared by file identity in every check below. A failure to read
 # one is a refusal, never "not shared".
 function Get-DiskIdentity([string]$p) {
@@ -3394,7 +3419,9 @@ function Normalise-Path([string]$p) {
   try { return [System.IO.Path]::GetFullPath($p) } catch { return $p }
 }
 function Test-OwnParent([string]$child, [string]$parent) {
-  if ([System.IO.Path]::GetExtension($child) -ne '.avhdx') { return $false }
+  # Ordinal: a linguistic compare ignores characters such as a soft hyphen,
+  # so another extension could pass as Hyper-V's own .avhdx.
+  if (-not [string]::Equals([System.IO.Path]::GetExtension($child), '.avhdx', [StringComparison]::OrdinalIgnoreCase)) { return $false }
   $childDir = [System.IO.Path]::GetDirectoryName((Normalise-Path $child))
   $parentDir = [System.IO.Path]::GetDirectoryName((Normalise-Path $parent))
   return [string]::Equals($childDir, $parentDir, [StringComparison]::OrdinalIgnoreCase)
@@ -3546,7 +3573,8 @@ for ($i = 0; $i -lt $disks.Count; $i++) {
     # already destroyed and no envelope returned, which is exactly what the
     # comment above swore this loop would never do.
     $present = $true
-    try { $present = [bool](Test-Path -LiteralPath $d) } catch { $present = $true }
+    # Test-Present: absent only on a real not-found error.
+    try { $present = Test-Present $d } catch { $present = $true }
     if (-not $present) {
       # Already gone, and that is the outcome this method wanted. Hyper-V's
       # own cleanup removes automatic differencing disks when the VM and its
@@ -3559,7 +3587,7 @@ for ($i = 0; $i -lt $disks.Count; $i++) {
       # Verify absence rather than trusting the call. Note this can only turn
       # a claimed success into a failure, never the reverse -- and it is
       # wrapped for the same reason as the check above.
-      try { if (Test-Path -LiteralPath $d) { $ok = $false } } catch { $ok = $false }
+      try { if (Test-Present $d) { $ok = $false } } catch { $ok = $false }
     }
   }
   $results += [pscustomobject]@{ index = $i; removed = $ok }
@@ -3909,7 +3937,7 @@ export function blockingVms(
 }
 
 /** PowerShell functions shared by the update and restart scripts. */
-export const UPDATE_FUNCTIONS = String.raw`
+export const UPDATE_FUNCTIONS = PathPresence + String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $WarningPreference = 'SilentlyContinue'
@@ -3933,10 +3961,11 @@ function Get-HostState {
     osBuild = '{0}.{1}' -f $cv.CurrentBuild, $cv.UBR
     lastBootTime = $os.LastBootUpTime.ToUniversalTime().ToString('o')
     restartPending = [ordered]@{
-      componentServicing = [bool](Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
-      windowsUpdate = [bool](Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+      # Test-Present: a key that cannot be read throws, never "no restart".
+      componentServicing = (Test-Present 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+      windowsUpdate = (Test-Present 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
       updateAgent = $agent
-      restartRequested = [bool](Test-Path -LiteralPath ('HKLM:\' + $restartMarker))
+      restartRequested = (Test-Present ('HKLM:\' + $restartMarker))
     }
   }
 }
@@ -4374,7 +4403,7 @@ function Remove-WorkFolder([string]$path) {
 #    cleanup or restart can act at the same time.
 $installLock = Enter-InstallLock
 try {
-if (Test-Path -LiteralPath ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
+if (Test-Present ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
 # 1. Leftovers from an earlier run: refuse while one runs, else remove them.
 $cleaned = @()
 $leftTasks = Get-UpdateTasks
@@ -4393,7 +4422,7 @@ foreach ($d in Get-UpdateFolders) {
 }
 # 2. A new folder, created with its access list: SYSTEM and Administrators only.
 $folder = Join-Path $env:ProgramData $Data.taskName
-if (Test-Path -LiteralPath $folder) { throw "hyperv-updates:work-folder-exists" }
+if (Test-Present $folder) { throw "hyperv-updates:work-folder-exists" }
 $security = New-Object System.Security.AccessControl.DirectorySecurity
 $security.SetOwner($admins)
 $security.SetAccessRuleProtection($true, $false)
@@ -4804,7 +4833,7 @@ export const RestartScript = UPDATE_FUNCTIONS + String.raw`
 # Hold the install lock until the restart is requested: no install starts.
 $installLock = Enter-InstallLock
 # A restart already requested in this boot: refuse, and leave its marker.
-if (Test-Path -LiteralPath ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
+if (Test-Present ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
 $order = Get-BootOrder
 if ($order.error) { throw "hyperv-updates:boot-order-unreadable" }
 if ([string]$order.firmwareType -cne [string]$Data.firmwareType -or
@@ -4816,13 +4845,13 @@ if (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0) { thro
 $named = @($Data.shutdownVms)
 $all = @(Get-VM -ErrorAction Stop)
 foreach ($n in $named) {
-  if (@($all | Where-Object { $_.Name -eq $n }).Count -ne 1) { throw "hyperv-updates:vm-not-unique" }
+  if (@($all | Where-Object { [string]::Equals($_.Name, [string]$n, [StringComparison]::OrdinalIgnoreCase) }).Count -ne 1) { throw "hyperv-updates:vm-not-unique" }
 }
 $toStop = @()
 foreach ($vm in $all) {
   $state = $vm.State.ToString()
   if ($state -ceq 'Off' -or $state -ceq 'Saved') { continue }
-  $isNamed = @($named | Where-Object { $_ -eq $vm.Name }).Count -gt 0
+  $isNamed = @($named | Where-Object { [string]::Equals([string]$_, $vm.Name, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
   if (-not $isNamed -or $state -cne 'Running') { throw "hyperv-updates:vm-not-off" }
   $toStop += $vm
 }

@@ -391,7 +391,7 @@ Deno.test("every name-taking script resolves exactly one VM, case-insensitively"
   // Scripts reading the name from $Data use the shared guard, then the Id.
   assertStringIncludes(
     RESOLVE_ONE_VM_FROM_DATA,
-    "Where-Object { $_.Name -eq $Data.vmName }",
+    "Where-Object { [string]::Equals($_.Name, [string]$Data.vmName, [StringComparison]::OrdinalIgnoreCase) }",
   );
   assertStringIncludes(RESOLVE_ONE_VM_FROM_DATA, "if ($hits.Count -ne 1)");
   const exec = guestExecRequest({
@@ -417,7 +417,7 @@ Deno.test("every name-taking script resolves exactly one VM, case-insensitively"
   // The state probe counts matches too, and refuses more than one.
   assertStringIncludes(
     src,
-    "$hits = @(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq ${name} })\nif ($hits.Count -gt 1)",
+    "$hits = @(Get-VM -ErrorAction Stop | Where-Object { [string]::Equals($_.Name, ${name}, [StringComparison]::OrdinalIgnoreCase) })\nif ($hits.Count -gt 1)",
   );
 });
 
