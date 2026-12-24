@@ -243,7 +243,7 @@ disks in place and use deleteDisk on its child.
 | --------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `updateScan`    | infinite | `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                          | Pending software updates and host restart facts, from updatesScan.                                        |
 | `updateInstall` | infinite | `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete` | Each approved update's outcome, from updatesInstall.                                                      |
-| `hostRestart`   | infinite | `requestedAt`, `restartIssued`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                      | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
+| `hostRestart`   | infinite | `requestedAt`, `restartIssued`, `vmStateKnown`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                      | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
 | `hostBoot`      | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                               | Proof of a stable boot after a restart, from waitHost.                                                    |
 | `image`         | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                                       | Windows golden image metadata.                                                                            |
 | `exec`          | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                   | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
@@ -298,7 +298,9 @@ globalArguments:
    exists. If a step fails after it has begun to stop VMs, the host does not
    restart, the stopped VMs stay off, and the method writes its record with
    `restartIssued: false`, the failure, and the names of the VMs that are off,
-   before it fails. The key is removed again in that case.
+   before it fails. If the VM states cannot be read at that point, the record
+   says so (`vmStateKnown: false`) and the error tells you to check every VM in
+   `shutdownVms`. The key is removed again in that case.
 4. `waitHost` is read-only. After a restart, Windows can restart a second time,
    so it waits until the boot time is newer than `sinceBootTime`, stays the same
    for `stableSec`, and no restart is pending.

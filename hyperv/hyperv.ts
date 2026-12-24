@@ -1495,8 +1495,10 @@ export function isRealInstant(v: string): boolean {
   const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
   if (mo < 1 || mo > 12 || d < 1 || d > days) return false;
   if (h > 23 || mi > 59 || s > 59) return false;
-  if (m[7] !== undefined && (Number(m[7]) > 14 || Number(m[8]) > 59)) {
-    return false;
+  if (m[7] !== undefined) {
+    const oh = Number(m[7]);
+    const om = Number(m[8]);
+    if (om > 59 || oh > 14 || (oh === 14 && om > 0)) return false;
   }
   return Number.isFinite(Date.parse(v.replace(" ", "T")));
 }
@@ -4343,9 +4345,24 @@ export function installFailureMessage(e: unknown): string {
   const before = INSTALL_REFUSED_BEFORE_TASK.some((r) =>
     msg.endsWith(`: ${r}`)
   );
-  return before ? msg : `${msg}. The install task may have run and ` +
-    "installed some of the approved updates; run updatesScan before you " +
-    "try again.";
+  return before ? msg : `${msg}. ${SCAN_AGAIN}`;
+}
+
+/** What every install failure after the task could have run tells the operator. */
+export const SCAN_AGAIN = "The install task may have run and installed " +
+  "some of the approved updates; run updatesScan before you try again.";
+
+/** Run a check on the install's reply; a failure gets SCAN_AGAIN added. */
+function afterTask<T>(f: () => T): T {
+  try {
+    return f();
+  } catch (e) {
+    throw new Error(
+      `${
+        e instanceof Error ? e.message : "updatesInstall failed"
+      }. ${SCAN_AGAIN}`,
+    );
+  }
 }
 
 /** The stored updateInstall record. */
@@ -4384,10 +4401,13 @@ async function updatesInstall(
   } catch (e) {
     throw new Error(installFailureMessage(e));
   }
-  const reply = parseRow(
-    InstallEnvelope,
-    oneEnvelope(raw, "updatesInstall"),
-    "updatesInstall reply",
+  // Past this point the task may have run: every failure says to scan.
+  const reply = afterTask(() =>
+    parseRow(
+      InstallEnvelope,
+      oneEnvelope(raw, "updatesInstall"),
+      "updatesInstall reply",
+    )
   );
   if (reply.stillRunning) {
     throw new Error(
@@ -4397,9 +4417,13 @@ async function updatesInstall(
     );
   }
   if (reply.workFolderAcl.join(",") !== WORK_FOLDER_SIDS.join(",")) {
-    throw new Error("updatesInstall: the work folder access list was wrong");
+    throw new Error(
+      "updatesInstall: the work folder access list was wrong. " + SCAN_AGAIN,
+    );
   }
-  const result = checkInstallResult(args.updates, reply.resultJson);
+  const result = afterTask(() =>
+    checkInstallResult(args.updates, reply.resultJson)
+  );
   const summary = summariseInstall(result.items);
   const record = UpdateInstallSchema.parse({
     installedAt: new Date().toISOString(),
@@ -4435,7 +4459,7 @@ async function updatesInstall(
   if (result.error !== null) {
     throw new Error(
       "updatesInstall: the install failed on the host; the record lists " +
-        "each update's outcome",
+        "each update's outcome. " + SCAN_AGAIN,
     );
   }
   ctx.logger.info(
@@ -4535,15 +4559,17 @@ try {
   $failure = 'unclassified'
   if ([string]$_ -match 'hyperv-updates:([a-z-]+)') { $failure = $Matches[1] }
   # Name the VMs that are off now; a Stop-VM that threw may still have
-  # stopped its VM. If the states cannot be read, name those Stop-VM stopped.
+  # stopped its VM. If the states cannot be read, name those Stop-VM
+  # stopped, and say the states are not known: others may be off too.
   $off = $stopped
+  $stateKnown = $true
   try {
     $off = @(foreach ($vm in $toStop) {
       $s = (Get-VM -Id $vm.Id -ErrorAction Stop).State.ToString()
       if ($s -ceq 'Off' -or $s -ceq 'Saved') { [string]$vm.Name }
     })
-  } catch { $off = $stopped }
-  $reply = [ordered]@{ restartIssued = $false; failure = $failure; vmsStopped = @($off) }
+  } catch { $off = $stopped; $stateKnown = $false }
+  $reply = [ordered]@{ restartIssued = $false; failure = $failure; vmsStopped = @($off); vmStateKnown = $stateKnown }
 }
 if ($null -eq $reply) { $reply = [ordered]@{ restartIssued = $true; lastBootTime = $before; vmsStopped = $stopped } }
 $reply | ConvertTo-Json -Compress
@@ -4567,16 +4593,20 @@ export const RestartReply = z.discriminatedUnion("restartIssued", [
       z.enum([...UPDATE_REFUSALS, "unclassified"]),
     ),
     vmsStopped: z.array(SafeName).max(32),
+    vmStateKnown: z.boolean(),
   }).strict(),
 ]);
 
 /**
  * The stored hostRestart record. With restartIssued false the host did not
- * restart, and vmsStopped names the VMs that were stopped and stay off.
+ * restart, and vmsStopped names the VMs that were stopped and stay off. With
+ * vmStateKnown false the VM states could not be read after the failure, so
+ * other VMs named in shutdownVms may be off too.
  */
 export const HostRestartSchema = z.object({
   requestedAt: z.string(),
   restartIssued: z.boolean(),
+  vmStateKnown: z.boolean(),
   failure: z.enum([...UPDATE_REFUSALS, "unclassified"]).nullable(),
   lastBootTimeBefore: z.string().nullable(),
   bootOrder: BootOrderVerdict,
@@ -4687,6 +4717,7 @@ async function restartHost(
   const record = HostRestartSchema.parse({
     requestedAt: new Date().toISOString(),
     restartIssued: reply.restartIssued,
+    vmStateKnown: reply.restartIssued ? true : reply.vmStateKnown,
     failure: reply.restartIssued ? null : reply.failure,
     lastBootTimeBefore: reply.restartIssued ? reply.lastBootTime : null,
     bootOrder: judgeBootOrder(pre.bootOrder),
@@ -4696,9 +4727,15 @@ async function restartHost(
     // Counts only in the error and log; the record names the VMs.
     await ctx.writeResource("hostRestart", "host-restart", record);
     throw new Error(
-      `restartHost failed (${reply.failure}) after it began to stop VMs: ` +
-        `${reply.vmsStopped.length} VM(s) are off and stay off, and the ` +
-        "host did not restart. The host-restart record names them.",
+      `restartHost failed (${reply.failure}) after it began to stop VMs, ` +
+        "and the host did not restart. " +
+        (reply.vmStateKnown
+          ? `${reply.vmsStopped.length} VM(s) are off and stay off; the ` +
+            "host-restart record names them."
+          : `The VM states could not be read: ${reply.vmsStopped.length} ` +
+            "VM(s) are known to be off (the host-restart record names " +
+            "them), and others named in shutdownVms may be off too. Check " +
+            "every VM named in shutdownVms."),
     );
   }
   ctx.logger.info("restartHost: restart requested, {vms} VM(s) stopped", {

@@ -1082,6 +1082,7 @@ Deno.test("restartHost that fails after stopping VMs records them, then fails", 
               restartIssued: false,
               failure: "restart-refused",
               vmsStopped: ["vm1"],
+              vmStateKnown: true,
             }),
           },
         ],
@@ -1099,6 +1100,38 @@ Deno.test("restartHost that fails after stopping VMs records them, then fails", 
   assertEquals(rec.failure, "restart-refused");
   assertEquals(rec.vmsStopped, ["vm1"]);
   assertEquals(rec.lastBootTimeBefore, null);
+  assertEquals(rec.vmStateKnown, true);
+});
+
+Deno.test("restartHost that cannot read VM states after a failure says so", async () => {
+  const written: unknown[] = [];
+  const err = await assertRejects(
+    () =>
+      runWith(
+        "restartHost",
+        { shutdownVms: ["vm1"], timeoutSec: 900 },
+        [
+          { stdout: JSON.stringify(PRE) },
+          {
+            stdout: JSON.stringify({
+              restartIssued: false,
+              failure: "something-new",
+              vmsStopped: [],
+              vmStateKnown: false,
+            }),
+          },
+        ],
+        written,
+      ),
+    Error,
+    "Check every VM named in shutdownVms",
+  );
+  assertStringIncludes(err.message, "could not be read");
+  // deno-lint-ignore no-explicit-any
+  const rec = written[0] as any;
+  assertEquals(rec.vmStateKnown, false);
+  // An unknown failure text is still recorded, as unclassified.
+  assertEquals(rec.failure, "unclassified");
 });
 
 Deno.test("restartHost with no reply says named VMs may be stopped", async () => {
@@ -1196,6 +1229,7 @@ Deno.test("an impossible host date is refused", () => {
       "2026-12-23T22:19:54.5000000Z",
       "2026-12-23 22:19:54Z",
       "2024-02-29T00:00:00+05:30",
+      "2026-01-01T00:00:00+14:00",
     ]
   ) assert(isRealInstant(v), v);
   for (
@@ -1206,6 +1240,7 @@ Deno.test("an impossible host date is refused", () => {
       "2026-01-01T24:00:00Z",
       "2026-01-01T00:60:00Z",
       "2026-01-01T00:00:00+15:00",
+      "2026-01-01T00:00:00+14:59",
       "2026-00-10T00:00:00Z",
     ]
   ) assertFalse(isRealInstant(v), v);
@@ -1231,4 +1266,34 @@ Deno.test("an install with no reply says to scan again, unless it was refused fi
     new Error("powershell over ssh failed (exit 1): install-running"),
   );
   assertFalse(refused.includes("updatesScan"));
+});
+
+Deno.test("an install reply that fails its checks says to scan again", async () => {
+  for (
+    const reply of [
+      { nope: true },
+      DONE_REPLY({
+        error: null,
+        hresult: null,
+        rebootRequired: false,
+        items: [{ ...item(ID_A, "installed"), resultCode: 4 }],
+      }),
+      DONE_REPLY({
+        error: "install-failed",
+        hresult: -1,
+        rebootRequired: false,
+        items: [item(ID_A, "selected")],
+      }),
+      DONE_REPLY(
+        { error: null, hresult: null, rebootRequired: false, items: [] },
+        ["S-1-1-0"],
+      ),
+    ]
+  ) {
+    await assertRejects(
+      () => runInstall(reply, []),
+      Error,
+      "run updatesScan before you try again",
+    );
+  }
 });

@@ -53,7 +53,9 @@ caveats: |
      fails after it has begun to stop VMs, the host does not restart, the
      stopped VMs stay off, and the method writes its record with
      `restartIssued: false`, the failure, and the names of the VMs that are
-     off, before it fails. The key is removed again in that case.
+     off, before it fails. If the VM states cannot be read at that point,
+     the record says so (`vmStateKnown: false`) and the error tells you to
+     check every VM in `shutdownVms`. The key is removed again in that case.
   4. `waitHost` is read-only. After a restart, Windows can restart a second
      time, so it waits until the boot time is newer than `sinceBootTime`,
      stays the same for `stableSec`, and no restart is pending.

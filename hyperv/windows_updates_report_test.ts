@@ -262,6 +262,7 @@ Deno.test("a scan before a failed restart wait never makes the run clean", async
   const restart = {
     requestedAt: "t",
     restartIssued: true,
+    vmStateKnown: true,
     failure: null,
     lastBootTimeBefore: "t",
     bootOrder: "windowsFirst",
@@ -352,6 +353,7 @@ Deno.test("a failed restart shows the VMs it stopped and is never clean", async 
     ...step("restartHost", "hostRestart", {
       requestedAt: "t",
       restartIssued: false,
+      vmStateKnown: false,
       failure: "vm-stop-failed",
       lastBootTimeBefore: null,
       bootOrder: "windowsFirst",
@@ -370,6 +372,7 @@ Deno.test("a failed restart shows the VMs it stopped and is never clean", async 
   assertEquals(j.clean, false);
   assertStringIncludes(out.markdown, "Restart FAILED (vm-stop-failed)");
   assertStringIncludes(out.markdown, "VMs stopped: web\\_1.");
+  assertStringIncludes(out.markdown, "may be off too");
 });
 
 Deno.test("host text cannot add links, HTML or headings to the report", async () => {

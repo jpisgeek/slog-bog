@@ -139,6 +139,7 @@ export function summarise(
     restart: restart
       ? {
         restartIssued: restart.restartIssued,
+        vmStateKnown: restart.vmStateKnown,
         failure: restart.failure,
         vmsStopped: restart.vmsStopped,
         bootOrder: restart.bootOrder,
@@ -209,6 +210,12 @@ export function render(s: ReturnType<typeof summarise>): string {
     if (s.restart.vmsStopped.length) {
       out.push(
         "VMs stopped: " + s.restart.vmsStopped.map(mdText).join(", ") + ".\n",
+      );
+    }
+    if (!s.restart.vmStateKnown) {
+      out.push(
+        "The VM states could not be read after the failure: other VMs " +
+          "named in shutdownVms may be off too. Check each of them.\n",
       );
     }
   }
