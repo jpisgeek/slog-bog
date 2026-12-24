@@ -1687,3 +1687,31 @@ Deno.test("an update whose result was not read after Install() began is unknown,
   assertEquals(rec.unknown, [{ updateId: ID_A, revision: 1 }]);
   assertEquals(rec.failed, []);
 });
+
+Deno.test("an install that needs a restart with every result unread still writes its record", async () => {
+  const written: unknown[] = [];
+  await assertRejects(() =>
+    runInstall(
+      DONE_REPLY({
+        error: "install-failed",
+        hresult: -1,
+        rebootRequired: true,
+        items: [item(ID_A, "unknown")],
+      }),
+      written,
+    )
+  );
+  // deno-lint-ignore no-explicit-any
+  const rec = written[0] as any;
+  assertEquals(rec.unknown, [{ updateId: ID_A, revision: 1 }]);
+  assertEquals(rec.rebootRequired, true);
+  // Without an unread item, a restart need with no result still disagrees.
+  assert(
+    installResultContradiction({
+      error: null,
+      hresult: null,
+      rebootRequired: true,
+      items: [item(ID_A, "notOffered")],
+    } as never) !== null,
+  );
+});

@@ -1,4 +1,9 @@
-import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
+import {
+  assert,
+  assertEquals,
+  assertFalse,
+  assertStringIncludes,
+} from "jsr:@std/assert@1";
 import {
   type CleanInput,
   judgeClean,
@@ -835,4 +840,75 @@ Deno.test("unchecked and unknown updates each block clean on their own, and are 
     assertStringIncludes(out.markdown, `**${heading}:**`);
     assertStringIncludes(out.markdown, reason);
   }
+});
+
+Deno.test("the report says the approved updates are installed only when it is proven", async () => {
+  const C_UPD = upd(C, 1, "KB7");
+  const B_REF = { updateId: B, revision: 1 };
+  const said = "The approved updates are installed";
+  // Proven: every approved pair installed; an unrelated update pending.
+  const ok = await run([
+    step("updatesInstall", "updateInstall", ONE),
+    step("updatesScan", "updateScan", scan([C_UPD], "26100.1")),
+  ]);
+  assertStringIncludes(ok.markdown, said);
+  // Not proven: one approved update unknown, unchecked or failed, or an
+  // install error, with only an unrelated update pending.
+  for (
+    const install of [
+      {
+        ...ONE,
+        approved: [REF, B_REF],
+        unknown: [B_REF],
+        error: "install-failed",
+        hresult: -1,
+      },
+      {
+        ...ONE,
+        approved: [REF, B_REF],
+        unchecked: [B_REF],
+        error: "install-failed",
+        hresult: -1,
+      },
+      { ...ONE, approved: [REF, B_REF], failed: [B_REF] },
+      { ...ONE, approved: [REF, B_REF] },
+    ]
+  ) {
+    const out = await run([
+      step("updatesInstall", "updateInstall", install),
+      step("updatesScan", "updateScan", scan([C_UPD], "26100.1")),
+    ]);
+    assertFalse(out.markdown.includes(said), JSON.stringify(install));
+  }
+});
+
+Deno.test("a record that cannot be read from the store counts against clean", async () => {
+  const handleOnly = {
+    stepName: "updatesInstall",
+    modelType: "@jpisgeek/hyperv",
+    modelId: "m1",
+    methodName: "updatesInstall",
+    status: "succeeded",
+    dataHandles: [{
+      name: "updateInstall",
+      specName: "updateInstall",
+      version: 1,
+    }],
+  };
+  const out = await report.execute({
+    workflowName: "w",
+    workflowRunId: "r",
+    workflowStatus: "succeeded",
+    stepExecutions: [
+      handleOnly,
+      step("updatesScan", "updateScan", scan([], "26100.1")),
+    ],
+    dataRepository: {
+      getContent: () => Promise.reject(new Error("store down")),
+    },
+  });
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.clean, false);
+  assert(j.reasons.includes("the install record is missing or unreadable"));
 });

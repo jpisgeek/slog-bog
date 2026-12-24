@@ -395,3 +395,19 @@ Deno.test("each disk is re-read just before removal and refused if it changed", 
   );
   assert(reread > 0 && reread < changed && changed < other && other < remove);
 });
+
+Deno.test("only a present file that passed both checks reaches removal", () => {
+  const loop = withDisks.split("for ($i = 0; $i -lt $disks.Count; $i++) {")[1]
+    .split("$results += [pscustomobject]")[0];
+  // One presence read, inside the try; absence is final.
+  assertEquals(loop.split("Test-Present $d").length - 1, 2); // the read, and the verify after removal
+  const read = loop.indexOf("if (-not (Test-Present $d)) {");
+  const remove = loop.indexOf(
+    "Remove-Item -LiteralPath $d -Force -ErrorAction Stop",
+  );
+  assert(read > 0 && read < remove);
+  // Removal only in the branch that is neither blocked nor gone.
+  const branch = loop.slice(loop.indexOf("if ($blocked) {"));
+  assert(branch.indexOf("} elseif ($gone) {") < branch.indexOf("Remove-Item"));
+  assert(branch.indexOf("} else {") < branch.indexOf("Remove-Item"));
+});

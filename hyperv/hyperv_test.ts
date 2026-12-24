@@ -1424,7 +1424,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
   });
   assertEquals(
     await sha256Hex(script),
-    "2419ec246231481e024b343e7294fcf8eebcfeeed8baef2d5f836dcd3b257c0a",
+    "de7ebf41f34a904bcda2d638cc08742d5a540cf908f484a493a0ac97a5c28a12",
   );
 });
 
@@ -1731,7 +1731,7 @@ Deno.test("no check reads a failed Test-Path as absent where absent is the good 
       "$exists = Test-Present $output",
       "Assert-CaseInsensitivePath $output",
       "if (Test-Present $folder) { throw 'VM folder already exists' }",
-      "try { $present = Test-Present $d } catch { $present = $true }",
+      "if (-not (Test-Present $d)) {",
       "try { if (Test-Present $d) { $ok = $false } } catch { $ok = $false }",
       "componentServicing = (Test-Present 'HKLM:",
       "windowsUpdate = (Test-Present 'HKLM:",

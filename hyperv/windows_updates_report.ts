@@ -69,12 +69,20 @@ async function readRecord<T>(
   if (!handle) return null;
   let value: unknown = handle.attributes;
   if (value === undefined) {
-    const bytes = await ctx.dataRepository.getContent(
-      step.modelType,
-      step.modelId,
-      handle.name,
-      handle.version,
-    );
+    let bytes: Uint8Array | null;
+    try {
+      bytes = await ctx.dataRepository.getContent(
+        step.modelType,
+        step.modelId,
+        handle.name,
+        handle.version,
+      );
+    } catch (e) {
+      // A cancel stays a cancel; any other read failure is an unreadable
+      // record, which judgeClean names as a reason.
+      if (ctx.signal?.aborted) throw e;
+      return null;
+    }
     if (!bytes) return null;
     try {
       value = JSON.parse(new TextDecoder().decode(bytes));
@@ -273,6 +281,15 @@ export function summarise(
     : [];
   const approvedKeys = new Set(approved.map(key));
   const verdict = judgeClean({ ...facts, install, after, restart, boot });
+  // Proof that every approved pair installed, and nothing else went wrong
+  // with the install: only then may the report say so.
+  const installedKeys = new Set((install?.installed ?? []).map(key));
+  const approvedAllInstalled = install !== null && approved.length > 0 &&
+    approved.every((r) => installedKeys.has(key(r))) &&
+    install.error === null && install.failed.length === 0 &&
+    install.installedWithErrors.length === 0 &&
+    install.notOffered.length === 0 && install.unchecked.length === 0 &&
+    install.unknown.length === 0;
   return {
     before: before
       ? {
@@ -313,6 +330,7 @@ export function summarise(
     // The workflow's own assert decides; this repeats it for the reader.
     clean: verdict.clean,
     reasons: verdict.reasons,
+    approvedAllInstalled,
   };
 }
 
@@ -388,11 +406,7 @@ export function render(s: ReturnType<typeof summarise>): string {
     if (s.after.updateAgentUnknown) out.push(AGENT_UNKNOWN);
     out.push(lines("Approved and still pending", s.after.leftApproved));
     out.push(lines("Other pending", s.after.otherPending));
-    if (
-      s.after.leftApproved.length === 0 && s.after.otherPending.length &&
-      s.installed.length && s.failed.length === 0 &&
-      s.installedWithErrors.length === 0 && s.notOffered.length === 0
-    ) {
+    if (s.approvedAllInstalled && s.after.otherPending.length) {
       out.push(
         "The approved updates are installed. Other updates are still " +
           "pending (listed above), so the host is not clean.\n",

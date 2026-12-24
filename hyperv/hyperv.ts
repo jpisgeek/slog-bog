@@ -3816,45 +3816,37 @@ for ($i = 0; $i -lt $disks.Count; $i++) {
   # was destroyed, nor which disks went with it. So here a failed re-check
   # means "do not delete this one", recorded and reported, not "abandon
   # everything mid-way".
+  # One read decides: absent (already gone, as Hyper-V's own cleanup leaves
+  # automatic differencing disks), or present and then checked. Only a
+  # present file that passes both checks reaches Remove-Item; there is no
+  # second presence read that could let an unchecked file through.
   $blocked = $false
+  $gone = $false
   try {
-    # The file at this path NOW, not the one read before Remove-VM: if the
-    # path leads to another file, or another VM uses it, it is not removed.
-    $present = Test-Present $d
-    if ($present) {
+    if (-not (Test-Present $d)) {
+      $gone = $true
+    } else {
+      # The file at this path NOW, not the one read before Remove-VM: if the
+      # path leads to another file, or another VM uses it, it is not removed.
       $now = Get-DiskIdentity $d
       if (-not (Test-SameText $now $diskIds[$i])) { $blocked = $true }
       $current = Get-OtherDiskSet
       if ($current.Contains($now)) { $blocked = $true }
     }
   } catch {
+    # Any failure in the checks: this disk is not removed (and this loop,
+    # past the point of no return, does not throw).
     $blocked = $true
   }
   if ($blocked) {
     $ok = $false
+  } elseif ($gone) {
+    $ok = $true
   } else {
-    # Test-Path can THROW under $ErrorActionPreference='Stop' -- an unreadable
-    # or disconnected path is an error, not a false. Both calls in this loop
-    # run after Remove-VM, so an uncaught one aborts the script with the VM
-    # already destroyed and no envelope returned, which is exactly what the
-    # comment above swore this loop would never do.
-    $present = $true
-    # Test-Present: absent only on a real not-found error.
-    try { $present = Test-Present $d } catch { $present = $true }
-    if (-not $present) {
-      # Already gone, and that is the outcome this method wanted. Hyper-V's
-      # own cleanup removes automatic differencing disks when the VM and its
-      # checkpoints go, so by the time this loop runs some files legitimately
-      # no longer exist. The old form reported those as a failed removal and
-      # said they were "still on disk" -- about a file that was not.
-      $ok = $true
-    } else {
-      try { Remove-Item -LiteralPath $d -Force -ErrorAction Stop; $ok = $true } catch { $ok = $false }
-      # Verify absence rather than trusting the call. Note this can only turn
-      # a claimed success into a failure, never the reverse -- and it is
-      # wrapped for the same reason as the check above.
-      try { if (Test-Present $d) { $ok = $false } } catch { $ok = $false }
-    }
+    try { Remove-Item -LiteralPath $d -Force -ErrorAction Stop; $ok = $true } catch { $ok = $false }
+    # Verify absence rather than trusting the call: this can only turn a
+    # claimed success into a failure, never the reverse.
+    try { if (Test-Present $d) { $ok = $false } } catch { $ok = $false }
   }
   $results += [pscustomobject]@{ index = $i; removed = $ok }
 }`
@@ -4949,7 +4941,13 @@ export function installResultContradiction(
   if (r.items.some((i) => i.rebootRequired) && !r.rebootRequired) {
     return "an item needs a restart and the result does not";
   }
-  if (r.rebootRequired && !r.items.some((i) => i.resultCode !== null)) {
+  // The installer can report the restart need and then fail to give any
+  // per-update result: then every selected item is unknown.
+  const unread = r.error !== null &&
+    r.items.some((i) => i.outcome === "unknown");
+  if (
+    r.rebootRequired && !unread && !r.items.some((i) => i.resultCode !== null)
+  ) {
     return "the result needs a restart and no update ran";
   }
   return null;
