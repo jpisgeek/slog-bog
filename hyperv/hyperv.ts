@@ -1278,6 +1278,25 @@ export function matchCheckpoints<T extends { Name: string }>(
   return rows.filter((c) => c.Name.toLowerCase() === want);
 }
 
+/**
+ * Fold a Windows path's case for identity, one UTF-16 code unit at a time.
+ * Windows compares names by uppercasing each code unit, so C:\X and c:\x are
+ * one file. A whole-string toLowerCase is not the same rule: it turns U+0130
+ * into two code units (i + U+0307), so two different files shared one ID. A
+ * unit is folded only when its lowercase is one unit with the same uppercase;
+ * otherwise it is kept. Two paths fold alike only if each unit has the same
+ * uppercase, as Windows decides, and every ordinary path folds as before.
+ */
+export function foldWindowsPath(p: string): string {
+  let out = "";
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    const l = c.toLowerCase();
+    out += l.length === 1 && l.toUpperCase() === c.toUpperCase() ? l : c;
+  }
+  return out;
+}
+
 export function frameParts(parts: string[]): string {
   // The raw code units, NOT normalised. Windows keeps "café" with a
   // precomposed é and "café" with e + U+0301 as two different files (and two
@@ -2324,7 +2343,7 @@ async function buildWindowsImage(
   const id = await resourceId(
     targetKey(g),
     "image",
-    args.outputPath.toLowerCase(),
+    foldWindowsPath(args.outputPath),
   );
   // Our own stored record, possibly from an earlier version: read leniently and
   // pass on only the declared fields. The host's reply is parsed strictly.

@@ -347,7 +347,10 @@ holding host inventory, like the resources this model writes.
   them as different. The digest now uses the raw text; the readable slug is
   unchanged. **ID change:** a resource whose name or path is not in NFC form
   gets a new ID, and its old record is no longer updated. Names and paths
-  already in NFC form (all plain ASCII ones included) keep their IDs.
+  already in NFC form (all plain ASCII ones included) keep their IDs. Image IDs
+  fold case one character at a time, as Windows compares names: a path with a
+  character whose lowercase is two characters or has another uppercase (U+0130,
+  the Kelvin sign) gets a new image ID; other image paths keep theirs.
 - **A failed provisioning cleanup no longer reports `removed`.** After a failed
   `provisionWindows`, the search for leftover disk files ignored its own errors,
   so a search that could not read the folder looked like "no disk left". It now

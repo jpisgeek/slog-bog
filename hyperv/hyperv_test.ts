@@ -28,6 +28,7 @@ import {
   DiskDeleteEnvelope,
   dotNetDate,
   encodeCommand,
+  foldWindowsPath,
   frameParts,
   GlobalArgsSchema,
   GuestExecArgsSchema,
@@ -1500,4 +1501,26 @@ Deno.test("the global timeout is bounded so every SSH call has a finite deadline
 Deno.test("guestExec's user is sensitive, like the host login", () => {
   assertEquals(GuestExecArgsSchema.shape.user.meta()?.sensitive, true);
   assertEquals(GlobalArgsSchema.shape.user.meta()?.sensitive, true);
+});
+
+Deno.test("image identity folds case as Windows does, without merging different files", async () => {
+  const t = "admin@hv.example:22";
+  // Ordinary paths fold as the old toLowerCase did: their IDs do not change.
+  for (const p of ["C:\\VM\\Golden.vhdx", "D:\\Images\\WS2025-Std.VHDX"]) {
+    assertEquals(foldWindowsPath(p), p.toLowerCase());
+  }
+  // One file in two cases is one image.
+  assertEquals(
+    await resourceId(t, "image", foldWindowsPath("C:\\VM\\Golden.vhdx")),
+    await resourceId(t, "image", foldWindowsPath("c:\\vm\\golden.VHDX")),
+  );
+  // U+0130 and i + U+0307 are different files: different IDs.
+  const dotted = "C:\\vm\\\u0130mage.vhdx";
+  const combining = "C:\\vm\\i\u0307mage.vhdx";
+  assert(
+    await resourceId(t, "image", foldWindowsPath(dotted)) !==
+      await resourceId(t, "image", foldWindowsPath(combining)),
+  );
+  // The Kelvin sign lowercases to k but uppercases to itself: kept apart.
+  assert(foldWindowsPath("\u212a.vhdx") !== foldWindowsPath("k.vhdx"));
 });
