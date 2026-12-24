@@ -3517,6 +3517,11 @@ Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $Data.script, $secur
       }
     }
   }
+  # A password can contain the replacement text, so a replacement can make
+  # a form again: if any form remains, the whole output is dropped.
+  foreach ($f in $forms) {
+    if ($output.Contains($f)) { $output = ''; break }
+  }
   @{ output = $output; exitStatus = $status; truncated = $truncated } | ConvertTo-Json -Compress
 }
 `,
@@ -3582,6 +3587,9 @@ export function shapeExecRecord(
   if (record.truncated) {
     record.output = dropTrailingPrefix(record.output, forms);
   }
+  // A password can contain "[redacted]", so a replacement can make a form
+  // again: if any form remains, the whole output is dropped.
+  if (forms.some((f) => record.output!.includes(f))) record.output = "";
 }
 
 async function guestExec(input: z.infer<typeof GuestExecArgsSchema>, ctx: Ctx) {
@@ -4527,7 +4535,9 @@ export const InstallItem = z.object({
 export const TaskResult = z.object({
   error: z.literal("install-failed").nullable(),
   hresult: z.number().int().nullable(),
-  rebootRequired: z.boolean(),
+  // Null: the install began and its result (with the restart need) was not
+  // read.
+  rebootRequired: z.boolean().nullable(),
   items: z.array(InstallItem).max(40),
 }).strict();
 
@@ -4602,9 +4612,11 @@ try {
     if ($null -eq $u.Identity.RevisionNumber) { throw 'revision' }
     $item.offeredRevision = [int]$u.Identity.RevisionNumber
     if ($item.offeredRevision -ne $item.revision) { $item.outcome = 'revisionChanged'; continue }
+    # Selected (not installed) BEFORE the calls that can throw: a failure in
+    # AcceptEula or Add leaves a consistent record, never a half-read item.
+    $item.outcome = 'selected'
     if (-not $u.EulaAccepted) { $u.AcceptEula() }
     [void]$selected.Add($u)
-    $item.outcome = 'selected'
   }
   # Only now, after the whole list was read, is an approved update that was
   # not seen known to be not offered. A failure above leaves it unchecked.
@@ -4620,6 +4632,8 @@ try {
     # From here Windows may install some of them: an approved update whose
     # result is not read is unknown, never failed.
     $installStarted = $true
+    # Unknown until the installer's result is read.
+    $reply.rebootRequired = $null
     $result = $installer.Install()
     if ($null -eq $result.RebootRequired) { throw 'result' }
     $reply.rebootRequired = [bool]$result.RebootRequired
@@ -4938,13 +4952,18 @@ export function installResultContradiction(
         break;
     }
   }
-  if (r.items.some((i) => i.rebootRequired) && !r.rebootRequired) {
+  // Install() began and some result was not read: those items are unknown.
+  const unread = r.error !== null &&
+    r.items.some((i) => i.outcome === "unknown");
+  // The restart need is unread (null) only with such an unread install.
+  if (r.rebootRequired === null && !unread) {
+    return "the restart need is unread without an unread install";
+  }
+  if (r.items.some((i) => i.rebootRequired) && r.rebootRequired === false) {
     return "an item needs a restart and the result does not";
   }
   // The installer can report the restart need and then fail to give any
   // per-update result: then every selected item is unknown.
-  const unread = r.error !== null &&
-    r.items.some((i) => i.outcome === "unknown");
   if (
     r.rebootRequired && !unread && !r.items.some((i) => i.resultCode !== null)
   ) {
@@ -5008,7 +5027,7 @@ export const UpdateInstallSchema = z.object({
   unknown: z.array(UpdateRef),
   error: z.literal("install-failed").nullable(),
   hresult: z.number().int().nullable(),
-  rebootRequired: z.boolean(),
+  rebootRequired: z.boolean().nullable(),
   restartPending: z.boolean(),
   osBuild: z.string(),
   lastBootTime: z.string(),
@@ -5065,7 +5084,9 @@ async function updatesInstall(
     error: result.error,
     hresult: result.hresult,
     rebootRequired: result.rebootRequired,
-    restartPending: result.rebootRequired ||
+    // An unread restart need (null) counts as pending, so the restart gate
+    // is offered rather than skipped.
+    restartPending: result.rebootRequired !== false ||
       anyRestartPending(reply.host.restartPending),
     osBuild: reply.host.osBuild,
     lastBootTime: reply.host.lastBootTime,

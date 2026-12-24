@@ -191,6 +191,10 @@ const ALLOW: [string, string][] = [
     "$Data.taskCommand -cnotmatch '^[A-Za-z0-9+/=]+$'",
     "a case-sensitive regex with an ASCII class; also checked in TypeScript",
   ],
+  [
+    "if ($output.Contains($f)) { $output = ''; break }",
+    "String.Contains(string) is an ordinal compare",
+  ],
   // ordinal collections
   [
     "$othersDisks.Contains((Get-DiskIdentity $_))",

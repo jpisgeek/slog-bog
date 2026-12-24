@@ -1715,3 +1715,17 @@ Deno.test("an install that needs a restart with every result unread still writes
     } as never) !== null,
   );
 });
+
+Deno.test("an item is selected before the calls that can throw", () => {
+  const task = renderInstallTaskScript(TASK, [{ updateId: ID_A, revision: 1 }]);
+  const selected = task.indexOf("$item.outcome = 'selected'");
+  assert(selected > 0);
+  assert(
+    selected < task.indexOf("if (-not $u.EulaAccepted) { $u.AcceptEula() }"),
+  );
+  assert(selected < task.indexOf("[void]$selected.Add($u)"));
+  // The restart need is unknown from the moment Install() begins.
+  const unknown = task.indexOf("$reply.rebootRequired = $null");
+  assert(unknown > task.indexOf("$installStarted = $true"));
+  assert(unknown < task.indexOf("$result = $installer.Install()"));
+});

@@ -47,7 +47,9 @@ caveats: |
      listed every update, the approved updates it did not reach are
      recorded as `unchecked`, not as `notOffered`. If the install began
      but the result of an approved update could not be read, that update
-     is recorded as `unknown` (it may be installed), never as failed. It uses one SSH connection for the
+     is recorded as `unknown` (it may be installed), never as failed. If
+     the installer's restart need could not be read, `rebootRequired` is
+     null and `restartPending` is true, so the restart gate is offered. It uses one SSH connection for the
      whole install, so a short-lived agent key is enough. It tries to remove
      the task and folder afterwards, also after a failure, and reports
      `cleanupComplete: false` when a removal fails; a task that still runs at
@@ -181,8 +183,9 @@ caveats: |
     The guest now removes every form of the password the scrub knows
     (plain, base64 UTF-8, base64 UTF-16LE and the two answer-file forms)
     from each output line, error lines included, before the cap, and after
-    a cut drops any tail that is the start of a form. The host repeats
-    both. The cap keeps the head of the output, never the tail.
+    a cut drops any tail that is the start of a form. If a form is still
+    there after that (a password can contain the replacement text), the
+    whole output is dropped. The host repeats all three. The cap keeps the head of the output, never the tail.
   - **Guest SSH setup installs a known configuration and proves it.** On
     an image that already had the key file, an `sshd_config` or a running
     sshd, setup kept the key file's other access grants, kept the image's

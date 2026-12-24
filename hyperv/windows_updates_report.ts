@@ -192,6 +192,9 @@ export function judgeClean(
     if (inst.unknown.length) {
       why.push("an approved update's result is unknown (it may be installed)");
     }
+    if (inst.rebootRequired === null) {
+      why.push("the install's restart need was not read");
+    }
     if (inst.error !== null) why.push("the install reported an error");
     if (!inst.cleanupComplete) {
       why.push("the install task or work folder was not removed");
@@ -406,7 +409,10 @@ export function render(s: ReturnType<typeof summarise>): string {
     if (s.after.updateAgentUnknown) out.push(AGENT_UNKNOWN);
     out.push(lines("Approved and still pending", s.after.leftApproved));
     out.push(lines("Other pending", s.after.otherPending));
-    if (s.approvedAllInstalled && s.after.otherPending.length) {
+    if (
+      s.approvedAllInstalled && s.after.leftApproved.length === 0 &&
+      s.after.otherPending.length
+    ) {
       out.push(
         "The approved updates are installed. Other updates are still " +
           "pending (listed above), so the host is not clean.\n",

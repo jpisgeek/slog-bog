@@ -723,3 +723,27 @@ Deno.test("no cmdlet or function gets the raw output before the scrub", () => {
   );
   assert(json > scrub);
 });
+
+Deno.test("a replacement that makes the password again drops the whole output", () => {
+  // A password that holds the replacement text: replacing it can rebuild it.
+  const password = "Ab[redacted]1234xyz";
+  const output = "Ab" + password + "1234xyz";
+  const record = { output, truncated: false };
+  shapeExecRecord(record, { password, storeOutput: true });
+  for (const f of passwordForms(password)) {
+    assertFalse(record.output.includes(f));
+  }
+  assertEquals(record.output, "");
+  // The guest checks the same before it replies.
+  const script = guestExecRequest({
+    vmName: "e2e-win01",
+    user: "Administrator",
+    password: ADMIN_FIXTURE,
+    script: "hostname",
+  }).script;
+  const guard = script.indexOf(
+    "if ($output.Contains($f)) { $output = ''; break }",
+  );
+  assert(guard > script.indexOf("$output = $buffer.ToString()"));
+  assert(guard < script.indexOf("ConvertTo-Json -Compress", guard));
+});
