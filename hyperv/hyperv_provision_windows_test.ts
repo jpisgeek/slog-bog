@@ -31,6 +31,7 @@ import {
   LOGON_ATTEMPT_CAP,
   model,
   oneTimePassword,
+  passwordForms,
   ProvisionCleanup,
   provisionFailureMessage,
   provisionNonce,
@@ -592,4 +593,74 @@ Deno.test("a failed search for leftover disks never reports the cleanup as remov
     "Get-ChildItem -LiteralPath $folder -Recurse -Force -ErrorAction Stop",
   );
   assert(!cleanup.includes("SilentlyContinue"));
+});
+
+Deno.test("a cut never keeps the start of a password form, at any boundary", () => {
+  const forms = passwordForms(ADMIN_FIXTURE);
+  assertEquals(forms.length, 5);
+  for (const form of forms) {
+    for (let k = 1; k < form.length; k++) {
+      const record = {
+        output: "x".repeat(40) + form.slice(0, k),
+        truncated: true,
+      };
+      shapeExecRecord(record, { password: ADMIN_FIXTURE, storeOutput: true });
+      for (const f of forms) {
+        for (let j = 1; j < f.length; j++) {
+          assertFalse(
+            record.output.endsWith(f.slice(0, j)),
+            `form start of ${j} kept after a cut at ${k}`,
+          );
+        }
+      }
+      assert(record.output.startsWith("x".repeat(30)));
+    }
+  }
+  // Without a cut, only whole forms are removed.
+  const whole = { output: `a ${ADMIN_FIXTURE} b`, truncated: false };
+  shapeExecRecord(whole, { password: ADMIN_FIXTURE, storeOutput: true });
+  assertEquals(whole.output, "a [redacted] b");
+});
+
+Deno.test("the guest scrubs every form before its cap and trims a cut", () => {
+  const script = guestExecRequest({
+    vmName: "e2e-win01",
+    user: "Administrator",
+    password: ADMIN_FIXTURE,
+    script: "hostname",
+  }).script;
+  // The password reaches the guest only as a SecureString argument.
+  assertStringIncludes(
+    script,
+    "-ArgumentList $Data.script, $secure -ScriptBlock {",
+  );
+  assertStringIncludes(
+    script,
+    "param([string]$text, [Security.SecureString]$secret)",
+  );
+  // The same five forms as passwordForms.
+  for (
+    const form of [
+      "$plain,",
+      "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($plain))",
+      "[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($plain))",
+      "[Text.Encoding]::Unicode.GetBytes($plain + 'AdministratorPassword')",
+      "[Text.Encoding]::Unicode.GetBytes($plain + 'Password')",
+    ]
+  ) assertStringIncludes(script, form);
+  // Scrubbed before the cap, and trimmed after a cut.
+  const scrub = script.indexOf("$line = Remove-Secret ([string]$_)");
+  const cap = script.indexOf("$remaining = $limit - $buffer.Length");
+  assert(scrub > 0 && scrub < cap);
+  assertStringIncludes(
+    script,
+    "if ($truncated) { $output = Remove-TrailingPrefix $output }",
+  );
+  // TypeScript's forms match the guest's encodings.
+  const forms = passwordForms(ADMIN_FIXTURE);
+  assertEquals(forms[2], encodeCommand(ADMIN_FIXTURE));
+  assertEquals(
+    forms[3],
+    encodeUnattendPassword(ADMIN_FIXTURE, "AdministratorPassword"),
+  );
 });

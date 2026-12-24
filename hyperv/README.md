@@ -128,7 +128,7 @@ deleted.
 | `memoryGb`   | integer                  | no       | `4`              |                                                                                                                                                                                                                                                                                                                                                      |
 | `diskMode`   | `differencing` \| `copy` | no       | `"differencing"` |                                                                                                                                                                                                                                                                                                                                                      |
 | `guest`      | object                   | yes      |                  | Windows guest setup: os ("windows"), computerName (1-15 characters), adminPassword (sensitive, 14-127 characters; set by rotation, never written to a guest file or passed to a cmdlet in plain text), authorizedKeys (up to 16 unique SSH public keys), timeZone (optional, default "UTC") and enableSsh (default true). See "Windows guest" below. |
-| `timeoutSec` | integer                  | no       | `1200`           | Upper bound for the whole run: first boot, setup, rotation and the setup-complete check. The behavior is locked for this long at most.                                                                                                                                                                                                               |
+| `timeoutSec` | integer                  | no       | `1200`           | Upper bound for first boot, setup, rotation and the setup-complete check. Creating the VM and cleaning up after a failure get 300 more seconds, so the behavior is locked for at most timeoutSec + 300.                                                                                                                                              |
 
 #### `waitReady`
 
@@ -394,6 +394,22 @@ holding host inventory, like the resources this model writes.
   target mismatch`), as
   `deleteDisk` already checked its reply. The edition is matched exactly, code
   unit by code unit.
+- **Stored `guestExec` output keeps no part of the password.** With
+  `storeOutput`, output cut at the 512 KiB cap could end in the first characters
+  of the password, which the scrub (whole forms only) missed. The guest now
+  removes every form of the password the scrub knows (plain, base64 UTF-8,
+  base64 UTF-16LE and the two answer-file forms) from each output line, error
+  lines included, before the cap, and after a cut drops any tail that is the
+  start of a form. The host repeats both. The cap keeps the head of the output,
+  never the tail.
+- **Guest SSH setup proves its result.** On an image that already had the key
+  file or a running sshd, setup kept the file's other access grants and left
+  sshd on its old settings. It now sets the key file's whole access list and
+  owner (SYSTEM and Administrators only) and reads them back, runs `sshd -t`,
+  restarts sshd, and reads the settings sshd uses for an administrator
+  (`sshd -T`): password and keyboard-interactive sign-in must be off. If any
+  step fails, the script stops before the done marker, and `provisionWindows`
+  fails.
 - **A failed read no longer passes as "absent".** `Test-Path` answers false when
   it cannot read a path, so "is the disk gone?", "is a restart pending?" and
   "does this folder exist?" could take a failed read for the good answer. Those

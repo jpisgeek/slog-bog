@@ -285,18 +285,51 @@ const CASES: Case[] = [
 
 let queue: string[] = [];
 let spawned = 0;
+/** Every PowerShell script the methods sent, argv or stdin, in order. */
+let sent: string[] = [];
 
 class FakeCommand {
-  constructor(_cmd: string, _opts: unknown) {}
+  args: string[];
+  constructor(_cmd: string, opts: unknown) {
+    this.args = (opts as { args?: string[] }).args ?? [];
+  }
   spawn() {
     const reply = queue.shift();
     if (reply === undefined) throw new Error("fake ssh: no reply queued");
     spawned++;
+    const remote = this.args.at(-1) ?? "";
+    const encoded = /-EncodedCommand (\S+)/.exec(remote);
+    const isLauncher = encoded !== null &&
+      new TextDecoder("utf-16le").decode(
+        Uint8Array.from(atob(encoded[1]), (c) => c.charCodeAt(0)),
+      ).includes("[Console]::In");
+    if (encoded && !isLauncher) {
+      sent.push(
+        new TextDecoder("utf-16le").decode(
+          Uint8Array.from(atob(encoded[1]), (c) => c.charCodeAt(0)),
+        ),
+      );
+    }
+    const chunks: Uint8Array[] = [];
     return {
       stdout: new Blob([new TextEncoder().encode(reply)]).stream(),
       stderr: new Blob([]).stream(),
       status: Promise.resolve({ code: 0, success: true, signal: null }),
-      stdin: new WritableStream<Uint8Array>(),
+      stdin: new WritableStream<Uint8Array>({
+        write(c) {
+          chunks.push(c);
+        },
+        close() {
+          const text = new TextDecoder().decode(
+            Uint8Array.from(chunks.flatMap((c) => [...c])),
+          );
+          try {
+            sent.push(String(JSON.parse(text).script));
+          } catch {
+            sent.push(text);
+          }
+        },
+      }),
       kill() {},
     };
   }
@@ -568,4 +601,53 @@ Deno.test("buildWindowsImage refuses a reply about another image", async () => {
     );
     assertEquals(written.length, 0);
   }
+});
+
+Deno.test("every script a method sends defines each helper it calls", async () => {
+  const helpers = [
+    "Test-SameText",
+    "Test-SameName",
+    "Test-TextIn",
+    "Test-Present",
+    "Assert-CaseInsensitivePath",
+    "Get-FolderCaseSensitive",
+    "Get-FileIdentity",
+    "Get-NativeFile",
+    "Open-ForAttributes",
+    "Get-DiskChain",
+    "Get-DeleteChain",
+    "Get-DiskIdentity",
+    "Get-VmDrivePaths",
+    "Find-AttachedDisk",
+    "Get-HostState",
+    "Get-BootOrder",
+    "Enter-InstallLock",
+  ];
+  let checked = 0;
+  for (const c of CASES) {
+    sent = [];
+    try {
+      await run(c, c.replies);
+    } catch {
+      // A method may stop after its scripts were sent; what was sent counts.
+    }
+    assert(sent.length > 0, `${c.method} sent no script`);
+    for (const script of sent) {
+      checked++;
+      for (const h of helpers) {
+        const calls = script.split("\n").some((l) =>
+          !/^\s*#/.test(l) && new RegExp(`(^|[^-\\w])${h}(?![-\\w])`).test(l) &&
+          !l.includes(`function ${h}`)
+        );
+        if (calls) {
+          assertStringIncludes(
+            script,
+            `function ${h}`,
+            `${c.method} calls ${h}`,
+          );
+        }
+      }
+    }
+  }
+  assert(checked >= CASES.length);
 });

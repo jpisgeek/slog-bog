@@ -471,7 +471,8 @@ Deno.test("renderSetupComplete enables sshd, opens only 22/TCP and writes the ke
     authorizedKeys: [KEY_A, KEY_B],
   });
   assertMatch(ps, /Set-Service\s+-Name\s+sshd\s+-StartupType\s+Automatic/);
-  assertMatch(ps, /Start-Service\s+(-Name\s+)?sshd/);
+  // Restarted, so a running sshd takes the new settings.
+  assertMatch(ps, /Restart-Service\s+-Name\s+sshd\s+-Force/);
   assertMatch(ps, /New-NetFirewallRule[^\n]*-Protocol\s+TCP/);
   assertMatch(ps, /New-NetFirewallRule[^\n]*-LocalPort\s+22\b/);
   assertStringIncludes(ps, "administrators_authorized_keys");
@@ -491,9 +492,20 @@ Deno.test("renderSetupComplete installs the OpenSSH capability only when sshd is
 
 Deno.test("renderSetupComplete locks the keys file to SYSTEM and Administrators by SID", () => {
   const ps = renderSetupComplete({ enableSsh: true, authorizedKeys: [KEY_A] });
-  assertStringIncludes(ps, "/inheritance:r");
-  assertStringIncludes(ps, "*S-1-5-18:F");
-  assertStringIncludes(ps, "*S-1-5-32-544:F");
+  // The whole list and owner are set, then read back and checked.
+  assertStringIncludes(
+    ps,
+    "$acl = New-Object System.Security.AccessControl.FileSecurity",
+  );
+  assertStringIncludes(ps, "$acl.SetOwner($admins)");
+  assertStringIncludes(ps, "$acl.SetAccessRuleProtection($true, $false)");
+  assertStringIncludes(ps, "Set-Acl -LiteralPath $keys -AclObject $acl");
+  assertStringIncludes(
+    ps,
+    "[string]::Equals(($sids -join ','), 'S-1-5-18,S-1-5-32-544', [StringComparison]::Ordinal)",
+  );
+  assertStringIncludes(ps, "throw 'key file access list'");
+  assertFalse(ps.includes("icacls"), "icacls only replaces named grants");
   for (
     const broad of [
       "Everyone",
@@ -823,4 +835,29 @@ Deno.test("classifyHeartbeat: nothing but an exact name can be ready", () => {
       JSON.stringify(v) ?? String(v),
     );
   }
+});
+
+Deno.test("renderSetupComplete proves password sign-in is off before the done marker", () => {
+  const ps = renderSetupComplete(
+    { enableSsh: true, authorizedKeys: [KEY_A] },
+    { nonce: "0123456789abcdef0123456789abcdef" },
+  );
+  const test = ps.indexOf("& $sshd -t");
+  const restart = ps.indexOf("Restart-Service -Name sshd -Force");
+  const effective = ps.indexOf(
+    "$effective = @(& $sshd -T -C 'user=Administrator,host=localhost,addr=127.0.0.1')",
+  );
+  const done = ps.indexOf("swamp-provision-done.txt");
+  assert(test > 0 && test < restart && restart < effective && effective < done);
+  assertStringIncludes(
+    ps,
+    "if ($LASTEXITCODE -ne 0) { throw 'sshd configuration test failed' }",
+  );
+  assertStringIncludes(
+    ps,
+    "@('passwordauthentication no', 'kbdinteractiveauthentication no')",
+  );
+  assertStringIncludes(ps, "throw 'sshd still allows password sign-in'");
+  // The script stops on any error, so a failed step writes no done marker.
+  assert(ps.startsWith("$ErrorActionPreference = 'Stop'"));
 });

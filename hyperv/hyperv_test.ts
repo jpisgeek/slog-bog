@@ -59,6 +59,7 @@ import {
   resourceId,
   RestoreArgsSchema,
   safeState,
+  sameName,
   sha256Hex,
   slugPart,
   sshArgs,
@@ -1763,5 +1764,23 @@ Deno.test("names, extensions and IDs compare ordinal where a match acts", async 
   assertStringIncludes(
     src,
     "Test-SameName ([System.IO.Path]::GetExtension($child)) '.avhdx'",
+  );
+});
+
+Deno.test("TypeScript names compare by the host's rule, not toLowerCase", () => {
+  // Same as .NET OrdinalIgnoreCase: case folds one code unit at a time.
+  assert(sameName("WEB01", "web01"));
+  // U+0130 and i + U+0307: toLowerCase merges them, the host does not.
+  assertEquals("\u0130".toLowerCase(), "i\u0307");
+  assertFalse(sameName("\u0130mage", "i\u0307mage"));
+  // U+00DF has a two-unit uppercase: kept, as .NET keeps it.
+  assertFalse(sameName("stra\u00dfe", "strasse"));
+  // The Kelvin sign uppercases to itself; k uppercases to K.
+  assertFalse(sameName("\u212a", "k"));
+  // Every TypeScript name check uses it.
+  assertEquals(matchCheckpoints([{ Name: "Nightly" }], "nightly").length, 1);
+  assertEquals(
+    matchCheckpoints([{ Name: "\u0130x" }], "i\u0307x").length,
+    0,
   );
 });

@@ -17,36 +17,27 @@
  * entry that no longer matches any line fails too, so the list stays exact.
  */
 import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
-import {
-  createVmRequest,
-  guestExecRequest,
-  HostStateScript,
-  InstallScript,
-  provisionWindowsRequest,
-  PsText,
-  renderDeleteScript,
-  renderInstallTaskScript,
-  RestartPreflightScript,
-  RestartScript,
-  ScanScript,
-} from "./hyperv.ts";
+import { PsText } from "./hyperv.ts";
 
 const RULES: [string, RegExp][] = [
+  // PowerShell operators and keywords are case-insensitive: -EQ is -eq.
   [
     "text operator",
-    /(^|[\s(!])-(?:c|i)?(?:eq|ne|in|notin|contains|notcontains|like|notlike|match|notmatch|replace|split)(?=[\s(]|$)/,
+    /(^|[\s(!])-(?:c|i)?(?:eq|ne|in|notin|contains|notcontains|like|notlike|match|notmatch|replace|split)(?=[\s(]|$)/i,
   ],
-  ["switch", /\bswitch\s*(\(|-)/],
-  ["Group-Object", /\bGroup-Object\b/],
-  ["-Unique", /\b(Sort|Select)-Object\b[^|]*-Unique\b/],
-  ["hashtable or set key", /\.Contains\(|\.ContainsKey\(|\$\w+\[\$|@\{\s*\}/],
+  ["switch", /\bswitch\s*(\(|-)/i],
+  ["Group-Object", /\bGroup-Object\b/i],
+  ["-Unique", /\b(Sort|Select)-Object\b[^|]*-Unique\b/i],
+  ["hashtable or set key", /\.Contains\(|\.ContainsKey\(|\$\w+\[\$|@\{\s*\}/i],
   [
     "culture string method",
-    /\.(StartsWith|EndsWith|IndexOf|LastIndexOf|CompareTo)\((?![^)]*StringComparison)/,
+    /\.(StartsWith|EndsWith|IndexOf|LastIndexOf|CompareTo)\((?!.*StringComparison)/,
   ],
-  ["SilentlyContinue", /SilentlyContinue/],
-  ["-ErrorAction Ignore", /-ErrorAction\s+Ignore\b/],
-  ["empty catch", /catch\s*(\[[^\]]*\])?\s*\{\s*\}/],
+  ["SilentlyContinue", /SilentlyContinue/i],
+  ["-ErrorAction Ignore", /-ErrorAction\s+Ignore\b/i],
+  // An empty catch. A catch that only holds a <# reason #> comment is the
+  // way to give the reason at the exact site, and is not matched.
+  ["empty catch", /catch\s*(\[[^\]]*\])?\s*\{\s*\}/i],
 ];
 
 /** Safe wherever they appear; removed from a line before the rules run. */
@@ -65,6 +56,10 @@ const GENERIC: [RegExp, string][] = [
 
 /** One exact use each, with the reason it is safe. */
 const ALLOW: [string, string][] = [
+  [
+    "Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue",
+    "best effort just before a throw that refuses the install; the finally block removes the folder again",
+  ],
   // guest first-boot setup (runs inside a fresh guest)
   [
     "Get-Service -Name sshd -ErrorAction SilentlyContinue",
@@ -162,7 +157,7 @@ const ALLOW: [string, string][] = [
   ],
   [
     "$text -match '(?i)credential|password|logon failure|user name'",
-    "classifies an error message only; a miss counts as a failed attempt, so the attempt cap still holds",
+    "classifies an error message only. A miss counts as a failed attempt, so the attempt cap still holds; the OTP-rejection proof also needs this match (an unmatched rejection fails the stage, so the run stops, never passes)",
   ],
   [
     "$_.SID.Value -match '^S-1-5-21-.+-500$'",
@@ -220,34 +215,6 @@ const ALLOW: [string, string][] = [
   ],
 ];
 
-// Empty catches are allowed only where the line before says why.
-const EMPTY_CATCH_REASONS: [string, string][] = [
-  [
-    "$props = ([xml]$item).INSTANCE.PROPERTY",
-    "a KVP item that does not parse is not the setup signal; the wait goes on",
-  ],
-  [
-    "try { Stop-VM -VM $vm -TurnOff -Force -ErrorAction Stop; $cleanup = 'turned-off' } catch { }",
-    "cleanup after a failure: a failed power-off leaves cleanup at left-running, which is reported",
-  ],
-  [
-    "Remove-VM -Force -VM $vm -ErrorAction Stop",
-    "cleanup after a failure: a failed step leaves cleanup at its last stage, which is reported",
-  ],
-  [
-    "try { $lock.ReleaseMutex() } catch { }",
-    "releasing the lock: Windows frees it when the session ends",
-  ],
-  [
-    "try { $hklm.DeleteSubKey($restartMarker, $false) } catch { }",
-    "best effort: the key is volatile and Windows removes it at the next boot",
-  ],
-  [
-    "Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue",
-    "best effort just before a throw that refuses the install",
-  ],
-];
-
 const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
 const lines = src.split("\n");
 const isComment = (t: string) => /^(\/\/|\*|\/\*\*|#)/.test(t);
@@ -255,7 +222,6 @@ const isComment = (t: string) => /^(\/\/|\*|\/\*\*|#)/.test(t);
 Deno.test("no text compare or swallowed failure outside the allowlist", () => {
   const allow = ALLOW;
   const used = new Set<string>();
-  const usedCatch = new Set<string>();
   const failures: string[] = [];
   lines.forEach((line, i) => {
     if (isComment(line.trim())) return;
@@ -267,39 +233,16 @@ Deno.test("no text compare or swallowed failure outside the allowlist", () => {
       }
     }
     for (const [re] of GENERIC) rest = rest.replace(re, " ");
-    // An empty catch is allowed when its own line, or the try block it
-    // closes (up to 15 lines back), carries a listed reason.
-    if (/catch\s*\{\s*\}/.test(rest)) {
-      // The nearest reason going back from the catch.
-      let hit: [string, string] | undefined;
-      for (let j = i; j >= Math.max(0, i - 15) && !hit; j--) {
-        hit = EMPTY_CATCH_REASONS.find(([k]) => lines[j].includes(k));
-      }
-      if (hit) {
-        usedCatch.add(hit[0]);
-        rest = rest.replace(/catch\s*\{\s*\}/g, " ");
-      }
-    }
-    for (const [k] of EMPTY_CATCH_REASONS) {
-      if (rest.includes(k) && /SilentlyContinue/.test(k)) {
-        usedCatch.add(k);
-        rest = rest.split(k).join(" ");
-      }
-    }
     for (const [name, re] of RULES) {
       if (re.test(rest)) failures.push(`${i + 1} [${name}] ${line.trim()}`);
     }
   });
   assertEquals(failures, [], "use Test-SameText, Test-SameName or Test-TextIn");
   // Every entry is still needed, and has a reason.
-  for (const [k, why] of [...allow, ...EMPTY_CATCH_REASONS]) {
+  for (const [k, why] of allow) {
     assert(why.length > 8, `no reason for ${k}`);
   }
   assertEquals(allow.filter(([k]) => !used.has(k)).map(([k]) => k), []);
-  assertEquals(
-    EMPTY_CATCH_REASONS.filter(([k]) => !usedCatch.has(k)).map(([k]) => k),
-    [],
-  );
 });
 
 Deno.test("the text helpers are ordinal, and null is never equal", () => {
@@ -318,92 +261,5 @@ Deno.test("the text helpers are ordinal, and null is never equal", () => {
   );
 });
 
-Deno.test("every generated script defines each helper it calls", () => {
-  const VM = {
-    vmName: "fixture-win01",
-    baseImage: "C:\\vm\\base.vhdx",
-    switchName: "lan",
-  };
-  const scripts: [string, string][] = [
-    ["scan", ScanScript],
-    ["install", InstallScript],
-    ["preflight", RestartPreflightScript],
-    ["restart", RestartScript],
-    ["hostState", HostStateScript],
-    [
-      "task",
-      renderInstallTaskScript(
-        "swamp-hyperv-updates-0123456789abcdef0123456789abcdef",
-        [{ updateId: "0b8b1e4c-1d2e-4f3a-9b8c-7d6e5f4a3b2c", revision: 1 }],
-      ),
-    ],
-    [
-      "delete",
-      renderDeleteScript({
-        vmName: "a",
-        confirmName: "a",
-        deleteDisks: true,
-        confirmForcePowerOff: true,
-      }),
-    ],
-    [
-      "deleteVmOnly",
-      renderDeleteScript({
-        vmName: "a",
-        confirmName: "a",
-        deleteDisks: false,
-        confirmForcePowerOff: true,
-      }),
-    ],
-    ["createVm", createVmRequest(VM).script],
-    [
-      "provision",
-      provisionWindowsRequest(
-        {
-          ...VM,
-          guest: {
-            os: "windows",
-            computerName: "FIXTURE01",
-            adminPassword: "Fixture-Password-123!",
-            authorizedKeys: [],
-          },
-        },
-        "Kq7-Vt2_Mx9.Rb4!Hn6#Pz3%Wc8+Ld5=",
-        "0123456789abcdef0123456789abcdef",
-      ).script,
-    ],
-    [
-      "guestExec",
-      guestExecRequest({
-        vmName: "a",
-        user: "Administrator",
-        password: "Fixture-Password-123!",
-        script: "hostname",
-      }).script,
-    ],
-  ];
-  const helpers = [
-    "Test-SameText",
-    "Test-SameName",
-    "Test-TextIn",
-    "Test-Present",
-    "Assert-CaseInsensitivePath",
-    "Get-FolderCaseSensitive",
-    "Get-FileIdentity",
-    "Get-NativeFile",
-    "Open-ForAttributes",
-    "Get-DiskChain",
-    "Get-VmDrivePaths",
-  ];
-  for (const [name, script] of scripts) {
-    for (const h of helpers) {
-      const calls = script.split("\n").some((l) =>
-        !isComment(l.trim()) && l.includes(h) &&
-        !l.includes(`function ${h}`)
-      );
-      if (calls) {
-        assertStringIncludes(script, `function ${h}`, `${name} calls ${h}`);
-      }
-    }
-  }
-});
+// That every script a method sends defines each helper it calls is tested
+// over every method's real scripts in hyperv_boundary_test.ts.

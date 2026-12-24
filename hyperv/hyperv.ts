@@ -536,8 +536,9 @@ export const WindowsGuest = z.discriminatedUnion("os", [
 export const ProvisionWindowsArgsSchema = CreateBareVmArgsSchema.extend({
   guest: WindowsGuest,
   timeoutSec: z.number().int().min(300).max(1800).default(1200).describe(
-    "Upper bound for the whole run: first boot, setup, rotation and the " +
-      "setup-complete check. The behavior is locked for this long at most.",
+    "Upper bound for first boot, setup, rotation and the setup-complete " +
+      "check. Creating the VM and cleaning up after a failure get 300 more " +
+      "seconds, so the behavior is locked for at most timeoutSec + 300.",
   ),
 });
 
@@ -682,8 +683,27 @@ $keys = Join-Path $dir 'administrators_authorized_keys'
 [IO.File]::WriteAllLines($keys, [string[]]@(${
       authorizedKeys.map(psQuote).join(", ")
     }), $utf8)
-icacls.exe $keys /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'could not set key file ACL' }
+# The WHOLE access list and owner, not added grants: an image may already
+# have this file with other grants. Owner Administrators, inheritance off,
+# full control for SYSTEM and Administrators only; then read it back.
+$system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+$admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+$acl = New-Object System.Security.AccessControl.FileSecurity
+$acl.SetOwner($admins)
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in @($system, $admins)) {
+  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')))
+}
+Set-Acl -LiteralPath $keys -AclObject $acl
+$check = Get-Acl -LiteralPath $keys
+$rules = @($check.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+$sids = [string[]]@($rules | ForEach-Object { [string]$_.IdentityReference.Value })
+[Array]::Sort($sids, [StringComparer]::Ordinal)
+$allAllow = @($rules | Where-Object { -not $_.AccessControlType.Equals([System.Security.AccessControl.AccessControlType]::Allow) }).Count -eq 0
+if (-not $check.AreAccessRulesProtected -or -not $check.GetOwner([System.Security.Principal.SecurityIdentifier]).Equals($admins) -or
+    -not $allAllow -or -not [string]::Equals(($sids -join ','), 'S-1-5-18,S-1-5-32-544', [StringComparison]::Ordinal)) {
+  throw 'key file access list'
+}
 $config = Join-Path $dir 'sshd_config'
 if (-not (Test-Path -LiteralPath $config)) {
   Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\\OpenSSH\\sshd_config_default') -Destination $config
@@ -693,8 +713,24 @@ $original = [IO.File]::ReadAllText($config)
 if (-not (Get-NetFirewallRule -Name 'Swamp-OpenSSH-Server' -ErrorAction SilentlyContinue)) {
   New-NetFirewallRule -Name 'Swamp-OpenSSH-Server' -DisplayName 'OpenSSH Server' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22 | Out-Null
 }
+# Check the file, restart (a running sshd keeps its old settings until then),
+# then read the settings sshd actually uses for an administrator and require
+# password and keyboard-interactive sign-in off. Any failure stops this
+# script before the done marker, so setup does not report success.
+$sshd = Join-Path $env:WINDIR 'System32\\OpenSSH\\sshd.exe'
+& $sshd -t
+if ($LASTEXITCODE -ne 0) { throw 'sshd configuration test failed' }
 Set-Service -Name sshd -StartupType Automatic
-Start-Service -Name sshd
+Restart-Service -Name sshd -Force
+$effective = @(& $sshd -T -C 'user=Administrator,host=localhost,addr=127.0.0.1')
+if ($LASTEXITCODE -ne 0) { throw 'sshd effective settings unreadable' }
+foreach ($want in @('passwordauthentication no', 'kbdinteractiveauthentication no')) {
+  $found = $false
+  foreach ($line in $effective) {
+    if ([string]::Equals(([string]$line).Trim(), $want, [StringComparison]::Ordinal)) { $found = $true }
+  }
+  if (-not $found) { throw 'sshd still allows password sign-in' }
+}
 [IO.File]::WriteAllText((Join-Path $env:WINDIR 'Setup\\Scripts\\OpenSSH-provisioning.txt'), $branch, $utf8)
 `
     : "";
@@ -1278,12 +1314,32 @@ export async function resourceId(
  * "nightly", and the subsequent Checkpoint-VM or Remove-VMSnapshot acted on
  * whichever one it matched. Ask the question the host will ask.
  */
+/**
+ * A name folded as the host's Test-SameName compares it: .NET's ordinal
+ * ignore-case uppercases one UTF-16 code unit at a time. A unit whose
+ * uppercase is more than one unit (U+00DF) is kept as it is, as .NET keeps
+ * it. JavaScript's toLowerCase is not this rule: it maps U+0130 to two units,
+ * so it called names equal that the host keeps apart.
+ */
+export function foldName(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const u = s[i].toUpperCase();
+    out += u.length === 1 ? u : s[i];
+  }
+  return out;
+}
+
+/** Two names are one name by the host's rule (Test-SameName). */
+export function sameName(a: string, b: string): boolean {
+  return foldName(a) === foldName(b);
+}
+
 export function matchCheckpoints<T extends { Name: string }>(
   rows: T[],
   name: string,
 ): T[] {
-  const want = name.toLowerCase();
-  return rows.filter((c) => c.Name.toLowerCase() === want);
+  return rows.filter((c) => sameName(c.Name, name));
 }
 
 /**
@@ -2885,7 +2941,7 @@ async function writeProvisionVm(
   record: z.infer<typeof VmResultRecord>,
   ctx: Ctx,
 ) {
-  if (record.name.toLowerCase() !== name.toLowerCase()) {
+  if (!sameName(record.name, name)) {
     throw new Error("VM result target mismatch");
   }
   return [
@@ -3023,7 +3079,7 @@ try {
         $itemName = ($props | Where-Object { Test-SameText $_.NAME 'Name' }).VALUE
         $itemData = ($props | Where-Object { Test-SameText $_.NAME 'Data' }).VALUE
         if ((Test-SameText $itemName $Data.kvpName) -and (Test-SameText $itemData $Data.nonce)) { $seen = $true }
-      } catch { }
+      } catch { <# an item that does not parse is not the setup signal: the wait goes on #> }
     }
     if (-not $seen) { Start-Sleep -Seconds 5 }
   }
@@ -3088,7 +3144,7 @@ try {
   $cleanup = 'none'
   if (-not $rotated) {
     $cleanup = 'left-running'
-    try { Stop-VM -VM $vm -TurnOff -Force -ErrorAction Stop; $cleanup = 'turned-off' } catch { }
+    try { Stop-VM -VM $vm -TurnOff -Force -ErrorAction Stop; $cleanup = 'turned-off' } catch { <# cleanup stays left-running, which is reported #> }
     try {
       Remove-VM -Force -VM $vm -ErrorAction Stop
       $cleanup = 'disk-left'
@@ -3101,7 +3157,7 @@ try {
         $cleanup = 'removed'
         if (@([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0) { [IO.Directory]::Delete($folder, $false) }
       }
-    } catch { }
+    } catch { <# cleanup stays at its last stage, which is reported #> }
   }
   @{ failed = $stage; rotated = $rotated; cleanup = $cleanup } | ConvertTo-Json -Compress
   return
@@ -3331,16 +3387,51 @@ export function guestExecRequest(input: unknown): StdinRequest {
       String
         .raw`$secure = [Net.NetworkCredential]::new('', [string]$Data.password).SecurePassword
 $cred = [pscredential]::new($Data.user, $secure)
-Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $Data.script -ScriptBlock {
-  param([string]$text)
+Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $Data.script, $secure -ScriptBlock {
+  param([string]$text, [Security.SecureString]$secret)
+  # The password's forms, as the host scrubs them (shapeExecRecord), are
+  # removed from each output line BEFORE the cap, so the cap cannot cut a
+  # form in half and leave its start. They are made here from the
+  # SecureString, so the password is never a plain cmdlet argument.
+  $plain = [Net.NetworkCredential]::new('', $secret).Password
+  $forms = @(
+    $plain,
+    [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($plain)),
+    [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($plain)),
+    [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($plain + 'AdministratorPassword')),
+    [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($plain + 'Password'))
+  ) | Where-Object { $_.Length -gt 0 }
+  function Remove-Secret([string]$s) {
+    foreach ($f in $forms) { $s = $s.Replace($f, '[redacted]') }
+    return $s
+  }
+  function Remove-TrailingPrefix([string]$s) {
+    # After a cut: drop any tail that is the start of a form, of any length.
+    # This drops more than needed rather than less.
+    $changed = $true
+    while ($changed) {
+      $changed = $false
+      foreach ($f in $forms) {
+        for ($k = [Math]::Min($f.Length - 1, $s.Length); $k -ge 1; $k--) {
+          if ($s.EndsWith($f.Substring(0, $k), [StringComparison]::Ordinal)) {
+            $s = $s.Substring(0, $s.Length - $k)
+            $changed = $true
+            break
+          }
+        }
+      }
+    }
+    return $s
+  }
   $status = 0
   $global:LASTEXITCODE = 0
   $limit = 524288
   $buffer = [Text.StringBuilder]::new()
   $truncated = $false
   try {
+    # 2>&1: error records (stderr) come through this same scrub.
     & ([scriptblock]::Create($text)) 2>&1 | ForEach-Object {
-      $line = [string]$_
+      $line = Remove-Secret ([string]$_)
       $remaining = $limit - $buffer.Length
       if ($line.Length + 1 -gt $remaining) { $truncated = $true }
       if ($remaining -gt 0) {
@@ -3351,38 +3442,74 @@ Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $Data.script -Script
     }
     if ($LASTEXITCODE) { $status = $LASTEXITCODE }
   } catch { $status = 1 }
-  @{ output = $buffer.ToString(); exitStatus = $status; truncated = $truncated } | ConvertTo-Json -Compress
+  # The cap keeps the head, never the tail, so only the end can hold a cut
+  # form. The exception text above is not kept.
+  $output = $buffer.ToString()
+  if ($truncated) { $output = Remove-TrailingPrefix $output }
+  @{ output = $output; exitStatus = $status; truncated = $truncated } | ConvertTo-Json -Compress
 }
 `,
   };
 }
 
+/** Every form of a password the scrub knows (the guest makes the same list). */
+export function passwordForms(password: string): string[] {
+  return [
+    password,
+    btoa(
+      Array.from(
+        new TextEncoder().encode(password),
+        (byte) => String.fromCharCode(byte),
+      ).join(""),
+    ),
+    encodeCommand(password),
+    encodeUnattendPassword(password, "AdministratorPassword"),
+    encodeUnattendPassword(password, "Password"),
+  ].filter((f) => f.length > 0);
+}
+
+/**
+ * Drop any tail of `text` that is the start of a form, of any length, until
+ * none is left. Used after a cut: it drops more than needed, never less.
+ */
+export function dropTrailingPrefix(text: string, forms: string[]): string {
+  let out = text;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const f of forms) {
+      for (let k = Math.min(f.length - 1, out.length); k >= 1; k--) {
+        if (out.endsWith(f.slice(0, k))) {
+          out = out.slice(0, out.length - k);
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Prepare an exec record for storage: drop the output unless storeOutput is
- * set, and scrub every recoverable form of the supplied password from it.
+ * set, and scrub every known form of the supplied password from it. The
+ * guest already scrubbed before its cap; this repeats it, and after a cut
+ * also drops a trailing start of a form, in case a guest did not.
  */
 export function shapeExecRecord(
-  record: { output?: string },
+  record: { output?: string; truncated?: boolean },
   args: { password: string; storeOutput: boolean },
 ): void {
   if (!args.storeOutput) {
     delete record.output;
   }
-  for (
-    const value of record.output === undefined ? [] : [
-      args.password,
-      btoa(
-        Array.from(
-          new TextEncoder().encode(args.password),
-          (byte) => String.fromCharCode(byte),
-        ).join(""),
-      ),
-      encodeCommand(args.password),
-      encodeUnattendPassword(args.password, "AdministratorPassword"),
-      encodeUnattendPassword(args.password, "Password"),
-    ]
-  ) {
-    record.output = record.output!.replaceAll(value, "[redacted]");
+  if (record.output === undefined) return;
+  const forms = passwordForms(args.password);
+  for (const value of forms) {
+    record.output = record.output.replaceAll(value, "[redacted]");
+  }
+  if (record.truncated) {
+    record.output = dropTrailingPrefix(record.output, forms);
   }
 }
 
@@ -3873,7 +4000,7 @@ export const UpdatesInstallArgsSchema = z.object({
 /** Arguments of restartHost: the VMs to shut down and the time limit. */
 export const RestartHostArgsSchema = z.object({
   shutdownVms: z.array(SafeName).max(32).default([]).refine(
-    (list) => new Set(list.map((n) => n.toLowerCase())).size === list.length,
+    (list) => new Set(list.map(foldName)).size === list.length,
     { message: "each VM name must appear once" },
   ).describe(
     "VMs to shut down gracefully before the restart. Any other VM that is " +
@@ -3990,10 +4117,10 @@ export function blockingVms(
   vms: z.infer<typeof PsVmStateRow>[],
   shutdownVms: string[],
 ): string[] {
-  const named = new Set(shutdownVms.map((n) => n.toLowerCase()));
+  const named = new Set(shutdownVms.map(foldName));
   return vms.filter((v) =>
     v.state !== "Off" && v.state !== "Saved" &&
-    !(named.has(v.name.toLowerCase()) && v.state === "Running")
+    !(named.has(foldName(v.name)) && v.state === "Running")
   ).map((v) => v.name);
 }
 
@@ -4069,7 +4196,7 @@ function Enter-InstallLock {
 function Exit-InstallLock($lock) {
   # Cleanup only: a release that fails changes no answer, and Windows frees
   # the lock when this session ends.
-  try { $lock.ReleaseMutex() } catch { }
+  try { $lock.ReleaseMutex() } catch { <# Windows frees the lock when the session ends #> }
   $lock.Dispose()
 }
 function Test-InstallLocked {
@@ -4943,7 +5070,7 @@ try {
 } catch {
   # No restart was requested: remove the marker this run made (a marker
   # from an earlier run was refused above), so installs are not blocked.
-  if ($markerCreated) { try { $hklm.DeleteSubKey($restartMarker, $false) } catch { } }
+  if ($markerCreated) { try { $hklm.DeleteSubKey($restartMarker, $false) } catch { <# volatile key: Windows removes it at the next boot #> } }
   # Nothing was to be stopped: nothing changed, so fail as before.
   if ($toStop.Count -eq 0) { throw }
   $failure = 'unclassified'
@@ -5020,8 +5147,8 @@ export function checkStoppedVms(
   stopped: string[],
   shutdownVms: string[],
 ): void {
-  const named = new Set(shutdownVms.map((n) => n.toLowerCase()));
-  if (stopped.some((n) => !named.has(n.toLowerCase()))) {
+  const named = new Set(shutdownVms.map(foldName));
+  if (stopped.some((n) => !named.has(foldName(n)))) {
     throw new Error(
       "restartHost: the reply names a stopped VM that shutdownVms does not name",
     );
@@ -5042,8 +5169,8 @@ export function restartRefusal(
   if (pre.host.restartPending.restartRequested) {
     return "a restart was already requested in this boot";
   }
-  const known = new Set(pre.vms.map((v) => v.name.toLowerCase()));
-  const missing = shutdownVms.filter((n) => !known.has(n.toLowerCase()));
+  const known = new Set(pre.vms.map((v) => foldName(v.name)));
+  const missing = shutdownVms.filter((n) => !known.has(foldName(n)));
   if (missing.length) {
     return `shutdownVms names ${missing.length} VM(s) the host does not have`;
   }
