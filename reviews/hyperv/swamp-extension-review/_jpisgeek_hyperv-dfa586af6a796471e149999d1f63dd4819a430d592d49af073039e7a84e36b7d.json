@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/hyperv",
+  "version": "2026.12.23.1",
+  "reviewedAt": "2026-12-24T13:53:30Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "issue",
+      "note": "hyperv/README.md:501: a working one-time password can remain on a guest disk after failed cleanup."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "issue",
+      "note": "hyperv/README.md:522: caller names reach logs; line 528 documents Windows logging of guestExec scripts."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:4588: a missing failure value is accepted as unclassified."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "issue",
+      "note": "hyperv/README.md:447: current install checks, restartHost, and waitHost lack stated live-host verification."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "issue",
+      "note": "hyperv/README.md:517: disk deletion retains a documented ownership-check race."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "issue",
+      "note": "hyperv/windows_updates_report.ts:162: clean can be true with other updates pending in the final scan."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "issue",
+      "note": "hyperv/README.md:501: failed provisioning cleanup can leave a disk with a working password."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "Manifest-listed files are present; no unaccepted published secret or fleet identifier found."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:4588: RestartReply backfills an absent required failure field."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "Resource lifetimes and garbage-collection settings are declared; exec has a seven-day lifetime."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The extension exposes named Hyper-V operations, not a general CRUD contract."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:3677: the update-agent restart signal can be unknown over SSH."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "issue",
+      "note": "hyperv/README.md:511: readable runtime IDs deliberately expose host, login, and inventory names."
+    },
+    {
+      "id": "data-access",
+      "verdict": "issue",
+      "note": "hyperv/windows_updates_report.ts:317: report JSON stores inventory fields that the README does not clearly describe."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": "Declared upgrade steps and current version match the manifest."
+    }
+  ]
+}
