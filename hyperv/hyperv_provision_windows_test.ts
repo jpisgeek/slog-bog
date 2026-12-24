@@ -577,3 +577,16 @@ Deno.test("the model version matches the manifest", async () => {
   );
   assertStringIncludes(manifest, `version: ${model.version}`);
 });
+
+Deno.test("a failed search for leftover disks never reports the cleanup as removed", () => {
+  const script = provisionWindowsRequest(ARGS, OTP, NONCE).script;
+  const cleanup = script.split("$cleanup = 'disk-left'")[1].split(
+    "$cleanup = 'removed'",
+  )[0];
+  // The search must stop on an error, inside the try that keeps disk-left.
+  assertStringIncludes(
+    cleanup,
+    "Get-ChildItem -LiteralPath $folder -Recurse -Force -ErrorAction Stop",
+  );
+  assert(!cleanup.includes("SilentlyContinue"));
+});

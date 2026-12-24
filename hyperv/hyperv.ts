@@ -2822,7 +2822,9 @@ try {
       Remove-VM -Force -VM $vm -ErrorAction Stop
       $cleanup = 'disk-left'
       Remove-Item -LiteralPath $diskPath -ErrorAction Stop
-      $left = @(Get-ChildItem -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue |
+      # A search that fails must not read as "nothing left": it stops here
+      # and the cleanup stays 'disk-left'.
+      $left = @(Get-ChildItem -LiteralPath $folder -Recurse -Force -ErrorAction Stop |
         Where-Object { $_.Extension -in '.vhdx', '.avhdx' })
       if ($left.Count -eq 0) {
         $cleanup = 'removed'
