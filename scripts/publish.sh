@@ -39,6 +39,9 @@
 # adversarial-review-dimension-issue (a completed report with issues). Run 2
 # allows only adversarial-review-dimension-issue. Swamp's own push prompt then
 # asks the operator to confirm those issues; its summary records the waiver.
+# Both runs also allow one versionDrift warning with the cause never-published,
+# if `swamp extension info` says that the registry does not have the extension.
+# Any other answer, or no clear answer, refuses. Gate 8 then says FIRST PUBLISH.
 #
 # An extension that lists `apps:` gets more (the plain path is unchanged):
 #   2 deno fmt and deno test leave the app folders out; in each app folder:
@@ -228,8 +231,12 @@ if not isinstance(checks, list) or not checks:
 else:
     bad += ["registry check %s is %s" % (c.get("name") or c.get("id"), c.get("status"))
             for c in checks if c.get("status") != "passed"]
+first = 0
 for key, items in (r.get("warnings") or {}).items():
     for w in (items if isinstance(items, list) else [items] if items else []):
+        if key == "versionDrift" and isinstance(w, dict) and w.get("cause") == "never-published" and "ruleId" not in w:
+            first += 1
+            continue
         rule = w.get("ruleId") if isinstance(w, dict) else None
         if key != "review" or rule not in allowed:
             bad.append("warning %s: %s" % (key, rule or (w.get("cause") if isinstance(w, dict) else w)))
@@ -238,18 +245,47 @@ for w in r.get("unresolvedWarnings") or []:
         bad.append("unresolved warning: %s" % (w.get("ruleId") if isinstance(w, dict) else w))
 if r.get("acceptedWarnings"):
     bad.append("acceptedWarnings is not empty")
+if first > 1:
+    bad.append("warning versionDrift: never-published appears %d times" % first)
 for b in bad:
     print("  " + b, file=sys.stderr)
+if first and not bad:
+    print("first-publish")
 sys.exit(1 if bad else 0)
 '
-# dry_run <allowed ruleId>...: one push dry run, then the warnings rule.
+# not_in_registry: true only if the registry itself says that it does not have
+# $pkg. A version in the registry, a failed lookup or another answer is false.
+not_in_registry() {
+  local out rc=0
+  out="$(swamp extension info "$pkg" --json 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] && printf '%s\n' "$out" | python3 -c '
+import json, sys
+try:
+    r = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+sys.exit(r != {"error": "Extension %s not found in the registry." % sys.argv[1]})
+' "$pkg" && return 0
+  printf '%s\n' "$out" | head -c 400 >&2; echo >&2
+  return 1
+}
+# dry_run <allowed ruleId>...: one push dry run, then the warnings rule. Sets
+# first_publish to 1 if the extension has never been published, else to 0.
+first_publish=0
 dry_run() {
+  local rule_result
+  first_publish=0
   local cmd=(swamp extension push "$manifest" --dry-run --json)
   [ -n "$channel" ] && cmd+=(--channel "$channel")
   dry_result="$("${cmd[@]}")" || { echo "dry run failed — not pushing." >&2; exit 1; }
   printf '%s\n' "$dry_result"
-  printf '%s\n' "$dry_result" | python3 -c "$warnings_rule" "$@" ||
+  rule_result="$(printf '%s\n' "$dry_result" | python3 -c "$warnings_rule" "$@")" ||
     { echo "REFUSING: resolve the warnings or registry checks listed above, then rerun." >&2; exit 1; }
+  if [ "$rule_result" = "first-publish" ]; then
+    not_in_registry ||
+      { echo "REFUSING: the dry run says never published, but the registry lookup above does not confirm it." >&2; exit 1; }
+    first_publish=1
+  fi
 }
 
 step "7/8 swamp extension push --dry-run (run 1, before the review)"
@@ -415,6 +451,7 @@ step "7/8 swamp extension push --dry-run (run 2, after the review)"
 dry_run adversarial-review-dimension-issue
 
 step "8/8 operator approval"
+[ "$first_publish" -eq 1 ] && echo "FIRST PUBLISH: this name becomes public ($pkg)"
 echo "About to publish:"
 echo "  extension : $name  (version $version)"
 echo "  hash      : $hash"

@@ -23,6 +23,18 @@ set -euo pipefail
 echo "$*" >> "$STUB_STATE/swamp.log"
 # "swamp app build" (run in the app folder): restore the committed dist/.
 [ "$1 $2" = "app build" ] && { git checkout -q HEAD -- dist; exit 0; }
+# "swamp extension info": the registry lookup, as the real command answers it.
+if [ "$1 $2" = "extension info" ]; then
+  case "${STUB_INFO:-missing}" in
+    missing) printf '{\n  "error": "Extension %s not found in the registry."\n}\n' "$3" >&2; exit 1 ;;
+    exists) printf '{ "name": "%s", "latestVersion": "2026.1.1.0" }\n' "$3"; exit 0 ;;
+    offline) printf '{ "error": "Failed to look up info for %s: fetch failed" }\n' "$3" >&2; exit 1 ;;
+    other-name) echo '{ "error": "Extension @t/other not found in the registry." }' >&2; exit 1 ;;
+    zero) printf '{ "error": "Extension %s not found in the registry." }\n' "$3"; exit 0 ;;
+    text) echo "not found" >&2; exit 1 ;;
+    empty) exit 1 ;;
+  esac
+fi
 [ "$1 $2" = "extension push" ] || exit 0
 case " $* " in *" --dry-run "*) ;; *) echo "$*" > "$STUB_STATE/push.args"; exit 0 ;; esac
 n=$(( $(cat "$STUB_STATE/dry.count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_STATE/dry.count"
@@ -216,7 +228,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST
+  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO
   ext=pubtest
 }
 # run_publish <answer> <args...>: sets rc and out.
@@ -455,6 +467,49 @@ export STUB_EDIT_IN_TEST=pubtest/pubtest.ts
 run_publish "" --review-only
 check "a cached PASS refuses when a gate 2 test changes a published file" \
   eval '[ $rc -ne 0 ] && has "content hash changed since" && ! has "stopping after the review" && [ "$(codex_calls)" = 1 ]'
+
+# First publish: allowed only on never-published alone, confirmed by the registry.
+never='{"check":"version-drift","output":"no previously published version found","cause":"never-published"}'
+new_case
+export STUB_DRY_MERGE="{\"warnings\":{\"versionDrift\":[$never]}}"
+run_publish JP-GO
+check "a first publish passes, asks the registry in both dry runs and says so" \
+  eval '[ $rc -eq 0 ] && pushed && has "FIRST PUBLISH: this name becomes public (@t/pubtest)" && [ "$(grep -c "^extension info @t/pubtest --json$" "$STUB_STATE/swamp.log")" = 2 ]'
+
+new_case
+run_publish JP-GO
+check "a later publish does not say FIRST PUBLISH and makes no lookup" \
+  eval '[ $rc -eq 0 ] && pushed && ! has "FIRST PUBLISH" && ! grep -q "extension info" "$STUB_STATE/swamp.log"'
+
+# Each of these refuses in dry run 1, before the model call.
+while IFS='|' read -r what merge want; do
+  new_case
+  export STUB_DRY_ON=1 STUB_DRY_MERGE="$merge"
+  run_publish JP-GO
+  check "$what refuses" eval '[ $rc -ne 0 ] && has "$want" && [ "$(codex_calls)" = 0 ] && ! pushed'
+done <<CASES
+never-published with another warning|{"warnings":{"versionDrift":[$never],"safety":[{"ruleId":"deno-command"}]}}|warning safety: deno-command
+never-published with a failed registry check|{"warnings":{"versionDrift":[$never]},"registryChecks":[{"name":"authentication","status":"failed"}]}|is failed
+another drift cause|{"warnings":{"versionDrift":[{"cause":"behind-registry"}]}}|versionDrift: behind-registry
+two drift warnings|{"warnings":{"versionDrift":[$never,{"cause":"lookup-failed"}]}}|versionDrift: lookup-failed
+never-published twice|{"warnings":{"versionDrift":[$never,$never]}}|appears 2 times
+never-published under another key|{"warnings":{"dependencyTrust":[$never]}}|dependencyTrust: never-published
+never-published with a rule|{"warnings":{"versionDrift":[{"ruleId":"x","cause":"never-published"}]}}|versionDrift: x
+CASES
+
+for info in exists offline other-name zero text empty; do
+  new_case
+  export STUB_INFO="$info" STUB_DRY_ON=1 STUB_DRY_MERGE="{\"warnings\":{\"versionDrift\":[$never]}}"
+  run_publish JP-GO
+  check "never-published with registry answer '$info' refuses" \
+    eval '[ $rc -ne 0 ] && has "does not confirm it" && [ "$(codex_calls)" = 0 ] && ! pushed'
+done
+
+new_case
+export STUB_DRY_ON=2 STUB_INFO=exists STUB_DRY_MERGE="{\"warnings\":{\"versionDrift\":[$never]}}"
+run_publish JP-GO
+check "an unconfirmed never-published in dry run 2 refuses" \
+  eval '[ $rc -ne 0 ] && has "does not confirm it" && ! pushed'
 
 new_case
 run_publish no
