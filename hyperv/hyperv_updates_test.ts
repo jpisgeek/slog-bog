@@ -456,7 +456,7 @@ const item = (
   updateId,
   revision,
   outcome,
-  offeredRevision: outcome === "notOffered"
+  offeredRevision: outcome === "notOffered" || outcome === "unchecked"
     ? null
     : outcome === "revisionChanged"
     ? revision + 1
@@ -1591,4 +1591,51 @@ Deno.test("a restart marker that could not be removed is recorded and said", asy
   assertStringIncludes(err.message, "restart marker could not be removed");
   // deno-lint-ignore no-explicit-any
   assertEquals((written[0] as any).markerRemains, true);
+});
+
+Deno.test("a search that fails before listing updates stores unchecked, never notOffered", async () => {
+  // In the task: unchecked first; notOffered only after the whole list.
+  const task = renderInstallTaskScript(TASK, [{ updateId: ID_A, revision: 1 }]);
+  assertStringIncludes(task, "outcome = 'unchecked';");
+  const loopEnd = task.indexOf(
+    "if (Test-SameText $entry.outcome 'unchecked') { $entry.outcome = 'notOffered' }",
+  );
+  assert(loopEnd > task.indexOf("foreach ($u in $search.Updates) {"));
+  assert(loopEnd < task.indexOf("if ($selected.Count -gt 0) {"));
+  // Unchecked only with an install error.
+  const base = { rebootRequired: false };
+  assertEquals(
+    installResultContradiction({
+      ...base,
+      error: "install-failed",
+      hresult: -1,
+      items: [item(ID_A, "unchecked")],
+    } as never),
+    null,
+  );
+  assert(
+    installResultContradiction({
+      ...base,
+      error: null,
+      hresult: null,
+      items: [item(ID_A, "unchecked")],
+    } as never) !== null,
+  );
+  // Through the method: the record lists it as unchecked, not notOffered.
+  const written: unknown[] = [];
+  await assertRejects(() =>
+    runInstall(
+      DONE_REPLY({
+        error: "install-failed",
+        hresult: -2145124329,
+        rebootRequired: false,
+        items: [item(ID_A, "unchecked")],
+      }),
+      written,
+    )
+  );
+  // deno-lint-ignore no-explicit-any
+  const rec = written[0] as any;
+  assertEquals(rec.unchecked, [{ updateId: ID_A, revision: 1 }]);
+  assertEquals(rec.notOffered, []);
 });

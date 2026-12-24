@@ -41,7 +41,9 @@ caveats: |
      in its own arguments, so SYSTEM runs no file. Its result goes to a new
      folder that only SYSTEM and Administrators can use. It never restarts.
      An update that is no longer offered, or offered at another revision, is
-     recorded (`notOffered`) and skipped. It uses one SSH connection for the
+     recorded (`notOffered`) and skipped. If the search fails before it has
+     listed every update, the approved updates it did not reach are
+     recorded as `unchecked`, not as `notOffered`. It uses one SSH connection for the
      whole install, so a short-lived agent key is enough. It tries to remove
      the task and folder afterwards, also after a failure, and reports
      `cleanupComplete: false` when a removal fails; a task that still runs at
@@ -75,8 +77,8 @@ caveats: |
 
   The `@jpisgeek/windows-updates` report says clean only in one state:
   exactly one install ran, its step succeeded and its record was read; every approved update
-  was installed, none failed, installed with errors or was no longer
-  offered, and the install task and folder were removed; a final scan after
+  was installed, none failed, installed with errors, was no longer
+  offered or was left unchecked, and the install task and folder were removed; a final scan after
   every change succeeded and lists no pending update at all (approved or
   not), no restart signal and no leftover; and when a restart ran or the
   install needed one, both the restart and the wait succeeded, and the wait

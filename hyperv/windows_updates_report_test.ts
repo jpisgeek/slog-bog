@@ -51,6 +51,7 @@ const install = {
   installedWithErrors: [],
   failed: [{ updateId: B, revision: 1 }],
   notOffered: [{ updateId: C, revision: 1 }],
+  unchecked: [],
   error: null,
   hresult: null,
   rebootRequired: true,
@@ -122,6 +123,7 @@ Deno.test("a scan of another host in the same run never makes this host clean", 
     approved: [{ updateId: A, revision: 1 }],
     failed: [],
     notOffered: [],
+    unchecked: [],
   };
   const out = await report.execute({
     workflowName: "w",
@@ -149,6 +151,7 @@ Deno.test("only a scan after the install counts as after", async () => {
     approved: [{ updateId: A, revision: 1 }],
     failed: [],
     notOffered: [],
+    unchecked: [],
   };
   const failedScan = {
     ...step("updatesScan", "updateScan", scan([], "26100.2")),
@@ -179,6 +182,7 @@ Deno.test("two installs on one host in one run are not judged", async () => {
     approved: [{ updateId: A, revision: 1 }],
     failed: [],
     notOffered: [],
+    unchecked: [],
   };
   const out = await report.execute({
     workflowName: "w",
@@ -207,6 +211,7 @@ Deno.test("a failed final scan is never replaced by an earlier clean one", async
     approved: [{ updateId: A, revision: 1 }],
     failed: [],
     notOffered: [],
+    unchecked: [],
   };
   const failedFinal = {
     ...step("updatesScan", "updateScan", scan([], "26100.3")),
@@ -238,6 +243,7 @@ Deno.test("an update installed with errors is shown and is never clean", async (
     installedWithErrors: [{ updateId: A, revision: 1 }],
     failed: [],
     notOffered: [],
+    unchecked: [],
   };
   const out = await report.execute({
     workflowName: "w",
@@ -263,6 +269,7 @@ Deno.test("a scan before a failed restart wait never makes the run clean", async
     approved: [{ updateId: A, revision: 1 }],
     failed: [],
     notOffered: [],
+    unchecked: [],
   };
   const restart = {
     requestedAt: "t",
@@ -301,6 +308,7 @@ const ONE = {
   installed: [{ updateId: A, revision: 1 }],
   failed: [],
   notOffered: [],
+  unchecked: [],
   rebootRequired: false,
   restartPending: false,
 };
@@ -410,6 +418,7 @@ const GOOD_INSTALL = {
   installedWithErrors: [],
   failed: [],
   notOffered: [],
+  unchecked: [],
   error: null,
   hresult: null,
   rebootRequired: false,
@@ -517,6 +526,14 @@ Deno.test("clean: only the full good state is clean, every other input is not", 
     ["no install", { ...NO_RESTART, installs: 0, install: null }],
     ["two installs", { ...NO_RESTART, installs: 2 }],
     ["install step failed", { ...NO_RESTART, installOk: false }],
+    [
+      "an approved update not looked for",
+      inst(NO_RESTART, {
+        unchecked: [REF],
+        installed: [],
+        error: "install-failed",
+      }),
+    ],
     ["two restarts", { ...WITH_RESTART, restarts: 2 }],
     ["an earlier restart or wait record unreadable", {
       ...WITH_RESTART,

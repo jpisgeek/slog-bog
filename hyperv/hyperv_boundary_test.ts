@@ -665,3 +665,38 @@ Deno.test("a delete that keeps disks refuses a reply that reports disks", async 
     "reported disk results for a delete that keeps disks",
   );
 });
+
+Deno.test("provisionWindows: a reply that proves nothing warns and writes nothing", async () => {
+  const c = ALT("provisionWindows");
+  const warning =
+    "the one-time password set during setup is valid on that disk";
+  for (
+    const reply of [
+      { ...VM_CREATED, name: "other", state: "Running" }, // another VM
+      { failed: "configure", rotated: true, cleanup: "none" }, // disagrees
+      { nope: 1 }, // unusable
+    ]
+  ) {
+    const written: unknown[] = [];
+    const err = await assertRejects(() => run(c, [reply], written));
+    assertStringIncludes((err as Error).message, warning);
+    assertEquals(written.length, 0);
+  }
+  // A proven removal does not warn about the password.
+  const removed = await assertRejects(() =>
+    run(c, [{ failed: "start", rotated: false, cleanup: "removed" }])
+  );
+  assertFalse((removed as Error).message.includes(warning));
+});
+
+Deno.test("a failed confirming read never claims disks a bad reply did not account for", async () => {
+  const c = ALT("delete");
+  // The confirming read has no reply queued, so it fails.
+  const err = await assertRejects(() =>
+    run(c, [STATE("Off"), { diskCount: 1, results: [] }])
+  );
+  const msg = (err as Error).message;
+  assertFalse(msg.includes("accounted for ("), msg);
+  assertStringIncludes(msg, "keeps disks");
+  assertStringIncludes(msg, "confirming read failed");
+});

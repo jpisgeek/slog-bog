@@ -3326,6 +3326,10 @@ async function provisionWindows(
       oneEnvelope(raw, "provisionWindows"),
       "provisionWindows reply",
     );
+    // A success reply about another VM proves nothing about this one.
+    if (!("failed" in result) && !sameName(result.name, args.vmName)) {
+      throw new Error("VM result target mismatch");
+    }
   } catch (e) {
     throw new Error(provisionUnresolvedMessage(e));
   }
@@ -3881,46 +3885,20 @@ async function deleteVm(args: z.infer<typeof DeleteArgsSchema>, ctx: Ctx) {
     "disk deletion envelope",
   );
 
-  // Read back rather than trust the cmdlet -- but do not let the READ-BACK's
-  // own failure erase what the envelope above already proved.
-  //
-  // By this line Remove-VM has run and the disk results have been parsed and
-  // validated, so the destructive work is done and accounted for. The check
-  // below is a separate SSH round trip on a fresh process, and it can fail on
-  // its own merits: a transport blip, a timeout. Letting that bubble up bare
-  // would report an irreversible success as an unresolved failure, and throw
-  // away the per-disk evidence sitting right here.
-  let after: string | null;
-  try {
-    after = await vmState(g, args.vmName, ctx.signal);
-  } catch (e) {
-    throw new Error(
-      `${args.vmName} WAS deleted and its disks were accounted for ` +
-        `(${envelope.results.filter((r) => r.removed).length}/` +
-        `${envelope.diskCount} removed), but the confirming read failed: ` +
-        `${e instanceof Error ? e.message : "unknown error"}. No further ` +
-        `action is needed for the VM itself.`,
-    );
-  }
-  if (after !== null) {
-    throw new Error(
-      `delete did not take: ${args.vmName} still present (${safeState(after)})`,
-    );
-  }
-
+  // The disk results are reconciled FIRST, so no message below can claim an
+  // accounting the reply does not support. diskProblem is the first thing
+  // wrong with them, or null.
+  let diskProblem: string | null = null;
+  const results = envelope.results;
   if (
     !args.deleteDisks &&
     (envelope.diskCount !== 0 || envelope.results.length !== 0)
   ) {
     // Disks were not to be touched: a reply that reports disks contradicts
     // the request and is not trusted.
-    throw new Error(
-      `${args.vmName} was deleted, but the host reported disk results for a ` +
-        "delete that keeps disks; check the VM's disks",
-    );
-  }
-  if (args.deleteDisks) {
-    const results = envelope.results;
+    diskProblem = "the host reported disk results for a delete that keeps " +
+      "disks; check the VM's disks";
+  } else if (args.deleteDisks) {
     // Reconcile before judging. Fewer results than disks means the loop did
     // not finish, and an all-`removed` list of the wrong length is not proof.
     // Count alone is not coverage: three results for three disks can still be
@@ -3931,13 +3909,40 @@ async function deleteVm(args: z.infer<typeof DeleteArgsSchema>, ctx: Ctx) {
       results.length === envelope.diskCount &&
       [...Array(envelope.diskCount).keys()].every((i) => seen.has(i));
     if (!covered) {
-      throw new Error(
-        `${args.vmName} was deleted, but disk removal is unaccounted for: ` +
-          `the host reported ${envelope.diskCount} disk(s) and returned ` +
-          `${results.length} result(s) covering ${seen.size} distinct ` +
-          `position(s)`,
-      );
+      diskProblem = "disk removal is unaccounted for: the host reported " +
+        `${envelope.diskCount} disk(s) and returned ${results.length} ` +
+        `result(s) covering ${seen.size} distinct position(s)`;
     }
+  }
+
+  // Read back rather than trust the cmdlet -- but do not let the READ-BACK's
+  // own failure erase what the envelope above already proved. It is a
+  // separate SSH round trip and can fail on its own (a transport blip, a
+  // timeout); both failures are kept in the message.
+  let after: string | null;
+  try {
+    after = await vmState(g, args.vmName, ctx.signal);
+  } catch (e) {
+    const why = e instanceof Error ? e.message : "unknown error";
+    throw new Error(
+      diskProblem !== null
+        ? `${args.vmName}: the host reported the delete, but ${diskProblem}; ` +
+          `and the confirming read failed: ${why}.`
+        : `${args.vmName} WAS deleted and its disks were accounted for ` +
+          `(${results.filter((r) => r.removed).length}/` +
+          `${envelope.diskCount} removed), but the confirming read failed: ` +
+          `${why}. No further action is needed for the VM itself.`,
+    );
+  }
+  if (after !== null) {
+    throw new Error(
+      `delete did not take: ${args.vmName} still present (${safeState(after)})`,
+    );
+  }
+  if (diskProblem !== null) {
+    throw new Error(`${args.vmName} was deleted, but ${diskProblem}`);
+  }
+  if (args.deleteDisks) {
     const failed = results.filter((r) => !r.removed).length;
     if (failed > 0) {
       // Positions, never paths: a disk path names a volume layout and often
@@ -4483,6 +4488,8 @@ async function updatesScan(
 
 /** Every outcome one approved update can have. */
 export const INSTALL_OUTCOMES = [
+  // Not looked for: the search failed before it listed every update.
+  "unchecked",
   "notOffered",
   "revisionChanged",
   "selected",
@@ -4563,7 +4570,7 @@ $approved = @(${approved})
 # keys linguistically, so another ID could find an approved entry.
 $items = New-Object System.Collections.Specialized.OrderedDictionary ([StringComparer]::Ordinal)
 foreach ($a in $approved) {
-  $items[$a.id] = [ordered]@{ updateId = $a.id; revision = $a.rev; outcome = 'notOffered'; offeredRevision = $null; resultCode = $null; hresult = $null; rebootRequired = $false }
+  $items[$a.id] = [ordered]@{ updateId = $a.id; revision = $a.rev; outcome = 'unchecked'; offeredRevision = $null; resultCode = $null; hresult = $null; rebootRequired = $false }
 }
 $reply = [ordered]@{ error = $null; hresult = $null; rebootRequired = $false; items = @() }
 try {
@@ -4580,7 +4587,7 @@ try {
     $id = ([string]$u.Identity.UpdateID).ToLowerInvariant()
     if (-not $items.Contains($id)) { continue }
     $item = $items[$id]
-    if (-not (Test-SameText $item.outcome 'notOffered')) { continue }
+    if (-not (Test-SameText $item.outcome 'unchecked')) { continue }
     # A cast turns a missing value into 0 or false: check before each cast.
     if ($null -eq $u.Identity.RevisionNumber) { throw 'revision' }
     $item.offeredRevision = [int]$u.Identity.RevisionNumber
@@ -4588,6 +4595,11 @@ try {
     if (-not $u.EulaAccepted) { $u.AcceptEula() }
     [void]$selected.Add($u)
     $item.outcome = 'selected'
+  }
+  # Only now, after the whole list was read, is an approved update that was
+  # not seen known to be not offered. A failure above leaves it unchecked.
+  foreach ($entry in @($items.Values)) {
+    if (Test-SameText $entry.outcome 'unchecked') { $entry.outcome = 'notOffered' }
   }
   if ($selected.Count -gt 0) {
     $downloader = $session.CreateUpdateDownloader()
@@ -4804,6 +4816,8 @@ export function summariseInstall(items: z.infer<typeof InstallItem>[]) {
     installedWithErrors: pick("installedWithErrors"),
     failed: pick("failed", "aborted", "selected"),
     notOffered: pick("notOffered", "revisionChanged"),
+    // The search failed before these were looked for: not a result.
+    unchecked: pick("unchecked"),
   };
 }
 
@@ -4856,6 +4870,12 @@ export function installResultContradiction(
       !i.rebootRequired;
     const ran = i.resultCode !== null && i.hresult !== null;
     switch (i.outcome) {
+      case "unchecked":
+        // Not looked for: only when the search failed.
+        if (i.offeredRevision !== null || !notRun || r.error === null) {
+          return `${at} is unchecked`;
+        }
+        break;
       case "notOffered":
         if (i.offeredRevision !== null || !notRun) return `${at} is notOffered`;
         break;
@@ -4952,6 +4972,7 @@ export const UpdateInstallSchema = z.object({
   installedWithErrors: z.array(UpdateRef),
   failed: z.array(UpdateRef),
   notOffered: z.array(UpdateRef),
+  unchecked: z.array(UpdateRef),
   error: z.literal("install-failed").nullable(),
   hresult: z.number().int().nullable(),
   rebootRequired: z.boolean(),
