@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/hyperv",
+  "version": "2026.12.23.1",
+  "reviewedAt": "2026-12-24T15:43:13Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "issue",
+      "note": "hyperv/README.md:684,692,711: documented one-time password, stored output, and Windows logging exposures."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "issue",
+      "note": "hyperv/README.md:711: Windows can log guestExec script text and output."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1055-1081: cancellation can be classified as an incomplete stdin write."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "issue",
+      "note": "hyperv/README.md:630: this version's stricter update install checks and the restart and wait methods have not run on a real host."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "issue",
+      "note": "hyperv/README.md:701: disk deletion retains a documented ownership-check race."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1469: discovery stores unrecognised VM state text."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The extension does not claim a complete CRUD interface."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "instance-names",
+      "verdict": "issue",
+      "note": "hyperv/README.md:694: readable instance IDs deliberately expose host identity and inventory."
+    },
+    {
+      "id": "data-access",
+      "verdict": "issue",
+      "note": "hyperv/README.md:692: opt-in exec output can persist secrets or personal data."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": ""
+    }
+  ]
+}
