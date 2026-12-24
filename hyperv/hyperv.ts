@@ -5275,6 +5275,7 @@ export const MUTATING_METHODS = [
  */
 export async function hostAnswersCheck(
   globalArgs: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<{ pass: boolean; errors?: string[] }> {
   const g = GlobalArgsSchema.safeParse(globalArgs);
   if (!g.success) {
@@ -5284,7 +5285,11 @@ export async function hostAnswersCheck(
     const out = await runPowerShell(
       { ...g.data, timeoutSec: Math.min(g.data.timeoutSec, 30) },
       "@(Get-VMHost).Count",
-      new AbortController().signal,
+      // Swamp's check context has no cancel signal today (globalArgs,
+      // definition, methodName, repoDir, logger, dataRepository, modelType,
+      // modelId). One is used if given; otherwise a cancel does not reach
+      // this call, and its own timeout (at most 30 s) ends it.
+      signal ?? new AbortController().signal,
     );
     if (out.trim() === "1") return { pass: true };
     return {
@@ -5348,8 +5353,9 @@ export const model = {
         "with --skip-check-label live.",
       labels: ["live"],
       appliesTo: [...MUTATING_METHODS],
-      execute: (context: { globalArgs: Record<string, unknown> }) =>
-        hostAnswersCheck(context.globalArgs),
+      execute: (
+        context: { globalArgs: Record<string, unknown>; signal?: AbortSignal },
+      ) => hostAnswersCheck(context.globalArgs, context.signal),
     },
   },
 

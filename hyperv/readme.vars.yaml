@@ -207,7 +207,9 @@ caveats: |
     changes the host or a guest, the `host-answers` check (label `live`)
     makes one short read-only call and stops the run if the host does not
     report exactly one Hyper-V host. `discover` and `waitReady` skip it.
-    Skip it with `--skip-check-label live`.
+    Skip it with `--skip-check-label live`. Swamp gives checks no cancel
+    signal, so a cancel does not stop this call; its own timeout, at most
+    30 seconds, does.
   - **Every method logs its start and end**, and a failure, with only the
     method name and a record count.
   - **`createVm` and `provisionWindows` can record a VM without a disk.**

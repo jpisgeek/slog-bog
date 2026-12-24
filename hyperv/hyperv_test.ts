@@ -38,6 +38,7 @@ import {
   frameParts,
   GlobalArgsSchema,
   GuestExecArgsSchema,
+  hostAnswersCheck,
   matchCheckpoints,
   MAX_OUTPUT_BYTES,
   model,
@@ -1698,4 +1699,20 @@ Deno.test("approving an update is said to accept its license", async () => {
     String(model.methods.updatesInstall.description),
     "Approving an update accepts its license terms",
   );
+});
+
+Deno.test("the host-answers check forwards a cancel signal when it has one", async () => {
+  const c = new AbortController();
+  c.abort();
+  const r = await hostAnswersCheck(
+    { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 },
+    c.signal,
+  );
+  assertEquals(r.pass, false);
+  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  assertStringIncludes(
+    src,
+    "hostAnswersCheck(context.globalArgs, context.signal)",
+  );
+  assertStringIncludes(src, "signal ?? new AbortController().signal,");
 });
