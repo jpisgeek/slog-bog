@@ -118,6 +118,8 @@ export type RunFacts = {
   waitOk: boolean;
   /** The last successful wait ran after the last restart step. */
   waitAfterRestart: boolean;
+  /** The last restart step ran after the install step. */
+  restartAfterInstall: boolean;
 };
 
 /** Everything the clean verdict reads. A null record is missing or unreadable. */
@@ -196,7 +198,13 @@ export function judgeClean(
   if (i.waitRan && i.waitOk && i.boot === null) {
     why.push("the wait record is missing or unreadable");
   }
-  const restarted = i.restartRan && i.restartOk && i.restart?.restartIssued;
+  // A restart counts only after the install: one before it cannot apply
+  // what the install changed.
+  if (i.restartRan && !i.restartAfterInstall) {
+    why.push("the restart ran before the install");
+  }
+  const restarted = i.restartRan && i.restartOk &&
+    i.restart?.restartIssued && i.restartAfterInstall;
   const waited = i.waitRan && i.waitOk && i.boot !== null;
   // The wait must be for this restart: after it, and from its boot time.
   const before = Date.parse(i.restart?.lastBootTimeBefore ?? "");
@@ -285,8 +293,8 @@ export function summarise(
 }
 
 const AGENT_UNKNOWN = "The update agent's restart signal is unknown: " +
-  "Windows does not give it to a remote session. The other restart " +
-  "signals are shown above.\n";
+  "Windows does not give it to a remote session. The scan's record holds " +
+  "the other restart signals (restartPendingDetail).\n";
 
 function lines(
   title: string,
@@ -425,6 +433,8 @@ export const report = {
       restartOk: restartSteps.length > 0 && restartSteps.every(ok),
       waitRan: waitSteps.length > 0,
       waitOk: waitSteps.length > 0 && waitSteps.every(ok),
+      restartAfterInstall: installAt >= 0 &&
+        mine.findLastIndex((s) => s.methodName === "restartHost") > installAt,
       waitAfterRestart:
         mine.findLastIndex((s) => s.methodName === "waitHost" && ok(s)) >
           mine.findLastIndex((s) => s.methodName === "restartHost"),

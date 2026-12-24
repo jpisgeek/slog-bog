@@ -313,10 +313,13 @@ security: |
     secrets out of scripts, and treat both machines' PowerShell logs as able
     to hold any script you run (see "Guest passwords").
 
-  **What the identifiers themselves reveal.** Resource IDs are not opaque. Each
+  **What the identifiers themselves reveal.** Inventory resource IDs are not
+  opaque. (The four update resources are the exception: they have fixed
+  names within the model, `updates-scan`, `updates-install`, `host-restart`
+  and `host-boot`, and carry no target.) Each inventory ID
   is built as `<kind>--<target>--<name>[--<name>]-<sha256>`, where `<target>`
   is the slugged `user@host:port` you configured — **including the login
-  user**, which is therefore readable in every resource ID. The user is part
+  user**, which is therefore readable in every inventory resource ID. The user is part
   of identity because Hyper-V shows an unprivileged account a subset of what a
   privileged one sees, so two configurations differing only by account see
   different inventories and must not overwrite each other. It is the reported

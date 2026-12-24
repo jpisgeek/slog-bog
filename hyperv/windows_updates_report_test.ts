@@ -448,6 +448,7 @@ const NO_RESTART: CleanInput = {
   waitRan: false,
   waitOk: false,
   waitAfterRestart: false,
+  restartAfterInstall: false,
   install: GOOD_INSTALL,
   after: GOOD_AFTER,
   restart: null,
@@ -461,6 +462,7 @@ const WITH_RESTART: CleanInput = {
   waitRan: true,
   waitOk: true,
   waitAfterRestart: true,
+  restartAfterInstall: true,
   restart: RESTART,
   boot: BOOT,
 };
@@ -575,6 +577,10 @@ Deno.test("clean: only the full good state is clean, every other input is not", 
       boot: BOOT,
     }],
     ["wait before the restart", { ...WITH_RESTART, waitAfterRestart: false }],
+    ["restart before the install", {
+      ...WITH_RESTART,
+      restartAfterInstall: false,
+    }],
     ["wait from another boot time", {
       ...WITH_RESTART,
       boot: { ...BOOT, sinceBootTime: "2026-12-22T09:00:00Z" },
@@ -651,6 +657,12 @@ Deno.test("a wait that ran before the restart does not make the run clean", asyn
   ];
   // deno-lint-ignore no-explicit-any
   assertEquals(((await run(good)).json as any).clean, true);
+  // Restart and wait before the install that needs them: not clean.
+  const early = [good[1], good[2], good[0], good[3]];
+  // deno-lint-ignore no-explicit-any
+  const e = (await run(early)).json as any;
+  assertEquals(e.clean, false);
+  assert(e.reasons.includes("the restart ran before the install"));
   const reversed = [good[0], good[2], good[1], good[3]];
   // deno-lint-ignore no-explicit-any
   const j = (await run(reversed)).json as any;
