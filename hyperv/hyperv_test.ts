@@ -1249,15 +1249,25 @@ Deno.test("one response cannot flood the datastore", () => {
   );
 });
 
-Deno.test("two spellings of one name are one record", () => {
-  // NFC vs NFD render identically. Without normalisation a host could
-  // alternate forms and make one machine appear as two.
-  const nfc: string = "caf\u00e9-01";
-  const nfd: string = "cafe\u0301-01";
-  // Distinct strings, identical to a reader.
+Deno.test("two normalization forms read the same but get two IDs", async () => {
+  // NFC vs NFD render identically, and Windows keeps them as two different
+  // files or VM names. The slug reads the same; the digest keeps them apart,
+  // so one record never overwrites the other.
+  const nfc: string = "C:\\vm\\caf\u00e9.vhdx";
+  const nfd: string = "C:\\vm\\cafe\u0301.vhdx";
   assertEquals(nfc.length === nfd.length, false);
   assertEquals(slugPart(nfc), slugPart(nfd));
-  assertEquals(frameParts([nfc]), frameParts([nfd]));
+  assert(frameParts([nfc]) !== frameParts([nfd]));
+  const t = "admin@hv.example:22";
+  const a = await resourceId(t, "diskdelete", nfc);
+  const b = await resourceId(t, "diskdelete", nfd);
+  assert(a !== b);
+  // Same readable part, different digest.
+  assertEquals(a.slice(0, a.lastIndexOf("-")), b.slice(0, b.lastIndexOf("-")));
+  // An NFC name keeps the ID it had before (unchanged framing).
+  assertEquals(frameParts(["web01"]), "5:web01");
+  // A lone surrogate would merge with U+FFFD in UTF-8: refused.
+  assertThrows(() => frameParts(["a\ud800"]), Error, "well-formed");
 });
 
 // --- adversarial pass: Windows and PowerShell semantics -------------------

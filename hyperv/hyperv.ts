@@ -1201,11 +1201,10 @@ export function asArray(raw: string): Record<string, unknown>[] {
  */
 export function slugPart(raw: string): string {
   return raw
-    // NFC first. "café" spelled with a combining accent and "café" spelled
-    // with a precomposed one render identically and are different strings, so
-    // a host alternating between the forms would produce two unrelated
-    // records for one machine -- identity fragmentation rather than a
-    // collision, but still a lie about how many VMs exist.
+    // NFC first, for the READABLE part only: "café" with a combining accent
+    // and with a precomposed one read the same, so they slug the same. The
+    // digest (frameParts) keeps the raw forms apart, because Windows treats
+    // them as two different names.
     .normalize("NFC")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -1280,11 +1279,18 @@ export function matchCheckpoints<T extends { Name: string }>(
 }
 
 export function frameParts(parts: string[]): string {
-  // Normalised here too, so the digest agrees with the slug about what counts
-  // as the same name.
+  // The raw code units, NOT normalised. Windows keeps "café" with a
+  // precomposed é and "café" with e + U+0301 as two different files (and two
+  // different VM names), so normalising here gave two real objects one ID
+  // and one record overwrote the other. Only the readable slug is normalised;
+  // the digest keeps them apart. Well-formed text is required: UTF-8 maps
+  // every lone surrogate to one replacement character, which would merge
+  // distinct parts again. (SafeName and RemoteText already refuse them.)
   return parts.map((p) => {
-    const n = p.normalize("NFC");
-    return `${n.length}:${n}`;
+    if (!p.isWellFormed()) {
+      throw new Error("a resource ID part is not well-formed text");
+    }
+    return `${p.length}:${p}`;
   }).join("");
 }
 

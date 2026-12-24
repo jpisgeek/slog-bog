@@ -100,6 +100,15 @@ caveats: |
     the same name is no longer skipped. Any enumeration error refuses the
     delete. The earlier live VM tests did not cover this changed code; it
     has unit tests and a host parse check only.
+  - **Resource IDs keep Unicode normalization forms apart.** The ID digest
+    was taken over NFC-normalized parts, so two disk paths (or VM, switch or
+    checkpoint names) that differ only in normalization, such as a
+    precomposed é and e + U+0301, got one ID, and one record overwrote the
+    other. Windows treats them as different. The digest now uses the raw
+    text; the readable slug is unchanged. **ID change:** a resource whose
+    name or path is not in NFC form gets a new ID, and its old record is no
+    longer updated. Names and paths already in NFC form (all plain ASCII
+    ones included) keep their IDs.
 
   **Change notes (2026.12.04.1, breaking).**
 
