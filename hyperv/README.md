@@ -415,20 +415,24 @@ the first time the count changes.
 home lab. It trusts the operator, the author of each workflow that calls it, and
 whoever holds the SSH key the host accepts: that key gives administrator access
 to the host, with or without this model. It does not trust names and values that
-arrive from workflow input, or anything the host sends back. Inputs are checked
-against strict schemas, names must match one object exactly, and host output is
-parsed and screened before it is stored or shown (see "Names must identify one
-object" and "Caller-supplied names appear in errors and logs; remote output does
-not"). The guards stop a wrong or mistyped input from acting on the wrong
-target: `delete` and `restoreCheckpoint` need the target's name repeated,
-`updatesInstall` installs only the exact `{updateId, revision}` pairs it is
-given, and `restartHost` refuses unless Windows Boot Manager is first in the
-boot order and every VM is stopped or named for shutdown. Out of scope: a
-compromised Windows host or administrator account, which can change any answer
-this model reads, and the content of Microsoft's updates, which this model
-installs but does not inspect. Tested on a real host: `updatesInstall` ran once,
-for one Defender intelligence update. `restartHost` and `waitHost` have not yet
-run on a real host; unit tests cover them.
+arrive from workflow input, or anything the host sends back. Inputs are
+validated against schemas, names must match one object exactly, and host output
+is parsed and screened before it is stored or shown (see "Names must identify
+one object" and "Caller-supplied names appear in errors and logs; remote output
+does not"). The guards reduce the risk that a wrong or mistyped input acts on
+the wrong target; a valid name that is wrong but given the same way twice still
+passes. `delete` and `restoreCheckpoint` need the target's name repeated, and
+`updatesInstall` installs only the exact `{updateId,
+revision}` pairs it is
+given. `restartHost` refuses unless every VM is Off or Saved, or is Running and
+named in `shutdownVms`; on a UEFI host it also refuses unless Windows Boot
+Manager is first in the boot order, with no one-time boot sequence. On a BIOS
+host it does not check the boot order. Out of scope: a compromised Windows host
+or administrator account, which can change any answer this model reads, and the
+content of Microsoft's updates, which this model installs but does not inspect.
+Tested on a real host: `updatesInstall` ran once, for one Defender intelligence
+update. `restartHost` and `waitHost` have not yet run on a real host; unit tests
+cover them.
 
 **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
 identity ssh selects — an agent identity, or an identity file your own ssh
