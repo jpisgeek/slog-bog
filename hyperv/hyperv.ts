@@ -1084,6 +1084,7 @@ export const DELETE_REFUSALS = [
   "base-disk-in-chain",
   "shared-disk",
   "disk-attached-twice",
+  "disk-identity-unreadable",
   "pre-check-failed",
   "remove-vm-failed",
 ] as const;
@@ -1129,6 +1130,7 @@ export function classifyRemote(stderr: string): string {
     [/disk chain is cyclic/i, "disk-chain-cyclic"],
     [/VM already exists/i, "vm-already-exists"],
     [/disk is attached|image is attached/i, "disk-attached"],
+    [/file identity unreadable/i, "disk-identity-unreadable"],
     [
       /host key verification failed|remote host identification/i,
       "host-key-refused",
@@ -2295,6 +2297,46 @@ export const ExecSchema = z.object({
 }).strict();
 
 /**
+ * The one rule for whether two paths are the same disk: the volume serial and
+ * file ID of the file each reaches. Path text is not enough: a junction, a
+ * symbolic link, a hard link or a short name reaches one file by another
+ * path. The Win32 call is defined in memory (no file written) and opens the
+ * file for read-attributes only, with every share mode. Any failure throws,
+ * and the caller refuses.
+ */
+export const FileIdentity = String.raw`
+function Get-FileIdentity([string]$path) {
+  # Volume serial and 128-bit file ID of the file a path reaches, links and
+  # junctions followed. Win32 FileIdInfo, defined in memory: no file is
+  # written. Opened for FILE_READ_ATTRIBUTES only, with every share mode, so
+  # a disk in use can be read. Any failure throws: no identity, no answer.
+  if (-not ('SwampFileIdentity.Native' -as [type])) {
+    $asm = [AppDomain]::CurrentDomain.DefineDynamicAssembly((New-Object Reflection.AssemblyName 'SwampFileIdentity'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
+    $tb = $asm.DefineDynamicModule('SwampFileIdentity').DefineType('SwampFileIdentity.Native', 'Public, Class, Sealed')
+    foreach ($s in @(
+        @('CreateFileW', [IntPtr], @([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr])),
+        @('GetFileInformationByHandleEx', [bool], @([IntPtr], [int], [byte[]], [uint32])),
+        @('CloseHandle', [bool], @([IntPtr])))) {
+      $m = $tb.DefinePInvokeMethod($s[0], 'kernel32.dll', [Reflection.MethodAttributes]'Public, Static, PinvokeImpl', [Reflection.CallingConventions]::Standard, $s[1], [Type[]]$s[2], [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+      $m.SetImplementationFlags([Reflection.MethodImplAttributes]::PreserveSig)
+    }
+    [void]$tb.CreateType()
+  }
+  $native = 'SwampFileIdentity.Native' -as [type]
+  # 0x80 FILE_READ_ATTRIBUTES; 7 share read, write and delete; 3 OPEN_EXISTING;
+  # 0x02000000 FILE_FLAG_BACKUP_SEMANTICS.
+  $handle = $native::CreateFileW([IO.Path]::GetFullPath($path), 0x80, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+  if ($handle.ToInt64() -eq -1 -or $handle -eq [IntPtr]::Zero) { throw 'file identity unreadable' }
+  try {
+    # 18 FileIdInfo: 8-byte volume serial, then a 16-byte file ID.
+    $buffer = New-Object byte[] 24
+    if (-not $native::GetFileInformationByHandleEx($handle, 18, $buffer, 24)) { throw 'file identity unreadable' }
+    return ([BitConverter]::ToString($buffer) -replace '-', '')
+  } finally { [void]$native::CloseHandle($handle) }
+}
+`;
+
+/**
  * The one rule for which disks a VM uses: its current drives and the drives
  * of every checkpoint it has. A disk that only a checkpoint keeps is storage
  * that VM needs to restore the checkpoint. Any enumeration error stops the
@@ -2314,15 +2356,16 @@ function Get-VmDrivePaths($vm) {
 
 // This walk uses the same drive rule, depth bound and fail-closed semantics
 // as delete.
-const FindAttachedDisk = VmDrivePaths + String.raw`
+const FindAttachedDisk = VmDrivePaths + FileIdentity + String.raw`
 function Find-AttachedDisk([string]$path) {
-  $target = [IO.Path]::GetFullPath($path)
+  # Compared by file identity, not path text (see Get-FileIdentity).
+  $target = Get-FileIdentity $path
   foreach ($vm in @(Get-VM -ErrorAction Stop)) {
     foreach ($drivePath in @(Get-VmDrivePaths $vm)) {
       $cur = $drivePath
       $depth = 0
       while ($cur) {
-        if ([IO.Path]::GetFullPath($cur) -eq $target) { return $vm.Name }
+        if ((Get-FileIdentity $cur) -eq $target) { return $vm.Name }
         if ($depth -ge 32) { throw 'disk chain too deep' }
         $next = (Get-VHD -Path $cur -ErrorAction Stop).ParentPath
         if ($next -eq $cur) { throw 'disk chain is cyclic' }
@@ -3216,7 +3259,12 @@ $allowForce = ${args.confirmForcePowerOff ? "$true" : "$false"}
 $allowBase = ${args.allowBaseDisk ? "$true" : "$false"}
 ${
     args.deleteDisks
-      ? `${VmDrivePaths}
+      ? `${VmDrivePaths}${FileIdentity}
+# Disks are compared by file identity in every check below. A failure to read
+# one is a refusal, never "not shared".
+function Get-DiskIdentity([string]$p) {
+  try { return Get-FileIdentity $p } catch { throw "hyperv-delete:disk-identity-unreadable" }
+}
 # Get-VMHardDiskDrive reports the file the drive is CURRENTLY attached to.
 # The moment a VM has a checkpoint, Hyper-V repoints that drive at an
 # automatic differencing disk (.avhdx) and the base .vhdx -- the file holding
@@ -3307,7 +3355,7 @@ function Get-OtherDiskSet {
     $cur = $p
     $depth = 0
     while ($cur) {
-      try { [void]$set.Add([System.IO.Path]::GetFullPath($cur)) } catch { [void]$set.Add($cur) }
+      [void]$set.Add((Get-DiskIdentity $cur))
       if ($depth -ge 32) {
         # A chain this long is either corrupt or something nobody intended.
         # Refusing is the only safe answer: continuing would mean deleting
@@ -3335,7 +3383,7 @@ function Get-OtherDiskSet {
   return ,$set
 }
 $othersDisks = Get-OtherDiskSet
-$shared = @($disks | Where-Object { $othersDisks.Contains((Normalise-Path $_)) })
+$shared = @($disks | Where-Object { $othersDisks.Contains((Get-DiskIdentity $_)) })
 # The same file attached twice to THIS VM is the other half of the promise the
 # README makes, and it was never implemented. Left undetected, the first pass
 # deletes the file and the second reports a failure for a disk that is already
@@ -3343,12 +3391,15 @@ $shared = @($disks | Where-Object { $othersDisks.Contains((Normalise-Path $_)) }
 $selfSeen = New-Object System.Collections.Generic.HashSet[string] ([StringComparer]::OrdinalIgnoreCase)
 $selfDup = @()
 foreach ($d in $disks) {
-  $n = Normalise-Path $d
+  $n = Get-DiskIdentity $d
   if (-not $selfSeen.Add($n)) { $selfDup += $n }
 }
 # Collapse only NOW, after the guard above has had a chance to see the
 # duplicates. The removal loop should then visit each file once.
 $disks = @($disks | Select-Object -Unique)
+# Each disk's identity, read now: after Remove-VM a file Hyper-V cleaned up
+# is gone and has no identity to read.
+$diskIds = @($disks | ForEach-Object { Get-DiskIdentity $_ })
 # Order matters: once Remove-VM has run, the attachment information this
 # check depends on no longer exists, so a shared disk would be undetectable
 # at exactly the moment it is about to be deleted. It also runs before the
@@ -3406,7 +3457,7 @@ for ($i = 0; $i -lt $disks.Count; $i++) {
   $blocked = $false
   try {
     $current = Get-OtherDiskSet
-    if ($current.Contains((Normalise-Path $d))) { $blocked = $true }
+    if ($current.Contains($diskIds[$i])) { $blocked = $true }
   } catch {
     $blocked = $true
   }

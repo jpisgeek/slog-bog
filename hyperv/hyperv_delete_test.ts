@@ -16,6 +16,7 @@ import {
   DeleteArgsSchema,
   DiskDeleteSchema,
   encodeCommand,
+  FileIdentity,
   MAX_ARGV_COMMAND,
   renderDeleteScript,
   runPowerShell,
@@ -111,7 +112,17 @@ Deno.test("a refused delete never cuts a running VM's power first", () => {
 
 Deno.test("every throw in the delete script is a known verdict", () => {
   const allowed = new Set<string>(DELETE_REFUSALS);
-  for (const script of [withDisks, withoutDisks]) {
+  // Get-FileIdentity's own throws are reached only through Get-DiskIdentity,
+  // which turns any of them into disk-identity-unreadable.
+  assertStringIncludes(withDisks, FileIdentity.trim());
+  const callers = [...withDisks.matchAll(/Get-FileIdentity \$/g)].length;
+  assertEquals(callers, 1, "only Get-DiskIdentity calls Get-FileIdentity");
+  assertStringIncludes(
+    withDisks,
+    'try { return Get-FileIdentity $p } catch { throw "hyperv-delete:disk-identity-unreadable" }',
+  );
+  for (const full of [withDisks, withoutDisks]) {
+    const script = full.replace(FileIdentity.trim(), "");
     for (const message of thrown(script)) {
       if (message.startsWith("expected exactly one VM")) continue; // mapped below
       const code = message.replace(/^hyperv-delete:/, "");
@@ -276,4 +287,33 @@ Deno.test("cmd.exe's refusal is classified", () => {
     classifyRemote("The command line is too long.\r\n"),
     "command-line-too-long",
   );
+});
+
+Deno.test("disk ownership is compared by file identity, never by path text", () => {
+  const other = withDisks.split("function Get-OtherDiskSet {")[1].split(
+    "return ,$set",
+  )[0];
+  assertStringIncludes(other, "[void]$set.Add((Get-DiskIdentity $cur))");
+  assert(!other.includes("GetFullPath"));
+  assertStringIncludes(
+    withDisks,
+    "$shared = @($disks | Where-Object { $othersDisks.Contains((Get-DiskIdentity $_)) })",
+  );
+  assertStringIncludes(withDisks, "$n = Get-DiskIdentity $d");
+  // Read before Remove-VM, and used by the per-disk check after it.
+  const ids = withDisks.indexOf(
+    "$diskIds = @($disks | ForEach-Object { Get-DiskIdentity $_ })",
+  );
+  assert(ids > 0 && ids < withDisks.indexOf("Remove-VM -VM $vm -Force"));
+  assertStringIncludes(
+    withDisks,
+    "if ($current.Contains($diskIds[$i])) { $blocked = $true }",
+  );
+  // The helper opens for read attributes only and writes nothing.
+  assertStringIncludes(FileIdentity, "0x80, 7, [IntPtr]::Zero, 3, 0x02000000");
+  assertStringIncludes(
+    FileIdentity,
+    "[Reflection.Emit.AssemblyBuilderAccess]::Run",
+  );
+  assert(!FileIdentity.includes("Add-Type"));
 });

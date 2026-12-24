@@ -340,6 +340,18 @@ holding host inventory, like the resources this model writes.
   are chosen by ID, so a second VM with the same name is no longer skipped. Any
   enumeration error refuses the delete. The earlier live VM tests did not cover
   this changed code; it has unit tests and a host parse check only.
+- **Disks are compared by file identity, not path text.** A junction, a symbolic
+  link, a hard link or a short name reaches one file by another path, so two
+  different-looking paths could be one disk and pass the shared-disk check.
+  `delete` (both ownership checks and the attached-twice check), `deleteDisk`
+  and `buildWindowsImage` now compare each file's volume serial and file ID,
+  read with a Win32 call that is defined in memory and opens the file for
+  read-attributes only. If an identity cannot be read, the operation refuses:
+  `delete` with `disk-identity-unreadable`, the others with the same verdict. On
+  a real host (read-only) it read each VHDX of a stopped VM, matched `fsutil`'s
+  file ID, and gave one identity for two spellings of one path. It has not been
+  seen on a disk in use by a running VM or through a junction (none existed); if
+  it cannot read such a disk, the delete refuses rather than guesses.
 - **Resource IDs keep Unicode normalization forms apart.** The ID digest was
   taken over NFC-normalized parts, so two disk paths (or VM, switch or
   checkpoint names) that differ only in normalization, such as a precomposed é

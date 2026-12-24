@@ -1417,7 +1417,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
   });
   assertEquals(
     await sha256Hex(script),
-    "6f57dd5855d3c30af10f355024b521e0b18f2f07e4198441a0d4c9ad33186ae5",
+    "71b03f42955f28015c790a2bb9234bb69c7eedfae534cdc6795e1eded7862e78",
   );
 });
 
@@ -1604,4 +1604,23 @@ Deno.test("discover writes nothing when two VMs share a name", async () => {
     (Deno as any).Command = real;
   }
   assertEquals(written.length, 0);
+});
+
+Deno.test("Find-AttachedDisk compares file identities", async () => {
+  const source = await Deno.readTextFile(
+    new URL("./hyperv.ts", import.meta.url),
+  );
+  const walk = source.split("function Find-AttachedDisk(")[1].split(
+    "async function deleteDisk(",
+  )[0];
+  assertStringIncludes(walk, "$target = Get-FileIdentity $path");
+  assertStringIncludes(
+    walk,
+    "if ((Get-FileIdentity $cur) -eq $target) { return $vm.Name }",
+  );
+  assertFalse(walk.includes("GetFullPath($cur) -eq $target"));
+  assertEquals(
+    classifyRemote("file identity unreadable"),
+    "disk-identity-unreadable",
+  );
 });
