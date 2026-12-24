@@ -61,7 +61,8 @@ and its folder afterwards, also after a failure, unless the task still runs.
 Restart the host. Refuses, with nothing changed, unless Windows Boot Manager is
 first in the UEFI boot order (not checked on BIOS), no install task runs, and
 every VM is Off or Saved or named in shutdownVms. Named VMs are shut down
-gracefully first. Returns once the restart is requested; follow with waitHost.
+gracefully first; if a later step fails, they stay off and the record names
+them. Returns once the restart is requested; follow with waitHost.
 
 | argument      | type            | required | default | description                                                                                                    |
 | ------------- | --------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------- |
@@ -242,7 +243,7 @@ disks in place and use deleteDisk on its child.
 | --------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `updateScan`    | infinite | `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                          | Pending software updates and host restart facts, from updatesScan.                                        |
 | `updateInstall` | infinite | `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete` | Each approved update's outcome, from updatesInstall.                                                      |
-| `hostRestart`   | infinite | `requestedAt`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                                                  | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
+| `hostRestart`   | infinite | `requestedAt`, `restartIssued`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                      | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
 | `hostBoot`      | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                               | Proof of a stable boot after a restart, from waitHost.                                                    |
 | `image`         | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                                       | Windows golden image metadata.                                                                            |
 | `exec`          | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                   | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
@@ -284,17 +285,28 @@ globalArguments:
    short-lived agent key is enough. The task and folder are removed afterwards,
    also after a failure; a task that still runs at the time limit is left alone,
    and the next install removes it once it is idle. One host-wide lock lets only
-   one install, or one restart, act at a time.
+   one install, or one restart, act at a time. A task result whose outcome
+   disagrees with its result code, HRESULT or restart flag is refused and not
+   stored. If the install fails after its task could have started, the error
+   says so: run `updatesScan` before you try again.
 3. `restartHost` refuses, with nothing changed, unless Windows Boot Manager is
    first in the UEFI boot order with no one-time boot sequence (not checked on a
    BIOS host), no install task runs, and every VM is Off or Saved or named in
    `shutdownVms`. It shuts the named VMs down gracefully and does not start them
    again. Before it requests the restart it sets a volatile registry key, which
    Windows removes at the next boot; `updatesInstall` refuses while that key
-   exists.
+   exists. If a step fails after it has begun to stop VMs, the host does not
+   restart, the stopped VMs stay off, and the method writes its record with
+   `restartIssued: false`, the failure, and the names of the VMs that are off,
+   before it fails. The key is removed again in that case.
 4. `waitHost` is read-only. After a restart, Windows can restart a second time,
    so it waits until the boot time is newer than `sinceBootTime`, stays the same
    for `stableSec`, and no restart is pending.
+
+The `@jpisgeek/windows-updates` report says clean only when every approved
+update was installed (none failed, installed with errors, or was no longer
+offered), none is pending in the final scan, no restart is pending, and no
+restart or wait failed. Host text in its Markdown is escaped.
 
 **Change notes (2026.12.04.1, breaking).**
 
@@ -431,8 +443,9 @@ host it does not check the boot order. Out of scope: a compromised Windows host
 or administrator account, which can change any answer this model reads, and the
 content of Microsoft's updates, which this model installs but does not inspect.
 Tested on a real host: `updatesInstall` ran once, for one Defender intelligence
-update. `restartHost` and `waitHost` have not yet run on a real host; unit tests
-cover them.
+update, with an earlier build of its handler; this version adds stricter checks
+of the task's result and has not run on a real host. `restartHost` and
+`waitHost` have not yet run on a real host; unit tests cover them.
 
 **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
 identity ssh selects — an agent identity, or an identity file your own ssh

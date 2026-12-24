@@ -666,35 +666,14 @@ Deno.test("argv does not depend on the secret at all", () => {
     guestExecRequest({ ...GUEST_EXEC, password: OTHER_PASSWORD }),
   );
   assertEquals(a.argv, b.argv);
-  const c = invocation(G, createVmRequest(CREATE_WITH_GUEST));
-  const d = invocation(
-    G,
-    createVmRequest({
-      ...CREATE_WITH_GUEST,
-      guest: { ...CREATE_WITH_GUEST.guest, adminPassword: OTHER_PASSWORD },
-    }),
-  );
-  assertEquals(c.argv, d.argv);
 });
 
-Deno.test("createVm's unattend and first-boot script travel as data, not script", () => {
-  const req = createVmRequest(CREATE_WITH_GUEST);
-  for (const form of secretForms(PASSWORD)) {
-    assertFalse(
-      req.script.includes(form),
-      "a secret form is in the script text",
-    );
-  }
-  const data = JSON.stringify(req.data);
-  assertStringIncludes(
-    data,
-    encodeUnattendPassword(PASSWORD, "AdministratorPassword"),
-  );
-  assertStringIncludes(data, BLOB_A);
-  const surface = argvSurface(invocation(G, req).argv);
-  for (const form of secretForms(PASSWORD)) {
-    assertFalse(surface.includes(form), "a secret form reached argv");
-  }
+Deno.test("createVmRequest refuses guest setup, so no password reaches an answer file", () => {
+  assertThrows(() => createVmRequest(CREATE_WITH_GUEST));
+  const { guest: _g, ...bare } = CREATE_WITH_GUEST;
+  const data = JSON.stringify(createVmRequest(bare).data);
+  assertFalse(data.includes(PASSWORD));
+  assertFalse(data.includes("unattend"));
 });
 
 Deno.test("createVm without guest setup sends no unattend at all", () => {

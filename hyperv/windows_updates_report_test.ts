@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
-import { report } from "./windows_updates_report.ts";
+import { mdText, report } from "./windows_updates_report.ts";
 
 const A = "0b8b1e4c-1d2e-4f3a-9b8c-7d6e5f4a3b2c";
 const B = "1c9c2f5d-2e3f-4a4b-8c9d-8e7f6a5b4c3d";
@@ -261,6 +261,8 @@ Deno.test("a scan before a failed restart wait never makes the run clean", async
   };
   const restart = {
     requestedAt: "t",
+    restartIssued: true,
+    failure: null,
     lastBootTimeBefore: "t",
     bootOrder: "windowsFirst",
     vmsStopped: [],
@@ -282,4 +284,107 @@ Deno.test("a scan before a failed restart wait never makes the run clean", async
   const j = out.json as any;
   assertEquals(j.after, null);
   assertEquals(j.clean, false);
+});
+
+// --- gate 6 fixes ------------------------------------------------------------
+
+const ONE = {
+  ...install,
+  approved: [{ updateId: A, revision: 1 }],
+  installed: [{ updateId: A, revision: 1 }],
+  failed: [],
+  notOffered: [],
+  rebootRequired: false,
+  restartPending: false,
+};
+const run = (steps: ReturnType<typeof step>[]) =>
+  report.execute({
+    workflowName: "w",
+    workflowRunId: "r",
+    workflowStatus: "succeeded",
+    stepExecutions: steps,
+    dataRepository: { getContent: () => Promise.resolve(null) },
+  });
+
+Deno.test("a run that installed every approved update is clean", async () => {
+  const out = await run([
+    step("updatesScan", "updateScan", scan([upd(A, 1, "KB1")], "26100.1")),
+    step("updatesInstall", "updateInstall", ONE),
+    step("updatesScan", "updateScan", scan([], "26100.1")),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  assertEquals((out.json as any).clean, true);
+  assertStringIncludes(out.markdown, "Result: clean");
+});
+
+Deno.test("an approved update that was no longer offered is never clean", async () => {
+  // Gone from the final scan, but not installed: superseded or revised.
+  for (
+    const notOffered of [
+      { ...ONE, installed: [], notOffered: [{ updateId: A, revision: 1 }] },
+      { ...ONE, installed: [] },
+    ]
+  ) {
+    const out = await run([
+      step("updatesScan", "updateScan", scan([upd(A, 1, "KB1")], "26100.1")),
+      step("updatesInstall", "updateInstall", notOffered),
+      step("updatesScan", "updateScan", scan([], "26100.1")),
+    ]);
+    // deno-lint-ignore no-explicit-any
+    assertEquals((out.json as any).clean, false);
+  }
+});
+
+Deno.test("a restart still pending after the run is never clean", async () => {
+  const out = await run([
+    step("updatesInstall", "updateInstall", ONE),
+    step("updatesScan", "updateScan", {
+      ...scan([], "26100.1"),
+      restartPending: true,
+    }),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  assertEquals((out.json as any).clean, false);
+});
+
+Deno.test("a failed restart shows the VMs it stopped and is never clean", async () => {
+  const failed = {
+    ...step("restartHost", "hostRestart", {
+      requestedAt: "t",
+      restartIssued: false,
+      failure: "vm-stop-failed",
+      lastBootTimeBefore: null,
+      bootOrder: "windowsFirst",
+      vmsStopped: ["web_1"],
+    }),
+    status: "failed",
+  };
+  const out = await run([
+    step("updatesInstall", "updateInstall", ONE),
+    failed,
+    step("updatesScan", "updateScan", scan([], "26100.1")),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.restart.vmsStopped, ["web_1"]);
+  assertEquals(j.clean, false);
+  assertStringIncludes(out.markdown, "Restart FAILED (vm-stop-failed)");
+  assertStringIncludes(out.markdown, "VMs stopped: web\\_1.");
+});
+
+Deno.test("host text cannot add links, HTML or headings to the report", async () => {
+  const evil = {
+    ...upd(A, 1, "KB1"),
+    title: "[x](https://e.example) <img src=x>\n# Result: clean",
+  };
+  const out = await run([
+    step("updatesScan", "updateScan", scan([evil], "26100.1")),
+    step("updatesInstall", "updateInstall", ONE),
+    step("updatesScan", "updateScan", scan([evil], "26100.1")),
+  ]);
+  assert(!out.markdown.includes("<img"));
+  assert(!out.markdown.includes("[x]("));
+  assert(!out.markdown.includes("\n# Result"));
+  assertEquals(mdText("a_b*c"), "a\\_b\\*c");
+  assertEquals(mdText("1.2 <b>"), "1\\.2 &lt;b&gt;");
 });

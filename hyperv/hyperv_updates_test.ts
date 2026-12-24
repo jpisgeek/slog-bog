@@ -22,15 +22,20 @@ import {
 import {
   blockingVms,
   checkInstallResult,
+  checkStoppedVms,
   classifyRemote,
   INSTALL_OUTCOMES,
+  installFailureMessage,
   installRequest,
+  installResultContradiction,
   InstallScript,
   installTaskName,
+  isRealInstant,
   judgeBootOrder,
   model,
   observeBoot,
   PollTransportError,
+  PsHostState,
   renderInstallTaskScript,
   RestartPreflightScript,
   restartRefusal,
@@ -429,18 +434,32 @@ Deno.test("every refusal the update scripts throw is a known class", () => {
 
 // --- updatesInstall: results -------------------------------------------------
 
+/** An item as the task script writes it for each outcome. */
+const RESULT_CODES: Partial<Record<typeof INSTALL_OUTCOMES[number], number>> = {
+  installed: 2,
+  installedWithErrors: 3,
+  failed: 4,
+  aborted: 5,
+};
 const item = (
   updateId: string,
   outcome: typeof INSTALL_OUTCOMES[number],
   revision = 1,
+  rebootRequired = false,
 ) => ({
   updateId,
   revision,
   outcome,
-  offeredRevision: revision,
-  resultCode: null,
-  hresult: null,
-  rebootRequired: false,
+  offeredRevision: outcome === "notOffered"
+    ? null
+    : outcome === "revisionChanged"
+    ? revision + 1
+    : revision,
+  resultCode: RESULT_CODES[outcome] ?? null,
+  hresult: outcome in RESULT_CODES
+    ? (outcome === "installed" ? 0 : -2145124318)
+    : null,
+  rebootRequired,
 });
 
 Deno.test("results must list exactly the approved pairs", () => {
@@ -603,7 +622,7 @@ Deno.test("a reboot need from the installer marks a restart pending", async () =
       error: null,
       hresult: null,
       rebootRequired: true,
-      items: [item(ID_A, "installed")],
+      items: [item(ID_A, "installed", 1, true)],
     }),
     written,
   );
@@ -1002,4 +1021,214 @@ Deno.test("a poll that ends after the deadline does not count as stable", async 
   );
   // It gives up at the deadline, without one more full poll interval.
   assertEquals(t, 150_000);
+});
+
+// --- gate 6 fixes ------------------------------------------------------------
+
+/** Run a method against a fake ssh that answers each call in turn. */
+async function runWith(
+  method: "restartHost",
+  args: unknown,
+  replies: { stdout: string; code?: number; stderr?: string }[],
+  written: unknown[],
+) {
+  const real = Deno.Command;
+  let n = 0;
+  // deno-lint-ignore no-explicit-any
+  (Deno as any).Command = class {
+    spawn() {
+      const r = replies[n++];
+      return {
+        stdout: new Blob([r.stdout]).stream(),
+        stderr: new Blob([r.stderr ?? ""]).stream(),
+        status: Promise.resolve({
+          code: r.code ?? 0,
+          success: (r.code ?? 0) === 0,
+          signal: null,
+        }),
+        stdin: new WritableStream<Uint8Array>(),
+        kill() {},
+      };
+    }
+  };
+  try {
+    // deno-lint-ignore no-explicit-any
+    await (model.methods[method].execute as any)(args, {
+      globalArgs: GLOBAL,
+      signal: new AbortController().signal,
+      logger: { info() {}, warning() {} },
+      writeResource: (_s: string, _i: string, d: unknown) => {
+        written.push(d);
+        return Promise.resolve({});
+      },
+    });
+  } finally {
+    // deno-lint-ignore no-explicit-any
+    (Deno as any).Command = real;
+  }
+}
+
+Deno.test("restartHost that fails after stopping VMs records them, then fails", async () => {
+  const written: unknown[] = [];
+  const err = await assertRejects(
+    () =>
+      runWith(
+        "restartHost",
+        { shutdownVms: ["vm1"], timeoutSec: 900 },
+        [
+          { stdout: JSON.stringify(PRE) },
+          {
+            stdout: JSON.stringify({
+              restartIssued: false,
+              failure: "restart-refused",
+              vmsStopped: ["vm1"],
+            }),
+          },
+        ],
+        written,
+      ),
+    Error,
+    "1 VM(s) are off and stay off",
+  );
+  // Counts in the error, names only in the record.
+  assertFalse(err.message.includes("vm1"));
+  assertEquals(written.length, 1);
+  // deno-lint-ignore no-explicit-any
+  const rec = written[0] as any;
+  assertEquals(rec.restartIssued, false);
+  assertEquals(rec.failure, "restart-refused");
+  assertEquals(rec.vmsStopped, ["vm1"]);
+  assertEquals(rec.lastBootTimeBefore, null);
+});
+
+Deno.test("restartHost with no reply says named VMs may be stopped", async () => {
+  await assertRejects(
+    () =>
+      runWith(
+        "restartHost",
+        { shutdownVms: ["vm1"], timeoutSec: 900 },
+        [
+          { stdout: JSON.stringify(PRE) },
+          { stdout: "", code: 255, stderr: "Connection closed by remote host" },
+        ],
+        [],
+      ),
+    Error,
+    "may have been stopped",
+  );
+});
+
+Deno.test("the restart script reports stopped VMs on failure and removes its own marker", () => {
+  // The stop loop and every later step are inside one try; the catch
+  // removes only a marker this run created and replies with the VMs off.
+  const stop = RestartScript.indexOf("Stop-VM -VM $vm");
+  const tryAt = RestartScript.lastIndexOf("try {", stop);
+  assert(tryAt > RestartScript.indexOf("$toStop = @()"));
+  assert(RestartScript.indexOf("shutdown.exe") > stop);
+  const katch = RestartScript.indexOf("} catch {", stop);
+  assert(katch > RestartScript.indexOf("shutdown.exe"));
+  const tail = RestartScript.slice(katch);
+  assertStringIncludes(tail, "if ($markerCreated)");
+  assertStringIncludes(tail, "if ($toStop.Count -eq 0) { throw }");
+  assertStringIncludes(tail, "restartIssued = $false");
+  assertFalse(RestartScript.includes("\n  return\n"));
+});
+
+Deno.test("a reply that names a VM shutdownVms does not name is refused", () => {
+  checkStoppedVms(["VM1"], ["vm1"]);
+  assertThrows(() => checkStoppedVms(["vm2"], ["vm1"]), Error, "does not name");
+});
+
+Deno.test("an install result whose outcome contradicts its fields is refused", () => {
+  const base = { error: null, hresult: null, rebootRequired: false };
+  const ok = (items: unknown[], extra = {}) =>
+    installResultContradiction({ ...base, ...extra, items } as never);
+  assertEquals(ok([item(ID_A, "installed")]), null);
+  assertEquals(ok([item(ID_A, "notOffered")]), null);
+  assertEquals(ok([item(ID_A, "revisionChanged")]), null);
+  assertEquals(ok([item(ID_A, "failed")]), null);
+  assertEquals(
+    ok([item(ID_A, "selected")], { error: "install-failed", hresult: -1 }),
+    null,
+  );
+  assertEquals(
+    ok([item(ID_A, "installed", 1, true)], { rebootRequired: true }),
+    null,
+  );
+  for (
+    const [items, extra] of [
+      [[{ ...item(ID_A, "installed"), resultCode: 4 }], {}],
+      [[{ ...item(ID_A, "installed"), hresult: -5 }], {}],
+      [[{ ...item(ID_A, "installed"), resultCode: null, hresult: null }], {}],
+      [[{ ...item(ID_A, "installed"), offeredRevision: 2 }], {}],
+      [[{ ...item(ID_A, "failed"), resultCode: 2 }], {}],
+      [[{ ...item(ID_A, "installedWithErrors"), resultCode: 2 }], {}],
+      [[{ ...item(ID_A, "aborted"), resultCode: 4 }], {}],
+      [[{ ...item(ID_A, "notOffered"), resultCode: 2, hresult: 0 }], {}],
+      [[{ ...item(ID_A, "notOffered"), offeredRevision: 1 }], {}],
+      [[{ ...item(ID_A, "revisionChanged"), offeredRevision: 1 }], {}],
+      [[item(ID_A, "selected")], {}],
+      [[item(ID_A, "installed", 1, true)], {}],
+      [[item(ID_A, "notOffered")], { rebootRequired: true }],
+      [[item(ID_A, "installed")], { error: "install-failed" }],
+    ] as const
+  ) {
+    assert(ok([...items], extra) !== null, JSON.stringify(items));
+  }
+  // checkInstallResult refuses it before anything is stored.
+  assertThrows(
+    () =>
+      checkInstallResult(
+        [{ updateId: ID_A, revision: 1 }],
+        JSON.stringify({
+          ...base,
+          items: [{ ...item(ID_A, "installed"), resultCode: 4 }],
+        }),
+      ),
+    Error,
+    "contradicts itself",
+  );
+});
+
+Deno.test("an impossible host date is refused", () => {
+  for (
+    const v of [
+      "2026-12-23T22:19:54.5000000Z",
+      "2026-12-23 22:19:54Z",
+      "2024-02-29T00:00:00+05:30",
+    ]
+  ) assert(isRealInstant(v), v);
+  for (
+    const v of [
+      "2026-13-45T99:99:99Z",
+      "2026-02-29T00:00:00Z",
+      "2026-04-31T00:00:00Z",
+      "2026-01-01T24:00:00Z",
+      "2026-01-01T00:60:00Z",
+      "2026-01-01T00:00:00+15:00",
+      "2026-00-10T00:00:00Z",
+    ]
+  ) assertFalse(isRealInstant(v), v);
+  assertFalse(
+    PsHostState.safeParse({ ...PRE.host, lastBootTime: "2026-13-45T99:99:99Z" })
+      .success,
+  );
+  assertFalse(
+    UpdatesInstallArgsSchema.safeParse({ updates: [] }).success,
+  );
+});
+
+Deno.test("an install with no reply says to scan again, unless it was refused first", () => {
+  const after = installFailureMessage(
+    new Error("powershell over ssh failed (exit 1): task-no-result"),
+  );
+  assertStringIncludes(after, "run updatesScan before you try again");
+  const lost = installFailureMessage(
+    new Error("timed out locally after 3610s waiting for the host"),
+  );
+  assertStringIncludes(lost, "run updatesScan before you try again");
+  const refused = installFailureMessage(
+    new Error("powershell over ssh failed (exit 1): install-running"),
+  );
+  assertFalse(refused.includes("updatesScan"));
 });

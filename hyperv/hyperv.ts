@@ -1481,6 +1481,31 @@ export const PsStateRow = z.object({
 export const ISO_DATE =
   /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/;
 
+/**
+ * True only for an ISO_DATE string that names a real instant: month 1-12, a
+ * day that exists in that month, hour 0-23, minute and second 0-59, and a
+ * zone offset of at most 14:00. The regex alone accepts 2026-13-45T99:99:99Z.
+ */
+export function isRealInstant(v: string): boolean {
+  const m =
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):?(\d{2}))$/
+      .exec(v);
+  if (!m) return false;
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number);
+  const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  if (mo < 1 || mo > 12 || d < 1 || d > days) return false;
+  if (h > 23 || mi > 59 || s > 59) return false;
+  if (m[7] !== undefined && (Number(m[7]) > 14 || Number(m[8]) > 59)) {
+    return false;
+  }
+  return Number.isFinite(Date.parse(v.replace(" ", "T")));
+}
+
+/** A host or caller date: ISO-8601 with a zone, and a real instant. */
+export const RealInstant = z.string().regex(ISO_DATE).refine(isRealInstant, {
+  message: "not a real date and time",
+});
+
 export const PsCheckpointRow = z.object({
   VMName: SafeName,
   Name: SafeName,
@@ -2462,18 +2487,15 @@ const VmResultScript = String.raw`
 } + $additional | ConvertTo-Json -Compress
 `;
 
-/** Prepare first-boot content and a host request without embedding secrets in scripts. */
+/**
+ * The host request for createVm: a bare VM. Guest setup is refused here as in
+ * the method, so no caller can put an administrator password in an answer
+ * file through this helper; provisionWindows has its own request.
+ */
 export function createVmRequest(input: unknown): StdinRequest {
-  const { guest, ...args } = CreateVmArgsSchema.parse(input);
+  const { guest: _guest, ...args } = CreateBareVmArgsSchema.parse(input);
   return {
-    data: {
-      ...args,
-      ...(guest &&
-        {
-          unattend: renderUnattend(guest),
-          setupComplete: renderSetupComplete(guest),
-        }),
-    },
+    data: args,
     script: CreateVmScript + "\n$additional = @{}\n" + VmResultScript,
   };
 }
@@ -3548,7 +3570,7 @@ export const RestartHostArgsSchema = z.object({
 
 /** Arguments of waitHost: the old boot time and how long the new one must hold. */
 export const WaitHostArgsSchema = z.object({
-  sinceBootTime: z.string().regex(ISO_DATE).describe(
+  sinceBootTime: RealInstant.describe(
     "The boot time before the restart, from restartHost's record.",
   ),
   timeoutSec: z.number().int().min(120).max(3600).default(1800),
@@ -3561,7 +3583,7 @@ export const WaitHostArgsSchema = z.object({
 /** Host facts every update method reads. */
 export const PsHostState = z.object({
   osBuild: z.string().regex(/^\d{1,6}\.\d{1,8}$/),
-  lastBootTime: z.string().regex(ISO_DATE),
+  lastBootTime: RealInstant,
   restartPending: z.object({
     componentServicing: z.boolean(),
     windowsUpdate: z.boolean(),
@@ -4227,7 +4249,103 @@ export function checkInstallResult(
       "updatesInstall: the task's result does not list exactly the approved updates",
     );
   }
+  const bad = installResultContradiction(result);
+  if (bad !== null) {
+    throw new Error(
+      `updatesInstall: the task's result contradicts itself: ${bad}`,
+    );
+  }
   return result;
+}
+
+/**
+ * Check that each outcome agrees with its own fields, as the task script
+ * sets them, and that the top-level fields agree with the items. Returns the
+ * first contradiction found, or null. A result that fails this is not stored.
+ */
+export function installResultContradiction(
+  r: z.infer<typeof TaskResult>,
+): string | null {
+  if ((r.error === null) !== (r.hresult === null)) {
+    return "error and hresult disagree";
+  }
+  for (const [n, i] of r.items.entries()) {
+    const at = `item ${n + 1}`;
+    const offeredSame = i.offeredRevision === i.revision;
+    const notRun = i.resultCode === null && i.hresult === null &&
+      !i.rebootRequired;
+    const ran = i.resultCode !== null && i.hresult !== null;
+    switch (i.outcome) {
+      case "notOffered":
+        if (i.offeredRevision !== null || !notRun) return `${at} is notOffered`;
+        break;
+      case "revisionChanged":
+        if (i.offeredRevision === null || offeredSame || !notRun) {
+          return `${at} is revisionChanged`;
+        }
+        break;
+      case "selected":
+        // Selected and never installed: only when the install step failed.
+        if (!offeredSame || !notRun || r.error === null) {
+          return `${at} is selected`;
+        }
+        break;
+      case "installed":
+        if (!offeredSame || !ran || i.resultCode !== 2 || i.hresult !== 0) {
+          return `${at} is installed`;
+        }
+        break;
+      case "installedWithErrors":
+        if (!offeredSame || !ran || i.resultCode !== 3) {
+          return `${at} is installedWithErrors`;
+        }
+        break;
+      case "aborted":
+        if (!offeredSame || !ran || i.resultCode !== 5) {
+          return `${at} is aborted`;
+        }
+        break;
+      case "failed":
+        if (!offeredSame || !ran || [2, 3, 5].includes(i.resultCode ?? -1)) {
+          return `${at} is failed`;
+        }
+        break;
+    }
+  }
+  if (r.items.some((i) => i.rebootRequired) && !r.rebootRequired) {
+    return "an item needs a restart and the result does not";
+  }
+  if (r.rebootRequired && !r.items.some((i) => i.resultCode !== null)) {
+    return "the result needs a restart and no update ran";
+  }
+  return null;
+}
+
+/**
+ * Refusals the install script throws before it starts the task: no update
+ * can have changed.
+ */
+export const INSTALL_REFUSED_BEFORE_TASK = [
+  "bad-request",
+  "install-running",
+  "leftover-untrusted",
+  "work-folder-exists",
+  "work-folder-acl",
+  "restart-requested",
+] as const;
+
+/**
+ * The error for an install with no reply. Unless the script refused before
+ * it started the task, the task may have run, so it says to scan again.
+ */
+export function installFailureMessage(e: unknown): string {
+  const msg = e instanceof Error ? e.message : "updatesInstall failed";
+  const before = INSTALL_REFUSED_BEFORE_TASK.some((r) =>
+    msg.endsWith(`: ${r}`)
+  );
+  return before ? msg : `${msg}. The install task may have run and ` +
+    "installed some of the approved updates; run updatesScan before you " +
+    "try again.";
 }
 
 /** The stored updateInstall record. */
@@ -4255,12 +4373,17 @@ async function updatesInstall(
 ) {
   const args = UpdatesInstallArgsSchema.parse(input);
   const g = GlobalArgsSchema.parse(ctx.globalArgs);
-  const raw = await runPowerShell(
-    { ...g, timeoutSec: args.timeoutSec },
-    "",
-    ctx.signal,
-    installRequest(args),
-  );
+  let raw: string;
+  try {
+    raw = await runPowerShell(
+      { ...g, timeoutSec: args.timeoutSec },
+      "",
+      ctx.signal,
+      installRequest(args),
+    );
+  } catch (e) {
+    throw new Error(installFailureMessage(e));
+  }
   const reply = parseRow(
     InstallEnvelope,
     oneEnvelope(raw, "updatesInstall"),
@@ -4351,7 +4474,9 @@ export const RestartPreflightScript = UPDATE_FUNCTIONS + String.raw`
  * The restart itself. It checks again what the preflight judged, in the same
  * order (boot order, install task, VM states), before it stops any VM. Only
  * then it stops the named VMs, proves every VM is Off or Saved, and asks
- * Windows to restart in 20 seconds, so this reply gets back first.
+ * Windows to restart in 20 seconds, so this reply gets back first. A failure
+ * after it has started to stop VMs does not throw: it replies with the
+ * failure and the VMs that are now off, so the record can name them.
  */
 export const RestartScript = UPDATE_FUNCTIONS + String.raw`
 # Hold the install lock until the restart is requested: no install starts.
@@ -4380,43 +4505,99 @@ foreach ($vm in $all) {
   $toStop += $vm
 }
 $stopped = @()
-foreach ($vm in $toStop) {
-  Stop-VM -VM $vm
-  $stopped += [string]$vm.Name
+$reply = $null
+$markerCreated = $false
+try {
+  foreach ($vm in $toStop) {
+    Stop-VM -VM $vm
+    $stopped += [string]$vm.Name
+  }
+  foreach ($vm in @(Get-VM -ErrorAction Stop)) {
+    $state = $vm.State.ToString()
+    if ($state -cne 'Off' -and $state -cne 'Saved') { throw "hyperv-updates:vm-stop-failed" }
+  }
+  if (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0) { throw "hyperv-updates:install-running" }
+  $before = (Get-HostState).lastBootTime
+  # The lock ends with this session, before Windows shuts down; the volatile
+  # marker keeps installs out until the next boot removes it.
+  $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+  $marker = $hklm.CreateSubKey($restartMarker, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
+  $markerCreated = $true
+  $marker.Close()
+  & shutdown.exe /r /t 20 /d p:2:17 /c 'Restart requested by swamp restartHost' | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "hyperv-updates:restart-refused" }
+} catch {
+  # No restart was requested: remove the marker this run made (a marker
+  # from an earlier run was refused above), so installs are not blocked.
+  if ($markerCreated) { try { $hklm.DeleteSubKey($restartMarker, $false) } catch { } }
+  # Nothing was to be stopped: nothing changed, so fail as before.
+  if ($toStop.Count -eq 0) { throw }
+  $failure = 'unclassified'
+  if ([string]$_ -match 'hyperv-updates:([a-z-]+)') { $failure = $Matches[1] }
+  # Name the VMs that are off now; a Stop-VM that threw may still have
+  # stopped its VM. If the states cannot be read, name those Stop-VM stopped.
+  $off = $stopped
+  try {
+    $off = @(foreach ($vm in $toStop) {
+      $s = (Get-VM -Id $vm.Id -ErrorAction Stop).State.ToString()
+      if ($s -ceq 'Off' -or $s -ceq 'Saved') { [string]$vm.Name }
+    })
+  } catch { $off = $stopped }
+  $reply = [ordered]@{ restartIssued = $false; failure = $failure; vmsStopped = @($off) }
 }
-foreach ($vm in @(Get-VM -ErrorAction Stop)) {
-  $state = $vm.State.ToString()
-  if ($state -cne 'Off' -and $state -cne 'Saved') { throw "hyperv-updates:vm-stop-failed" }
-}
-if (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0) { throw "hyperv-updates:install-running" }
-$before = (Get-HostState).lastBootTime
-# The lock ends with this session, before Windows shuts down; the volatile
-# marker keeps installs out until the next boot removes it.
-$hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
-$marker = $hklm.CreateSubKey($restartMarker, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
-$marker.Close()
-& shutdown.exe /r /t 20 /d p:2:17 /c 'Restart requested by swamp restartHost' | Out-Null
-if ($LASTEXITCODE -ne 0) {
-  $hklm.DeleteSubKey($restartMarker, $false)
-  throw "hyperv-updates:restart-refused"
-}
-[ordered]@{ restartIssued = $true; lastBootTime = $before; vmsStopped = $stopped } | ConvertTo-Json -Compress
+if ($null -eq $reply) { $reply = [ordered]@{ restartIssued = $true; lastBootTime = $before; vmsStopped = $stopped } }
+$reply | ConvertTo-Json -Compress
 `;
 
-/** The restartHost reply after the restart is requested. */
-export const RestartReply = z.object({
-  restartIssued: z.literal(true),
-  lastBootTime: z.string().regex(ISO_DATE),
-  vmsStopped: z.array(SafeName).max(32),
-}).strict();
+/** The restartHost reply: the restart requested, or a failure after VMs were stopped. */
+export const RestartReply = z.discriminatedUnion("restartIssued", [
+  z.object({
+    restartIssued: z.literal(true),
+    lastBootTime: RealInstant,
+    vmsStopped: z.array(SafeName).max(32),
+  }).strict(),
+  z.object({
+    restartIssued: z.literal(false),
+    // Any other text becomes "unclassified", so the record is still written.
+    failure: z.preprocess(
+      (v) =>
+        (UPDATE_REFUSALS as readonly unknown[]).includes(v)
+          ? v
+          : "unclassified",
+      z.enum([...UPDATE_REFUSALS, "unclassified"]),
+    ),
+    vmsStopped: z.array(SafeName).max(32),
+  }).strict(),
+]);
 
-/** The stored hostRestart record. */
+/**
+ * The stored hostRestart record. With restartIssued false the host did not
+ * restart, and vmsStopped names the VMs that were stopped and stay off.
+ */
 export const HostRestartSchema = z.object({
   requestedAt: z.string(),
-  lastBootTimeBefore: z.string(),
+  restartIssued: z.boolean(),
+  failure: z.enum([...UPDATE_REFUSALS, "unclassified"]).nullable(),
+  lastBootTimeBefore: z.string().nullable(),
   bootOrder: BootOrderVerdict,
   vmsStopped: z.array(SafeName),
 }).strict();
+
+/**
+ * Refuse a reply that names a stopped VM the caller did not name: restartHost
+ * stops only VMs in shutdownVms.
+ */
+export function checkStoppedVms(
+  stopped: string[],
+  shutdownVms: string[],
+): void {
+  const named = new Set(shutdownVms.map((n) => n.toLowerCase()));
+  if (stopped.some((n) => !named.has(n.toLowerCase()))) {
+    throw new Error(
+      "restartHost: the reply names a stopped VM that shutdownVms does not name",
+    );
+  }
+}
 
 /** Turn a preflight into a refusal, or null when the restart may go on. */
 export function restartRefusal(
@@ -4471,31 +4652,55 @@ async function restartHost(
   if (refusal) {
     throw new Error(`restartHost refused, nothing changed: ${refusal}`);
   }
-  const raw = await runPowerShell(
-    { ...g, timeoutSec: args.timeoutSec },
-    "",
-    ctx.signal,
-    {
-      script: RestartScript,
-      data: {
-        shutdownVms: args.shutdownVms,
-        firmwareType: String(pre.bootOrder.firmwareType ?? ""),
-        displayOrder: (pre.bootOrder.displayOrder ?? []).join(","),
-        bootSequence: (pre.bootOrder.bootSequence ?? []).join(","),
+  let raw: string;
+  try {
+    raw = await runPowerShell(
+      { ...g, timeoutSec: args.timeoutSec },
+      "",
+      ctx.signal,
+      {
+        script: RestartScript,
+        data: {
+          shutdownVms: args.shutdownVms,
+          firmwareType: String(pre.bootOrder.firmwareType ?? ""),
+          displayOrder: (pre.bootOrder.displayOrder ?? []).join(","),
+          bootSequence: (pre.bootOrder.bootSequence ?? []).join(","),
+        },
       },
-    },
-  );
+    );
+  } catch (e) {
+    // No reply: the script may have stopped VMs before the failure.
+    throw new Error(
+      `${e instanceof Error ? e.message : "restartHost failed"}. ` +
+        (args.shutdownVms.length
+          ? "VMs named in shutdownVms may have been stopped; check their state. "
+          : "") +
+        "Run updatesScan to see whether a restart is pending.",
+    );
+  }
   const reply = parseRow(
     RestartReply,
     oneEnvelope(raw, "restartHost"),
     "restartHost reply",
   );
+  checkStoppedVms(reply.vmsStopped, args.shutdownVms);
   const record = HostRestartSchema.parse({
     requestedAt: new Date().toISOString(),
-    lastBootTimeBefore: reply.lastBootTime,
+    restartIssued: reply.restartIssued,
+    failure: reply.restartIssued ? null : reply.failure,
+    lastBootTimeBefore: reply.restartIssued ? reply.lastBootTime : null,
     bootOrder: judgeBootOrder(pre.bootOrder),
     vmsStopped: reply.vmsStopped,
   });
+  if (!reply.restartIssued) {
+    // Counts only in the error and log; the record names the VMs.
+    await ctx.writeResource("hostRestart", "host-restart", record);
+    throw new Error(
+      `restartHost failed (${reply.failure}) after it began to stop VMs: ` +
+        `${reply.vmsStopped.length} VM(s) are off and stay off, and the ` +
+        "host did not restart. The host-restart record names them.",
+    );
+  }
   ctx.logger.info("restartHost: restart requested, {vms} VM(s) stopped", {
     vms: reply.vmsStopped.length,
   });
@@ -4933,7 +5138,8 @@ export const model = {
       description: "Restart the host. Refuses, with nothing changed, unless " +
         "Windows Boot Manager is first in the UEFI boot order (not checked " +
         "on BIOS), no install task runs, and every VM is Off or Saved or " +
-        "named in shutdownVms. Named VMs are shut down gracefully first. " +
+        "named in shutdownVms. Named VMs are shut down gracefully first; " +
+        "if a later step fails, they stay off and the record names them. " +
         "Returns once the restart is requested; follow with waitHost.",
       arguments: RestartHostArgsSchema,
       execute: logged("restartHost", restartHost),

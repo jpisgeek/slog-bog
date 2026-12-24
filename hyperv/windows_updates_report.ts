@@ -82,6 +82,21 @@ async function readRecord<T>(
 
 const key = (r: Ref) => `${r.updateId}#${r.revision}`;
 
+/**
+ * Make host text safe in Markdown: one line, HTML special characters as
+ * entities, and Markdown punctuation escaped, so a title cannot add links,
+ * images, emphasis, headings or HTML to the report.
+ */
+export function mdText(v: string): string {
+  return v
+    // deno-lint-ignore no-control-regex -- control characters are the target
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/[\\`*_{}\[\]()#+\-.!|~:]/g, "\\$&");
+}
+
 /** Build the report data; exported for tests. */
 export function summarise(
   before: Scan | null,
@@ -107,6 +122,7 @@ export function summarise(
     ? approved.filter((r) => afterKeys.has(key(r)))
     : [];
   const approvedKeys = new Set(approved.map(key));
+  const installedKeys = new Set((install?.installed ?? []).map(key));
   return {
     before: before
       ? {
@@ -122,6 +138,8 @@ export function summarise(
     installError: install?.error ?? null,
     restart: restart
       ? {
+        restartIssued: restart.restartIssued,
+        failure: restart.failure,
         vmsStopped: restart.vmsStopped,
         bootOrder: restart.bootOrder,
         bootsSeen: boot?.bootsSeen ?? null,
@@ -138,9 +156,15 @@ export function summarise(
       }
       : null,
     // The workflow's own assert decides; this repeats it for the reader.
-    clean: install !== null && after !== null && leftApproved.length === 0 &&
-      install.failed.length === 0 &&
-      install.installedWithErrors.length === 0 && install.error === null,
+    // Clean only when every approved update is installed: one that was no
+    // longer offered, or offered at another revision, was not installed.
+    clean: install !== null && after !== null && approved.length > 0 &&
+      approved.every((r) => installedKeys.has(key(r))) &&
+      leftApproved.length === 0 && install.failed.length === 0 &&
+      install.installedWithErrors.length === 0 &&
+      install.notOffered.length === 0 && install.error === null &&
+      !after.restartPending &&
+      (restart === null || restart.restartIssued),
   };
 }
 
@@ -151,7 +175,9 @@ function lines(
   if (rows.length === 0) return `**${title}:** none\n`;
   return `**${title}:**\n\n` +
     rows.map((r) =>
-      `- ${r.kbs.join(", ") || "(no KB)"} ${r.title ?? r.updateId}`
+      `- ${mdText(r.kbs.join(", ")) || "(no KB)"} ${
+        mdText(r.title ?? r.updateId)
+      }`
     ).join("\n") + "\n";
 }
 
@@ -159,7 +185,9 @@ export function render(s: ReturnType<typeof summarise>): string {
   const out: string[] = ["# Windows updates\n"];
   if (s.before) {
     out.push(
-      `Before: build ${s.before.osBuild}, booted ${s.before.lastBootTime}.\n`,
+      `Before: build ${mdText(s.before.osBuild)}, booted ${
+        mdText(s.before.lastBootTime)
+      }.\n`,
     );
     out.push(lines("Pending", s.before.pending));
   }
@@ -170,14 +198,23 @@ export function render(s: ReturnType<typeof summarise>): string {
   if (s.installError) out.push(`Install error: ${s.installError}.\n`);
   if (s.restart) {
     out.push(
-      `Restart: boot order ${s.restart.bootOrder}, ` +
-        `${s.restart.vmsStopped.length} VM(s) stopped, ` +
-        `${s.restart.bootsSeen ?? "?"} boot(s) seen.\n`,
+      s.restart.restartIssued
+        ? `Restart: boot order ${s.restart.bootOrder}, ` +
+          `${s.restart.vmsStopped.length} VM(s) stopped, ` +
+          `${s.restart.bootsSeen ?? "?"} boot(s) seen.\n`
+        : `Restart FAILED (${s.restart.failure ?? "unknown"}): the host did ` +
+          `not restart, and ${s.restart.vmsStopped.length} VM(s) were ` +
+          "stopped and stay off.\n",
     );
+    if (s.restart.vmsStopped.length) {
+      out.push(
+        "VMs stopped: " + s.restart.vmsStopped.map(mdText).join(", ") + ".\n",
+      );
+    }
   }
   if (s.after) {
     out.push(
-      `After: build ${s.after.osBuild}, restart pending: ` +
+      `After: build ${mdText(s.after.osBuild)}, restart pending: ` +
         `${s.after.restartPending ? "yes" : "no"}.\n`,
     );
     out.push(lines("Approved and still pending", s.after.leftApproved));
@@ -247,7 +284,8 @@ export const report = {
       : null;
     const steps = mine.filter(ok);
     const of = (m: string) => steps.filter((s) => s.methodName === m);
-    const restartStep = of("restartHost")[0];
+    // A failed restart still writes its record when it stopped VMs.
+    const restartStep = mine.find((s) => s.methodName === "restartHost");
     const restart = restartStep
       ? await readRecord(ctx, restartStep, "hostRestart", HostRestartSchema)
       : null;
