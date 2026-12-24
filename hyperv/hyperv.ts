@@ -1081,6 +1081,7 @@ export const DELETE_REFUSALS = [
   "power-off-failed",
   "disk-chain-too-deep",
   "disk-chain-unreadable",
+  "disk-chain-cyclic",
   "base-disk-in-chain",
   "shared-disk",
   "disk-attached-twice",
@@ -1128,6 +1129,7 @@ export function classifyRemote(stderr: string): string {
     [/disk remains present/i, "disk-remains-present"],
     [/disk chain too deep/i, "disk-chain-too-deep"],
     [/disk chain is cyclic/i, "disk-chain-cyclic"],
+    [/disk chain unreadable/i, "disk-chain-unreadable"],
     [/VM already exists/i, "vm-already-exists"],
     [/disk is attached|image is attached/i, "disk-attached"],
     [/file identity unreadable/i, "disk-identity-unreadable"],
@@ -2337,6 +2339,33 @@ function Get-FileIdentity([string]$path) {
 `;
 
 /**
+ * The one rule for walking a disk chain: the disk, then each parent behind
+ * it, as { path, id } with id the file identity. The walk ends only when a
+ * disk has no parent: parent and child are never compared as text (a
+ * linguistic compare can call two different files equal). A file identity
+ * seen twice is a cycle and refuses, as does a chain longer than 32 disks or
+ * any read that fails. Errors are fixed texts the callers map.
+ */
+export const DiskChain = String.raw`
+function Get-DiskChain([string]$path) {
+  $chain = @()
+  $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+  $cur = $path
+  while ($true) {
+    $id = Get-FileIdentity $cur
+    if (-not $seen.Add($id)) { throw 'disk chain is cyclic' }
+    $chain += [pscustomobject]@{ path = $cur; id = $id }
+    if ($chain.Count -gt 32) { throw 'disk chain too deep' }
+    $vhd = $null
+    try { $vhd = Get-VHD -Path $cur -ErrorAction Stop } catch { throw 'disk chain unreadable' }
+    if ([string]::IsNullOrEmpty([string]$vhd.ParentPath)) { break }
+    $cur = [string]$vhd.ParentPath
+  }
+  ,$chain
+}
+`;
+
+/**
  * The one rule for which disks a VM uses: its current drives and the drives
  * of every checkpoint it has. A disk that only a checkpoint keeps is storage
  * that VM needs to restore the checkpoint. Any enumeration error stops the
@@ -2356,21 +2385,17 @@ function Get-VmDrivePaths($vm) {
 
 // This walk uses the same drive rule, depth bound and fail-closed semantics
 // as delete.
-const FindAttachedDisk = VmDrivePaths + FileIdentity + String.raw`
+const FindAttachedDisk = VmDrivePaths + FileIdentity + DiskChain + String.raw`
 function Find-AttachedDisk([string]$path) {
   # Compared by file identity, not path text (see Get-FileIdentity).
   $target = Get-FileIdentity $path
   foreach ($vm in @(Get-VM -ErrorAction Stop)) {
     foreach ($drivePath in @(Get-VmDrivePaths $vm)) {
-      $cur = $drivePath
-      $depth = 0
-      while ($cur) {
-        if ((Get-FileIdentity $cur) -eq $target) { return $vm.Name }
-        if ($depth -ge 32) { throw 'disk chain too deep' }
-        $next = (Get-VHD -Path $cur -ErrorAction Stop).ParentPath
-        if ($next -eq $cur) { throw 'disk chain is cyclic' }
-        $cur = $next
-        $depth++
+      # A pass-through disk has no file: nothing to compare.
+      if (-not $drivePath) { continue }
+      foreach ($link in (Get-DiskChain $drivePath)) {
+        # Identities are fixed hex text: an ordinal compare.
+        if ($link.id -ceq $target) { return $vm.Name }
       }
     }
   }
@@ -3259,11 +3284,21 @@ $allowForce = ${args.confirmForcePowerOff ? "$true" : "$false"}
 $allowBase = ${args.allowBaseDisk ? "$true" : "$false"}
 ${
     args.deleteDisks
-      ? `${VmDrivePaths}${FileIdentity}
+      ? `${VmDrivePaths}${FileIdentity}${DiskChain}
 # Disks are compared by file identity in every check below. A failure to read
 # one is a refusal, never "not shared".
 function Get-DiskIdentity([string]$p) {
   try { return Get-FileIdentity $p } catch { throw "hyperv-delete:disk-identity-unreadable" }
+}
+# Get-DiskChain with its fixed errors turned into this script's verdicts.
+function Get-DeleteChain([string]$p) {
+  try { return ,(Get-DiskChain $p) } catch {
+    $why = [string]$_.Exception.Message
+    if ($why -ceq 'disk chain too deep') { throw "hyperv-delete:disk-chain-too-deep" }
+    if ($why -ceq 'disk chain is cyclic') { throw "hyperv-delete:disk-chain-cyclic" }
+    if ($why -ceq 'file identity unreadable') { throw "hyperv-delete:disk-identity-unreadable" }
+    throw "hyperv-delete:disk-chain-unreadable"
+  }
 }
 # Get-VMHardDiskDrive reports the file the drive is CURRENTLY attached to.
 # The moment a VM has a checkpoint, Hyper-V repoints that drive at an
@@ -3297,24 +3332,15 @@ function Test-OwnParent([string]$child, [string]$parent) {
   return [string]::Equals($childDir, $parentDir, [StringComparison]::OrdinalIgnoreCase)
 }
 $disks = @()
-foreach ($attached in @(Get-VMHardDiskDrive -VM $vm | Select-Object -ExpandProperty Path)) {
+foreach ($attached in @(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop | Select-Object -ExpandProperty Path)) {
   if (-not $attached) { continue }
-  $cur = $attached
-  $depth = 0
-  while ($cur) {
-    $disks += $cur
-    if ($depth -ge 32) {
-      throw "hyperv-delete:disk-chain-too-deep"
-    }
-    $next = $null
-    try { $next = (Get-VHD -Path $cur -ErrorAction Stop).ParentPath }
-    catch { throw "hyperv-delete:disk-chain-unreadable" }
-    if (-not $next -or $next -eq $cur) { break }
-    if (-not $allowBase -and -not (Test-OwnParent $cur $next)) {
+  $chain = Get-DeleteChain $attached
+  for ($i = 0; $i -lt $chain.Count; $i++) {
+    # Judge each parent before it joins the set: a base disk never does.
+    if ($i -gt 0 -and -not $allowBase -and -not (Test-OwnParent $chain[$i - 1].path $chain[$i].path)) {
       throw "hyperv-delete:base-disk-in-chain"
     }
-    $cur = $next
-    $depth++
+    $disks += $chain[$i].path
   }
 }
 # NOT deduplicated here. The self-duplicate guard below exists to notice the
@@ -3331,7 +3357,7 @@ function Get-OtherDiskSet {
   # segment, a trailing slash, different case on a case-insensitive volume --
   # are the same storage, and a plain string compare calls them different and
   # deletes one of them.
-  $set = New-Object System.Collections.Generic.HashSet[string] ([StringComparer]::OrdinalIgnoreCase)
+  $set = New-Object System.Collections.Generic.HashSet[string] ([StringComparer]::Ordinal)
   # Attached paths are not the whole story. A differencing disk names a
   # PARENT, and that parent is storage another VM depends on just as directly
   # -- deleting it destroys the child. Walk each chain to its root, with a
@@ -3352,28 +3378,10 @@ function Get-OtherDiskSet {
     # that the fail-closed catch below would turn into a host-wide refusal to
     # delete ANY VM's disks, for a disk that was never a file.
     if (-not $p) { continue }
-    $cur = $p
-    $depth = 0
-    while ($cur) {
-      [void]$set.Add((Get-DiskIdentity $cur))
-      if ($depth -ge 32) {
-        # A chain this long is either corrupt or something nobody intended.
-        # Refusing is the only safe answer: continuing would mean deleting
-        # from a set we know is incomplete.
-        throw "hyperv-delete:disk-chain-too-deep"
-      }
-      $next = $null
-      try { $next = (Get-VHD -Path $cur -ErrorAction Stop).ParentPath }
-      catch {
-        # Fail CLOSED. A chain we cannot read is a chain we cannot clear, and
-        # treating an unreadable parent as "no parent" is how a base disk
-        # another VM depends on gets deleted.
-        throw "hyperv-delete:disk-chain-unreadable"
-      }
-      if (-not $next -or $next -eq $cur) { break }
-      $cur = $next
-      $depth++
-    }
+    # Get-DeleteChain fails CLOSED: a chain too long, cyclic or unreadable
+    # refuses, because deleting from a set known to be incomplete is how a
+    # base disk another VM depends on gets deleted.
+    foreach ($link in (Get-DeleteChain $p)) { [void]$set.Add($link.id) }
   }
   # The unary comma is load-bearing. A bare return lets PowerShell ENUMERATE
   # the HashSet on the way out, so the caller receives null, a bare string, or
@@ -3388,7 +3396,7 @@ $shared = @($disks | Where-Object { $othersDisks.Contains((Get-DiskIdentity $_))
 # README makes, and it was never implemented. Left undetected, the first pass
 # deletes the file and the second reports a failure for a disk that is already
 # gone -- after Remove-VM has run, so there is nothing left to abort into.
-$selfSeen = New-Object System.Collections.Generic.HashSet[string] ([StringComparer]::OrdinalIgnoreCase)
+$selfSeen = New-Object System.Collections.Generic.HashSet[string] ([StringComparer]::Ordinal)
 $selfDup = @()
 foreach ($d in $disks) {
   $n = Get-DiskIdentity $d

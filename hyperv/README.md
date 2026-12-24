@@ -352,6 +352,13 @@ holding host inventory, like the resources this model writes.
   file ID, and gave one identity for two spellings of one path. It has not been
   seen on a disk in use by a running VM or through a junction (none existed); if
   it cannot read such a disk, the delete refuses rather than guesses.
+- **One disk-chain walk, ended only by a disk with no parent.** The three walks
+  (`delete`'s own disks, its check of other VMs' disks, and the disk methods'
+  attachment check) ended when a parent path compared equal to its child as
+  text. A linguistic compare can call two different files equal, so a walk could
+  stop early and leave a shared parent out. They now use one walk that ends only
+  when a disk has no parent, refuses a file identity seen twice
+  (`disk-chain-cyclic`), and keeps the 32-disk limit.
 - **Resource IDs keep Unicode normalization forms apart.** The ID digest was
   taken over NFC-normalized parts, so two disk paths (or VM, switch or
   checkpoint names) that differ only in normalization, such as a precomposed é

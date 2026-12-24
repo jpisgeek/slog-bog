@@ -27,6 +27,7 @@ import {
   createVmRequest,
   DeleteArgsSchema,
   DiscoverEnvelope,
+  DiskChain,
   DiskDeleteEnvelope,
   dotNetDate,
   encodeCommand,
@@ -1300,7 +1301,9 @@ Deno.test("disk deletion collects the chain, not just the attached leaf", async 
   const at = src.indexOf("foreach ($attached in");
   assertEquals(at > 0, true);
   const body = src.slice(at, at + 900);
-  assertStringIncludes(body, "ParentPath");
+  // The whole chain (disk and parents) from the shared walk.
+  assertStringIncludes(body, "Get-DeleteChain $attached");
+  assertStringIncludes(DiskChain, "ParentPath");
   // And the whole collection must precede the removal.
   assertEquals(at < src.indexOf("Remove-VM -VM $vm -Force"), true);
   // Dedup must come AFTER the self-duplicate guard. Collapsing the list first
@@ -1417,7 +1420,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
   });
   assertEquals(
     await sha256Hex(script),
-    "71b03f42955f28015c790a2bb9234bb69c7eedfae534cdc6795e1eded7862e78",
+    "b0391aa6737099cb278f6eebc56f9187a7e2cacacc4e8dc72418239dc4277118",
   );
 });
 
@@ -1443,12 +1446,13 @@ Deno.test("provisioning disk ownership checks walk current and checkpoint chains
     VmDrivePaths,
     "Get-VMHardDiskDrive -VMSnapshot $snapshot -ErrorAction Stop",
   );
+  // The chain walk is the shared Get-DiskChain.
+  assertStringIncludes(walk, "foreach ($link in (Get-DiskChain $drivePath))");
   assertStringIncludes(
-    walk,
-    "if ($depth -ge 32) { throw 'disk chain too deep' }",
+    DiskChain,
+    "if ($chain.Count -gt 32) { throw 'disk chain too deep' }",
   );
-  assertStringIncludes(walk, "Get-VHD -Path $cur -ErrorAction Stop");
-  assertStringIncludes(walk, "$cur = $next");
+  assertStringIncludes(DiskChain, "Get-VHD -Path $cur -ErrorAction Stop");
   assertStringIncludes(
     source,
     "script: " + String.fromCharCode(96) + "$" + "{FindAttachedDisk}",
@@ -1614,10 +1618,7 @@ Deno.test("Find-AttachedDisk compares file identities", async () => {
     "async function deleteDisk(",
   )[0];
   assertStringIncludes(walk, "$target = Get-FileIdentity $path");
-  assertStringIncludes(
-    walk,
-    "if ((Get-FileIdentity $cur) -eq $target) { return $vm.Name }",
-  );
+  assertStringIncludes(walk, "if ($link.id -ceq $target) { return $vm.Name }");
   assertFalse(walk.includes("GetFullPath($cur) -eq $target"));
   assertEquals(
     classifyRemote("file identity unreadable"),

@@ -14,6 +14,7 @@ import {
   classifyRemote,
   DELETE_REFUSALS,
   DeleteArgsSchema,
+  DiskChain,
   DiskDeleteSchema,
   encodeCommand,
   FileIdentity,
@@ -60,21 +61,23 @@ Deno.test("a differencing child on an unshared base refuses before anything is t
   assert(refuse > 0, "base-disk refusal missing");
   assert(refuse < stop, "refusal must precede the power-off");
   assert(refuse < remove, "refusal must precede Remove-VM");
-  // The check sits between reading the parent and stepping onto it.
+  // Each parent is judged before it joins $disks.
   const walk = withDisks.slice(
     withDisks.indexOf("$disks = @()"),
     withDisks.indexOf("function Get-OtherDiskSet"),
   );
-  const read = walk.indexOf(".ParentPath");
-  const check = walk.indexOf("Test-OwnParent $cur $next");
-  const step = walk.indexOf("$cur = $next");
+  const chain = walk.indexOf("$chain = Get-DeleteChain $attached");
+  const check = walk.indexOf(
+    "Test-OwnParent $chain[$i - 1].path $chain[$i].path",
+  );
+  const add = walk.indexOf("$disks += $chain[$i].path");
   assert(
-    read < check && check < step,
-    "parent must be judged before it is walked",
+    chain > 0 && chain < check && check < add,
+    "parent must be judged before it joins the set",
   );
   assertStringIncludes(
     walk,
-    "if (-not $allowBase -and -not (Test-OwnParent $cur $next))",
+    "if ($i -gt 0 -and -not $allowBase -and -not (Test-OwnParent $chain[$i - 1].path $chain[$i].path))",
   );
 });
 
@@ -115,14 +118,25 @@ Deno.test("every throw in the delete script is a known verdict", () => {
   // Get-FileIdentity's own throws are reached only through Get-DiskIdentity,
   // which turns any of them into disk-identity-unreadable.
   assertStringIncludes(withDisks, FileIdentity.trim());
-  const callers = [...withDisks.matchAll(/Get-FileIdentity \$/g)].length;
-  assertEquals(callers, 1, "only Get-DiskIdentity calls Get-FileIdentity");
+  // Outside the helpers, only Get-DiskIdentity calls Get-FileIdentity, and
+  // Get-DiskChain is reached only through Get-DeleteChain, which maps its
+  // fixed errors (Get-FileIdentity's included) to verdicts.
+  const outside = withDisks.replace(FileIdentity.trim(), "").replace(
+    DiskChain.trim(),
+    "",
+  );
+  assertEquals([...outside.matchAll(/Get-FileIdentity \$/g)].length, 1);
+  assertEquals([...outside.matchAll(/Get-DiskChain \$/g)].length, 1);
+  assertStringIncludes(outside, "try { return ,(Get-DiskChain $p) } catch {");
   assertStringIncludes(
     withDisks,
     'try { return Get-FileIdentity $p } catch { throw "hyperv-delete:disk-identity-unreadable" }',
   );
   for (const full of [withDisks, withoutDisks]) {
-    const script = full.replace(FileIdentity.trim(), "");
+    const script = full.replace(FileIdentity.trim(), "").replace(
+      DiskChain.trim(),
+      "",
+    );
     for (const message of thrown(script)) {
       if (message.startsWith("expected exactly one VM")) continue; // mapped below
       const code = message.replace(/^hyperv-delete:/, "");
@@ -293,7 +307,10 @@ Deno.test("disk ownership is compared by file identity, never by path text", () 
   const other = withDisks.split("function Get-OtherDiskSet {")[1].split(
     "return ,$set",
   )[0];
-  assertStringIncludes(other, "[void]$set.Add((Get-DiskIdentity $cur))");
+  assertStringIncludes(
+    other,
+    "foreach ($link in (Get-DeleteChain $p)) { [void]$set.Add($link.id) }",
+  );
   assert(!other.includes("GetFullPath"));
   assertStringIncludes(
     withDisks,
@@ -316,4 +333,39 @@ Deno.test("disk ownership is compared by file identity, never by path text", () 
     "[Reflection.Emit.AssemblyBuilderAccess]::Run",
   );
   assert(!FileIdentity.includes("Add-Type"));
+});
+
+Deno.test("one chain walk: ends only on no parent, refuses cycles, keeps the depth limit", () => {
+  // Never a text compare of parent and child.
+  assert(!DiskChain.includes("$next -eq $cur"));
+  assertStringIncludes(
+    DiskChain,
+    "if ([string]::IsNullOrEmpty([string]$vhd.ParentPath)) { break }",
+  );
+  assertStringIncludes(
+    DiskChain,
+    "if (-not $seen.Add($id)) { throw 'disk chain is cyclic' }",
+  );
+  assertStringIncludes(DiskChain, "[StringComparer]::Ordinal)");
+  assertStringIncludes(
+    DiskChain,
+    "if ($chain.Count -gt 32) { throw 'disk chain too deep' }",
+  );
+  assertStringIncludes(DiskChain, "catch { throw 'disk chain unreadable' }");
+  // All three walks use it.
+  const other = withDisks.split("function Get-OtherDiskSet {")[1];
+  assertStringIncludes(other, "Get-DeleteChain $p");
+  assertStringIncludes(withDisks, "$chain = Get-DeleteChain $attached");
+  for (
+    const [text, code] of [
+      ["disk chain too deep", "disk-chain-too-deep"],
+      ["disk chain is cyclic", "disk-chain-cyclic"],
+      ["file identity unreadable", "disk-identity-unreadable"],
+    ]
+  ) {
+    assertStringIncludes(
+      withDisks,
+      `if ($why -ceq '${text}') { throw "hyperv-delete:${code}" }`,
+    );
+  }
 });
