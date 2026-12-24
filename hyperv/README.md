@@ -65,8 +65,8 @@ Restart the host. Refuses, with nothing changed, unless Windows Boot Manager is
 first in the UEFI boot order (not checked on BIOS), no install task runs, and
 every VM is Off or Saved or named in shutdownVms. Named VMs are shut down
 gracefully first; if a later step fails, they stay off, and the record names
-them when the host replies (with no reply, the error says to check them).
-Returns once the restart is requested; follow with waitHost.
+them when the host's reply arrives and can be used (otherwise the error says to
+check them). Returns once the restart is requested; follow with waitHost.
 
 | argument      | type            | required | default | description                                                                                                    |
 | ------------- | --------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------- |
@@ -247,7 +247,7 @@ disks in place and use deleteDisk on its child.
 | --------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `updateScan`    | infinite | `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                          | Pending software updates and host restart facts, from updatesScan.                                        |
 | `updateInstall` | infinite | `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete` | Each approved update's outcome, from updatesInstall.                                                      |
-| `hostRestart`   | infinite | `requestedAt`, `restartIssued`, `vmStateKnown`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                      | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
+| `hostRestart`   | infinite | `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                     | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
 | `hostBoot`      | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                               | Proof of a stable boot after a restart, from waitHost.                                                    |
 | `image`         | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                                       | Windows golden image metadata.                                                                            |
 | `exec`          | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                   | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
@@ -279,10 +279,11 @@ other update. Read `eulaAccepted` in the scan before you approve.
    with their `updateId`, `revision`, KB, title, severity and reboot behaviour,
    and the OS build, last boot time and any pending restart. It also reports
    leftover install tasks and whether `restartHost` would refuse. Its
-   `approvable` list is the input for `updatesInstall`. A search just after boot
-   can take minutes. Its `updateAgent` restart flag is null over SSH, because
-   Windows refuses that COM object to a remote session; the two registry flags
-   still apply.
+   `approvable` list is the input for `updatesInstall`, which takes at most 40
+   updates, each ID once: when a scan lists more, choose up to 40 to approve. A
+   search just after boot can take minutes. Its `updateAgent` restart flag is
+   null over SSH, because Windows refuses that COM object to a remote session;
+   the two registry flags still apply.
 2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it is
    given, as SYSTEM in a one-time scheduled task, and accepts the license terms
    of those updates only. The task's script is in its own arguments, so SYSTEM
@@ -307,12 +308,14 @@ other update. Read `eulaAccepted` in the scan before you approve.
    exists. If a step fails after it has begun to stop VMs, the host does not
    restart, the stopped VMs stay off, and, when the host replies, the method
    writes its record with `restartIssued: false`, the failure, and the names of
-   the VMs that are off, before it fails. If the reply is lost (the connection
-   drops), no record is written, and the error says that VMs named in
-   `shutdownVms` may be off and to check them. If the VM states cannot be read
-   at that point, the record says so (`vmStateKnown: false`) and the error tells
-   you to check every VM in `shutdownVms`. The key is removed again in that
-   case.
+   the VMs that are off, before it fails. If the reply is lost or cannot be
+   used, or the record cannot be written, no record is kept, and the error says
+   that VMs named in `shutdownVms` may be off and to check them. If the VM
+   states cannot be read at that point, the record says so
+   (`vmStateKnown: false`) and the error tells you to check every VM in
+   `shutdownVms`. Removal of the restart key is then attempted; if it fails, the
+   record says so (`markerRemains: true`) and `updatesInstall` refuses until the
+   next boot, which removes the key.
 4. `waitHost` is read-only. After a restart, Windows can restart a second time,
    so it waits until the boot time is newer than `sinceBootTime`, stays the same
    for `stableSec`, and no restart is pending.
@@ -410,12 +413,21 @@ holding host inventory, like the resources this model writes.
   answer-file forms) from each output line, error lines included, before the
   cap, and after a cut drops any tail that is the start of a form. The host
   repeats both. The cap keeps the head of the output, never the tail.
-- **Guest SSH setup proves its result.** On an image that already had the key
-  file or a running sshd, setup kept the file's other access grants and left
-  sshd on its old settings. It now sets the key file's whole access list and
-  owner (SYSTEM and Administrators only) and reads them back, runs `sshd -t`,
-  restarts sshd, and reads the settings sshd uses for an administrator
-  (`sshd -T`): password and keyboard-interactive sign-in must be off. If any
+- **Guest SSH setup installs a known configuration and proves it.** On an image
+  that already had the key file, an `sshd_config` or a running sshd, setup kept
+  the key file's other access grants, kept the image's configuration (where a
+  `Match` block could turn password sign-in back on for some clients) and left
+  sshd on its old settings. Setup now **drops the image's SSH customizations**:
+  it replaces `sshd_config` whole with Microsoft's `sshd_config_default` behind
+  two lines that turn password and keyboard-interactive sign-in off, and refuses
+  if that default is missing, has an `Include`, or has a `Match` block other
+  than the default administrators one. Add your own SSH settings after setup.
+  The key file and `sshd_config` each get their whole access list and owner
+  (SYSTEM and Administrators only), read back. The sshd service must start
+  `sshd.exe` with no argument (no `-f` file, no `-o` option). Then `sshd -t`, a
+  restart, and `sshd -T` for an administrator must show both sign-in methods
+  off. `sshd -T` checks one connection; the claim that password sign-in is off
+  for every connection rests on the known file and that check together. If any
   step fails, the script stops before the done marker, and `provisionWindows`
   fails.
 - **A failed read no longer passes as "absent".** `Test-Path` answers false when

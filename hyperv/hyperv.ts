@@ -684,32 +684,68 @@ $keys = Join-Path $dir 'administrators_authorized_keys'
       authorizedKeys.map(psQuote).join(", ")
     }), $utf8)
 # The WHOLE access list and owner, not added grants: an image may already
-# have this file with other grants. Owner Administrators, inheritance off,
-# full control for SYSTEM and Administrators only; then read it back.
+# have a file with other grants. Owner Administrators, inheritance off, full
+# control for SYSTEM and Administrators only; then read it back.
 $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
 $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
-$acl = New-Object System.Security.AccessControl.FileSecurity
-$acl.SetOwner($admins)
-$acl.SetAccessRuleProtection($true, $false)
-foreach ($sid in @($system, $admins)) {
-  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')))
+function Set-AdminOnlyAcl([string]$path) {
+  $acl = New-Object System.Security.AccessControl.FileSecurity
+  $acl.SetOwner($admins)
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($sid in @($system, $admins)) {
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')))
+  }
+  Set-Acl -LiteralPath $path -AclObject $acl
+  $check = Get-Acl -LiteralPath $path
+  $rules = @($check.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+  $sids = [string[]]@($rules | ForEach-Object { [string]$_.IdentityReference.Value })
+  [Array]::Sort($sids, [StringComparer]::Ordinal)
+  $allAllow = @($rules | Where-Object { -not $_.AccessControlType.Equals([System.Security.AccessControl.AccessControlType]::Allow) }).Count -eq 0
+  if (-not $check.AreAccessRulesProtected -or -not $check.GetOwner([System.Security.Principal.SecurityIdentifier]).Equals($admins) -or
+      -not $allAllow -or -not [string]::Equals(($sids -join ','), 'S-1-5-18,S-1-5-32-544', [StringComparison]::Ordinal)) {
+    throw 'access list not as set'
+  }
 }
-Set-Acl -LiteralPath $keys -AclObject $acl
-$check = Get-Acl -LiteralPath $keys
-$rules = @($check.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-$sids = [string[]]@($rules | ForEach-Object { [string]$_.IdentityReference.Value })
-[Array]::Sort($sids, [StringComparer]::Ordinal)
-$allAllow = @($rules | Where-Object { -not $_.AccessControlType.Equals([System.Security.AccessControl.AccessControlType]::Allow) }).Count -eq 0
-if (-not $check.AreAccessRulesProtected -or -not $check.GetOwner([System.Security.Principal.SecurityIdentifier]).Equals($admins) -or
-    -not $allAllow -or -not [string]::Equals(($sids -join ','), 'S-1-5-18,S-1-5-32-544', [StringComparison]::Ordinal)) {
-  throw 'key file access list'
+Set-AdminOnlyAcl $keys
+# A known sshd_config, not the image's: provisioning owns a new guest, and
+# only a known file lets the check below stand for every connection. The
+# image's SSH customizations are dropped; add them after setup. Microsoft's
+# default must exist and hold no Include and no Match block but the default
+# administrators one (whose only setting is AuthorizedKeysFile).
+$default = Join-Path $env:WINDIR 'System32\\OpenSSH\\sshd_config_default'
+if (-not (Test-Path -LiteralPath $default -PathType Leaf)) { throw 'sshd_config_default is missing' }
+$defaultText = [IO.File]::ReadAllText($default)
+$inMatch = $false
+foreach ($raw in $defaultText.Split([char[]]"\`r\`n", [StringSplitOptions]::RemoveEmptyEntries)) {
+  $line = $raw.Trim()
+  if ([string]::IsNullOrEmpty($line) -or $line.StartsWith('#', [StringComparison]::Ordinal)) { continue }
+  $tokens = $line.Split([char[]]" \`t", [StringSplitOptions]::RemoveEmptyEntries)
+  if ([string]::Equals($tokens[0], 'Include', [StringComparison]::OrdinalIgnoreCase)) { throw 'sshd_config_default has an Include' }
+  if ([string]::Equals($tokens[0], 'Match', [StringComparison]::OrdinalIgnoreCase)) {
+    if ($tokens.Count -ne 3 -or -not [string]::Equals($tokens[1], 'Group', [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($tokens[2], 'administrators', [StringComparison]::OrdinalIgnoreCase)) {
+      throw 'sshd_config_default has another Match block'
+    }
+    $inMatch = $true
+    continue
+  }
+  if ($inMatch -and -not [string]::Equals($tokens[0], 'AuthorizedKeysFile', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'sshd_config_default sets more in its Match block'
+  }
 }
+# The whole file is replaced (removed, then written), and so is its access list.
 $config = Join-Path $dir 'sshd_config'
-if (-not (Test-Path -LiteralPath $config)) {
-  Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\\OpenSSH\\sshd_config_default') -Destination $config
+if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config -Force }
+[IO.File]::WriteAllText($config, "PasswordAuthentication no\`r\`nKbdInteractiveAuthentication no\`r\`n" + $defaultText, $utf8)
+Set-AdminOnlyAcl $config
+# No other sshd_config source may apply: the service must start sshd.exe
+# itself, with no argument (no -f file, no -o option).
+$sshd = Join-Path $env:WINDIR 'System32\\OpenSSH\\sshd.exe'
+$service = Get-CimInstance -ClassName Win32_Service -Filter "Name='sshd'"
+if ($null -eq $service) { throw 'sshd service missing' }
+if (-not [string]::Equals(([string]$service.PathName).Trim().Trim('"'), $sshd, [StringComparison]::OrdinalIgnoreCase)) {
+  throw 'sshd service has arguments or another binary'
 }
-$original = [IO.File]::ReadAllText($config)
-[IO.File]::WriteAllText($config, "PasswordAuthentication no\`r\`nKbdInteractiveAuthentication no\`r\`n" + $original, $utf8)
 if (-not (Get-NetFirewallRule -Name 'Swamp-OpenSSH-Server' -ErrorAction SilentlyContinue)) {
   New-NetFirewallRule -Name 'Swamp-OpenSSH-Server' -DisplayName 'OpenSSH Server' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22 | Out-Null
 }
@@ -717,7 +753,6 @@ if (-not (Get-NetFirewallRule -Name 'Swamp-OpenSSH-Server' -ErrorAction Silently
 # then read the settings sshd actually uses for an administrator and require
 # password and keyboard-interactive sign-in off. Any failure stops this
 # script before the done marker, so setup does not report success.
-$sshd = Join-Path $env:WINDIR 'System32\\OpenSSH\\sshd.exe'
 & $sshd -t
 if ($LASTEXITCODE -ne 0) { throw 'sshd configuration test failed' }
 Set-Service -Name sshd -StartupType Automatic
@@ -5079,9 +5114,13 @@ try {
 } catch {
   # No restart was requested: remove the marker this run made (a marker
   # from an earlier run was refused above), so installs are not blocked.
-  if ($markerCreated) { try { $hklm.DeleteSubKey($restartMarker, $false) } catch { <# volatile key: Windows removes it at the next boot #> } }
-  # Nothing was to be stopped: nothing changed, so fail as before.
-  if ($toStop.Count -eq 0) { throw }
+  # Removal is attempted; if it fails, the reply says so (the key is
+  # volatile, so installs are blocked only until the next boot).
+  $markerRemains = $false
+  if ($markerCreated) { try { $hklm.DeleteSubKey($restartMarker, $false) } catch { $markerRemains = $true } }
+  # Nothing was to be stopped and no marker is left: nothing changed, so
+  # fail as before.
+  if ($toStop.Count -eq 0 -and -not $markerRemains) { throw }
   $failure = 'unclassified'
   if ([string]$_ -match 'hyperv-updates:([a-z-]+)') { $failure = $Matches[1] }
   # Name the VMs that are off now; a Stop-VM that threw may still have
@@ -5095,7 +5134,7 @@ try {
       if ((Test-SameText $s 'Off') -or (Test-SameText $s 'Saved')) { [string]$vm.Name }
     })
   } catch { $off = $stopped; $stateKnown = $false }
-  $reply = [ordered]@{ restartIssued = $false; failure = $failure; vmsStopped = @($off); vmStateKnown = $stateKnown }
+  $reply = [ordered]@{ restartIssued = $false; failure = $failure; vmsStopped = @($off); vmStateKnown = $stateKnown; markerRemains = $markerRemains }
 }
 if ($null -eq $reply) { $reply = [ordered]@{ restartIssued = $true; lastBootTime = $before; vmsStopped = $stopped } }
 $reply | ConvertTo-Json -Compress
@@ -5120,6 +5159,7 @@ export const RestartReply = z.discriminatedUnion("restartIssued", [
     ),
     vmsStopped: z.array(SafeName).max(32),
     vmStateKnown: z.boolean(),
+    markerRemains: z.boolean(),
   }).strict(),
 ]);
 
@@ -5133,6 +5173,9 @@ export const HostRestartSchema = z.object({
   requestedAt: z.string(),
   restartIssued: z.boolean(),
   vmStateKnown: z.boolean(),
+  // True only after a failure whose restart marker could not be removed:
+  // installs then refuse (restart-requested) until the next boot.
+  markerRemains: z.boolean(),
   failure: z.enum([...UPDATE_REFUSALS, "unclassified"]).nullable(),
   lastBootTimeBefore: z.string().nullable(),
   bootOrder: BootOrderVerdict,
@@ -5143,7 +5186,8 @@ export const HostRestartSchema = z.object({
   // reverse, and only a failed one can have unknown VM states.
   (r) =>
     r.restartIssued
-      ? r.failure === null && r.lastBootTimeBefore !== null && r.vmStateKnown
+      ? r.failure === null && r.lastBootTimeBefore !== null &&
+        r.vmStateKnown && !r.markerRemains
       : r.failure !== null && r.lastBootTimeBefore === null,
   { message: "hostRestart fields disagree with restartIssued" },
 );
@@ -5194,6 +5238,18 @@ export function restartRefusal(
   return null;
 }
 
+/**
+ * The error for a restart whose reply is lost, unusable or not recorded:
+ * the original reason, then what may have changed on the host.
+ */
+export function restartLostMessage(e: unknown, shutdownVms: string[]): string {
+  return `${e instanceof Error ? e.message : "restartHost failed"}. ` +
+    (shutdownVms.length
+      ? "VMs named in shutdownVms may have been stopped; check their state. "
+      : "") +
+    "Run updatesScan to see whether a restart is pending.";
+}
+
 async function restartHost(
   input: z.infer<typeof RestartHostArgsSchema>,
   ctx: Ctx,
@@ -5236,33 +5292,37 @@ async function restartHost(
       },
     );
   } catch (e) {
-    // No reply: the script may have stopped VMs before the failure.
-    throw new Error(
-      `${e instanceof Error ? e.message : "restartHost failed"}. ` +
-        (args.shutdownVms.length
-          ? "VMs named in shutdownVms may have been stopped; check their state. "
-          : "") +
-        "Run updatesScan to see whether a restart is pending.",
-    );
+    throw new Error(restartLostMessage(e, args.shutdownVms));
   }
-  const reply = parseRow(
-    RestartReply,
-    oneEnvelope(raw, "restartHost"),
-    "restartHost reply",
-  );
-  checkStoppedVms(reply.vmsStopped, args.shutdownVms);
-  const record = HostRestartSchema.parse({
-    requestedAt: new Date().toISOString(),
-    restartIssued: reply.restartIssued,
-    vmStateKnown: reply.restartIssued ? true : reply.vmStateKnown,
-    failure: reply.restartIssued ? null : reply.failure,
-    lastBootTimeBefore: reply.restartIssued ? reply.lastBootTime : null,
-    bootOrder: judgeBootOrder(pre.bootOrder),
-    vmsStopped: reply.vmsStopped,
-  });
+  // A reply that cannot be used, or a record that cannot be written, is a
+  // lost reply too: the script may have stopped VMs. Same warning.
+  let reply: z.infer<typeof RestartReply>;
+  let record: z.infer<typeof HostRestartSchema>;
+  try {
+    reply = parseRow(
+      RestartReply,
+      oneEnvelope(raw, "restartHost"),
+      "restartHost reply",
+    );
+    checkStoppedVms(reply.vmsStopped, args.shutdownVms);
+    record = HostRestartSchema.parse({
+      requestedAt: new Date().toISOString(),
+      restartIssued: reply.restartIssued,
+      vmStateKnown: reply.restartIssued ? true : reply.vmStateKnown,
+      markerRemains: reply.restartIssued ? false : reply.markerRemains,
+      failure: reply.restartIssued ? null : reply.failure,
+      lastBootTimeBefore: reply.restartIssued ? reply.lastBootTime : null,
+      bootOrder: judgeBootOrder(pre.bootOrder),
+      vmsStopped: reply.vmsStopped,
+    });
+    if (!reply.restartIssued) {
+      // Counts only in the error and log; the record names the VMs.
+      await ctx.writeResource("hostRestart", "host-restart", record);
+    }
+  } catch (e) {
+    throw new Error(restartLostMessage(e, args.shutdownVms));
+  }
   if (!reply.restartIssued) {
-    // Counts only in the error and log; the record names the VMs.
-    await ctx.writeResource("hostRestart", "host-restart", record);
     throw new Error(
       `restartHost failed (${reply.failure}) after it began to stop VMs, ` +
         "and the host did not restart. " +
@@ -5272,13 +5332,25 @@ async function restartHost(
           : `The VM states could not be read: ${reply.vmsStopped.length} ` +
             "VM(s) are known to be off (the host-restart record names " +
             "them), and others named in shutdownVms may be off too. Check " +
-            "every VM named in shutdownVms."),
+            "every VM named in shutdownVms.") +
+        (reply.markerRemains
+          ? " The restart marker could not be removed, so updatesInstall " +
+            "refuses (restart-requested) until the next boot."
+          : ""),
     );
   }
   ctx.logger.info("restartHost: restart requested, {vms} VM(s) stopped", {
     vms: reply.vmsStopped.length,
   });
-  return [await ctx.writeResource("hostRestart", "host-restart", record)];
+  try {
+    return [await ctx.writeResource("hostRestart", "host-restart", record)];
+  } catch (e) {
+    throw new Error(
+      `${e instanceof Error ? e.message : "restartHost failed"}. The ` +
+        "restart was requested, but its record was not written: run " +
+        "waitHost, then updatesScan.",
+    );
+  }
 }
 
 // --- waitHost --------------------------------------------------------------
@@ -5726,7 +5798,8 @@ export const model = {
         "on BIOS), no install task runs, and every VM is Off or Saved or " +
         "named in shutdownVms. Named VMs are shut down gracefully first; " +
         "if a later step fails, they stay off, and the record names them " +
-        "when the host replies (with no reply, the error says to check them). " +
+        "when the host's reply arrives and can be used (otherwise the error " +
+        "says to check them). " +
         "Returns once the restart is requested; follow with waitHost.",
       arguments: RestartHostArgsSchema,
       execute: logged("restartHost", restartHost),

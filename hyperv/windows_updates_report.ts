@@ -112,6 +112,8 @@ export type RunFacts = {
   installs: number;
   /** The install step succeeded (a failed one can still write its record). */
   installOk: boolean;
+  /** restartHost steps of this host in the run. */
+  restarts: number;
   /** A restartHost step ran, and whether it succeeded. */
   restartRan: boolean;
   restartOk: boolean;
@@ -199,6 +201,8 @@ export function judgeClean(
   if (i.unreadableRecords > 0) {
     why.push("a restart or wait record is missing or unreadable");
   }
+  // One restart, one wait: with more, a restart could lack its own wait.
+  if (i.restarts > 1) why.push("more than one restart ran on this host");
   if (i.restartRan && !i.restartOk) why.push("the restart failed");
   if (i.restartRan && i.restart === null) {
     why.push("the restart record is missing or unreadable");
@@ -442,6 +446,7 @@ export const report = {
     const facts: RunFacts = {
       installs,
       installOk: installAt >= 0 && ok(mine[installAt]),
+      restarts: restartSteps.length,
       restartRan: restartSteps.length > 0,
       restartOk: restartSteps.length > 0 && restartSteps.every(ok),
       waitRan: waitSteps.length > 0,

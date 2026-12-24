@@ -499,12 +499,13 @@ Deno.test("renderSetupComplete locks the keys file to SYSTEM and Administrators 
   );
   assertStringIncludes(ps, "$acl.SetOwner($admins)");
   assertStringIncludes(ps, "$acl.SetAccessRuleProtection($true, $false)");
-  assertStringIncludes(ps, "Set-Acl -LiteralPath $keys -AclObject $acl");
+  assertStringIncludes(ps, "Set-Acl -LiteralPath $path -AclObject $acl");
+  assertStringIncludes(ps, "Set-AdminOnlyAcl $keys");
   assertStringIncludes(
     ps,
     "[string]::Equals(($sids -join ','), 'S-1-5-18,S-1-5-32-544', [StringComparison]::Ordinal)",
   );
-  assertStringIncludes(ps, "throw 'key file access list'");
+  assertStringIncludes(ps, "throw 'access list not as set'");
   assertFalse(ps.includes("icacls"), "icacls only replaces named grants");
   for (
     const broad of [
@@ -860,4 +861,36 @@ Deno.test("renderSetupComplete proves password sign-in is off before the done ma
   assertStringIncludes(ps, "throw 'sshd still allows password sign-in'");
   // The script stops on any error, so a failed step writes no done marker.
   assert(ps.startsWith("$ErrorActionPreference = 'Stop'"));
+});
+
+Deno.test("renderSetupComplete installs a known sshd_config and checks its source", () => {
+  const ps = renderSetupComplete({ enableSsh: true, authorizedKeys: [KEY_A] });
+  // Microsoft's default, checked: present, no Include, only the default
+  // administrators Match block, whose only setting is AuthorizedKeysFile.
+  assertStringIncludes(ps, "throw 'sshd_config_default is missing'");
+  assertStringIncludes(ps, "throw 'sshd_config_default has an Include'");
+  assertStringIncludes(
+    ps,
+    "throw 'sshd_config_default has another Match block'",
+  );
+  assertStringIncludes(
+    ps,
+    "throw 'sshd_config_default sets more in its Match block'",
+  );
+  // The image's file is not read: it is removed and replaced whole, with its
+  // access list.
+  assertFalse(ps.includes("[IO.File]::ReadAllText($config)"));
+  const remove = ps.indexOf(
+    "if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config -Force }",
+  );
+  const write = ps.indexOf("[IO.File]::WriteAllText($config,");
+  const acl = ps.indexOf("Set-AdminOnlyAcl $config");
+  assert(remove > 0 && remove < write && write < acl);
+  assertStringIncludes(ps, "+ $defaultText, $utf8)");
+  // The service starts sshd.exe with no argument (no -f, no -o).
+  assertStringIncludes(
+    ps,
+    "throw 'sshd service has arguments or another binary'",
+  );
+  assert(ps.indexOf("Win32_Service") < ps.indexOf("& $sshd -t"));
 });

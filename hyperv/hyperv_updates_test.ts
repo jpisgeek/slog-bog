@@ -1092,6 +1092,7 @@ Deno.test("restartHost that fails after stopping VMs records them, then fails", 
               failure: "restart-refused",
               vmsStopped: ["vm1"],
               vmStateKnown: true,
+              markerRemains: false,
             }),
           },
         ],
@@ -1127,6 +1128,7 @@ Deno.test("restartHost that cannot read VM states after a failure says so", asyn
               failure: "something-new",
               vmsStopped: [],
               vmStateKnown: false,
+              markerRemains: false,
             }),
           },
         ],
@@ -1171,7 +1173,16 @@ Deno.test("the restart script reports stopped VMs on failure and removes its own
   assert(katch > RestartScript.indexOf("shutdown.exe"));
   const tail = RestartScript.slice(katch);
   assertStringIncludes(tail, "if ($markerCreated)");
-  assertStringIncludes(tail, "if ($toStop.Count -eq 0) { throw }");
+  assertStringIncludes(
+    tail,
+    "if ($toStop.Count -eq 0 -and -not $markerRemains) { throw }",
+  );
+  // A marker that cannot be removed is reported, not swallowed.
+  assertStringIncludes(
+    tail,
+    "try { $hklm.DeleteSubKey($restartMarker, $false) } catch { $markerRemains = $true }",
+  );
+  assertStringIncludes(tail, "markerRemains = $markerRemains");
   assertStringIncludes(tail, "restartIssued = $false");
   assertFalse(RestartScript.includes("\n  return\n"));
 });
@@ -1314,6 +1325,7 @@ Deno.test("restartHost's failure must be present and a string", () => {
     restartIssued: false as const,
     vmsStopped: [] as string[],
     vmStateKnown: true,
+    markerRemains: false,
   };
   assertEquals(
     RestartReply.parse({ ...base, failure: "vm-stop-failed" }),
@@ -1345,6 +1357,7 @@ Deno.test("a hostRestart record whose fields disagree with restartIssued is refu
     requestedAt: "t",
     restartIssued: true,
     vmStateKnown: true,
+    markerRemains: false,
     failure: null,
     lastBootTimeBefore: "2026-12-23T10:00:00Z",
     bootOrder: "windowsFirst",
@@ -1531,4 +1544,51 @@ Deno.test("a missing COM collection or value is never read as empty or false", (
       "[bool](New-Object -ComObject Microsoft.Update.SystemInfo)",
     ),
   );
+});
+
+Deno.test("restartHost warns to check stopped VMs when the reply is unusable", async () => {
+  const err = await assertRejects(
+    () =>
+      runWith(
+        "restartHost",
+        { shutdownVms: ["vm1"], timeoutSec: 900 },
+        [{ stdout: JSON.stringify(PRE) }, {
+          stdout: JSON.stringify({ nope: 1 }),
+        }],
+        [],
+      ),
+    Error,
+    "may have been stopped",
+  );
+  // The original reason stays in the message.
+  assertStringIncludes(err.message, "restartHost reply");
+});
+
+Deno.test("a restart marker that could not be removed is recorded and said", async () => {
+  const written: unknown[] = [];
+  const err = await assertRejects(
+    () =>
+      runWith(
+        "restartHost",
+        { shutdownVms: ["vm1"], timeoutSec: 900 },
+        [
+          { stdout: JSON.stringify(PRE) },
+          {
+            stdout: JSON.stringify({
+              restartIssued: false,
+              failure: "restart-refused",
+              vmsStopped: ["vm1"],
+              vmStateKnown: true,
+              markerRemains: true,
+            }),
+          },
+        ],
+        written,
+      ),
+    Error,
+    "until the next boot",
+  );
+  assertStringIncludes(err.message, "restart marker could not be removed");
+  // deno-lint-ignore no-explicit-any
+  assertEquals((written[0] as any).markerRemains, true);
 });

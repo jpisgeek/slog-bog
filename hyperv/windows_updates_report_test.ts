@@ -268,6 +268,7 @@ Deno.test("a scan before a failed restart wait never makes the run clean", async
     requestedAt: "t",
     restartIssued: true,
     vmStateKnown: true,
+    markerRemains: false,
     failure: null,
     lastBootTimeBefore: "t",
     bootOrder: "windowsFirst",
@@ -359,6 +360,7 @@ Deno.test("a failed restart shows the VMs it stopped and is never clean", async 
       requestedAt: "t",
       restartIssued: false,
       vmStateKnown: false,
+      markerRemains: false,
       failure: "vm-stop-failed",
       lastBootTimeBefore: null,
       bootOrder: "windowsFirst",
@@ -428,6 +430,7 @@ const RESTART = {
   requestedAt: "2026-12-23T10:30:00Z",
   restartIssued: true,
   vmStateKnown: true,
+  markerRemains: false,
   failure: null,
   lastBootTimeBefore: "2026-12-23T09:00:00Z",
   bootOrder: "windowsFirst",
@@ -444,6 +447,7 @@ const BOOT = {
 const NO_RESTART: CleanInput = {
   installs: 1,
   installOk: true,
+  restarts: 0,
   restartRan: false,
   restartOk: false,
   waitRan: false,
@@ -459,6 +463,7 @@ const NO_RESTART: CleanInput = {
 const WITH_RESTART: CleanInput = {
   ...NO_RESTART,
   install: { ...GOOD_INSTALL, rebootRequired: true, restartPending: true },
+  restarts: 1,
   restartRan: true,
   restartOk: true,
   waitRan: true,
@@ -512,6 +517,7 @@ Deno.test("clean: only the full good state is clean, every other input is not", 
     ["no install", { ...NO_RESTART, installs: 0, install: null }],
     ["two installs", { ...NO_RESTART, installs: 2 }],
     ["install step failed", { ...NO_RESTART, installOk: false }],
+    ["two restarts", { ...WITH_RESTART, restarts: 2 }],
     ["an earlier restart or wait record unreadable", {
       ...WITH_RESTART,
       unreadableRecords: 1,
@@ -642,6 +648,7 @@ Deno.test("a wait that ran before the restart does not make the run clean", asyn
     requestedAt: "t",
     restartIssued: true,
     vmStateKnown: true,
+    markerRemains: false,
     failure: null,
     lastBootTimeBefore: "2026-12-23T09:00:00Z",
     bootOrder: "windowsFirst",
@@ -704,6 +711,7 @@ Deno.test("an unreadable earlier restart record is never clean", async () => {
     requestedAt: "t",
     restartIssued: true,
     vmStateKnown: true,
+    markerRemains: false,
     failure: null,
     lastBootTimeBefore: "2026-12-23T09:00:00Z",
     bootOrder: "windowsFirst",
@@ -731,4 +739,36 @@ Deno.test("an unreadable earlier restart record is never clean", async () => {
   assert(
     j.reasons.includes("a restart or wait record is missing or unreadable"),
   );
+});
+
+Deno.test("two restarts with one wait are never clean", async () => {
+  const restart = (before: string) => ({
+    requestedAt: "t",
+    restartIssued: true,
+    vmStateKnown: true,
+    markerRemains: false,
+    failure: null,
+    lastBootTimeBefore: before,
+    bootOrder: "windowsFirst",
+    vmsStopped: [],
+  });
+  const boot = {
+    checkedAt: "t",
+    sinceBootTime: "2026-12-23T10:00:00Z",
+    lastBootTime: "2026-12-23T10:32:00Z",
+    bootsSeen: 1,
+    osBuild: "26100.2",
+    stableSec: 180,
+  };
+  const out = await run([
+    step("updatesInstall", "updateInstall", { ...ONE, rebootRequired: true }),
+    step("restartHost", "hostRestart", restart("2026-12-23T09:00:00Z")),
+    step("restartHost", "hostRestart", restart("2026-12-23T10:00:00Z")),
+    step("waitHost", "hostBoot", boot),
+    step("updatesScan", "updateScan", scan([], "26100.2")),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.clean, false);
+  assert(j.reasons.includes("more than one restart ran on this host"));
 });
