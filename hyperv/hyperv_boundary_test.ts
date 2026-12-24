@@ -651,3 +651,17 @@ Deno.test("every script a method sends defines each helper it calls", async () =
   }
   assert(checked >= CASES.length);
 });
+
+Deno.test("a delete that keeps disks refuses a reply that reports disks", async () => {
+  const c = ALT("delete");
+  await assertRejects(
+    () =>
+      run(c, [
+        STATE("Off"),
+        { diskCount: 2, results: [{ index: 0, removed: true }] },
+        STATE(null),
+      ]),
+    Error,
+    "reported disk results for a delete that keeps disks",
+  );
+});

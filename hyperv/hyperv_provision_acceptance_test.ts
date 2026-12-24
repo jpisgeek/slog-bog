@@ -863,34 +863,52 @@ Deno.test("renderSetupComplete proves password sign-in is off before the done ma
   assert(ps.startsWith("$ErrorActionPreference = 'Stop'"));
 });
 
-Deno.test("renderSetupComplete installs a known sshd_config and checks its source", () => {
+Deno.test("renderSetupComplete writes its own sshd_config and checks its source", () => {
   const ps = renderSetupComplete({ enableSsh: true, authorizedKeys: [KEY_A] });
-  // Microsoft's default, checked: present, no Include, only the default
-  // administrators Match block, whose only setting is AuthorizedKeysFile.
-  assertStringIncludes(ps, "throw 'sshd_config_default is missing'");
-  assertStringIncludes(ps, "throw 'sshd_config_default has an Include'");
-  assertStringIncludes(
-    ps,
-    "throw 'sshd_config_default has another Match block'",
-  );
-  assertStringIncludes(
-    ps,
-    "throw 'sshd_config_default sets more in its Match block'",
-  );
-  // The image's file is not read: it is removed and replaced whole, with its
-  // access list.
+  // Written whole from fixed text: nothing is read or parsed, so no
+  // directive (Include, Match, with or without '=') can come from elsewhere.
+  const code = ps.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  assertFalse(code.includes("sshd_config_default"), "reads the default");
   assertFalse(ps.includes("[IO.File]::ReadAllText($config)"));
+  for (
+    const line of [
+      "'PasswordAuthentication no',",
+      "'KbdInteractiveAuthentication no',",
+      "'PubkeyAuthentication yes',",
+      "'Match Group administrators',",
+      "AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys",
+    ]
+  ) assertStringIncludes(ps, line);
+  const known = ps.split("$known = @(")[1].split(")")[0];
+  assertFalse(/Include/i.test(known));
+  assertEquals((known.match(/Match/g) ?? []).length, 1);
   const remove = ps.indexOf(
     "if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config -Force }",
   );
-  const write = ps.indexOf("[IO.File]::WriteAllText($config,");
+  const write = ps.indexOf("[IO.File]::WriteAllText($config, ($known -join");
   const acl = ps.indexOf("Set-AdminOnlyAcl $config");
   assert(remove > 0 && remove < write && write < acl);
-  assertStringIncludes(ps, "+ $defaultText, $utf8)");
   // The service starts sshd.exe with no argument (no -f, no -o).
   assertStringIncludes(
     ps,
     "throw 'sshd service has arguments or another binary'",
   );
   assert(ps.indexOf("Win32_Service") < ps.indexOf("& $sshd -t"));
+});
+
+Deno.test("the README states the sshd_config text the code writes", async () => {
+  const ps = renderSetupComplete({ enableSsh: true, authorizedKeys: [KEY_A] });
+  const lines = [
+    ...ps.split("$known = @(")[1].split("\n)")[0].matchAll(/'([^']*)'/g),
+  ].map((m) => m[1]);
+  assertEquals(lines.length, 7);
+  const readme = await Deno.readTextFile(
+    new URL("./README.md", import.meta.url),
+  );
+  const block = readme.split("drops the image's SSH customizations")[1].split(
+    "Nothing is read from the image",
+  )[0];
+  const shown = block.split("```")[1].split("\n").map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  assertEquals(shown, lines.map((l) => l.trim()));
 });

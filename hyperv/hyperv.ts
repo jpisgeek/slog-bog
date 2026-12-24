@@ -536,9 +536,11 @@ export const WindowsGuest = z.discriminatedUnion("os", [
 export const ProvisionWindowsArgsSchema = CreateBareVmArgsSchema.extend({
   guest: WindowsGuest,
   timeoutSec: z.number().int().min(300).max(1800).default(1200).describe(
-    "Upper bound for first boot, setup, rotation and the setup-complete " +
-      "check. Creating the VM and cleaning up after a failure get 300 more " +
-      "seconds, so the behavior is locked for at most timeoutSec + 300.",
+    "Seconds for first boot, setup, rotation and the setup-complete " +
+      "check. Creating the VM and cleaning up after a failure get 300 more, " +
+      "and the SSH call itself up to 10 more, so a run (and the behavior's " +
+      "lock) takes up to about timeoutSec + 310 seconds; this is a time " +
+      "limit on the call, not a promise about the guest.",
   ),
 });
 
@@ -707,36 +709,24 @@ function Set-AdminOnlyAcl([string]$path) {
   }
 }
 Set-AdminOnlyAcl $keys
-# A known sshd_config, not the image's: provisioning owns a new guest, and
-# only a known file lets the check below stand for every connection. The
-# image's SSH customizations are dropped; add them after setup. Microsoft's
-# default must exist and hold no Include and no Match block but the default
-# administrators one (whose only setting is AuthorizedKeysFile).
-$default = Join-Path $env:WINDIR 'System32\\OpenSSH\\sshd_config_default'
-if (-not (Test-Path -LiteralPath $default -PathType Leaf)) { throw 'sshd_config_default is missing' }
-$defaultText = [IO.File]::ReadAllText($default)
-$inMatch = $false
-foreach ($raw in $defaultText.Split([char[]]"\`r\`n", [StringSplitOptions]::RemoveEmptyEntries)) {
-  $line = $raw.Trim()
-  if ([string]::IsNullOrEmpty($line) -or $line.StartsWith('#', [StringComparison]::Ordinal)) { continue }
-  $tokens = $line.Split([char[]]" \`t", [StringSplitOptions]::RemoveEmptyEntries)
-  if ([string]::Equals($tokens[0], 'Include', [StringComparison]::OrdinalIgnoreCase)) { throw 'sshd_config_default has an Include' }
-  if ([string]::Equals($tokens[0], 'Match', [StringComparison]::OrdinalIgnoreCase)) {
-    if ($tokens.Count -ne 3 -or -not [string]::Equals($tokens[1], 'Group', [StringComparison]::OrdinalIgnoreCase) -or
-        -not [string]::Equals($tokens[2], 'administrators', [StringComparison]::OrdinalIgnoreCase)) {
-      throw 'sshd_config_default has another Match block'
-    }
-    $inMatch = $true
-    continue
-  }
-  if ($inMatch -and -not [string]::Equals($tokens[0], 'AuthorizedKeysFile', [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'sshd_config_default sets more in its Match block'
-  }
-}
-# The whole file is replaced (removed, then written), and so is its access list.
+# A known sshd_config, written whole from this fixed text: provisioning owns
+# a new guest, and only a known file lets the check below stand for every
+# connection. Nothing is read from the image or from sshd_config_default, so
+# no directive (Include, Match, either written with '=') can slip in. The
+# image's SSH customizations are dropped; add them after setup.
 $config = Join-Path $dir 'sshd_config'
+$known = @(
+  'PasswordAuthentication no',
+  'KbdInteractiveAuthentication no',
+  'PubkeyAuthentication yes',
+  'AuthorizedKeysFile .ssh/authorized_keys',
+  'Subsystem sftp sftp-server.exe',
+  'Match Group administrators',
+  '       AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys'
+)
+# The whole file is replaced (removed, then written), and so is its access list.
 if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config -Force }
-[IO.File]::WriteAllText($config, "PasswordAuthentication no\`r\`nKbdInteractiveAuthentication no\`r\`n" + $defaultText, $utf8)
+[IO.File]::WriteAllText($config, ($known -join "\`r\`n") + "\`r\`n", $utf8)
 Set-AdminOnlyAcl $config
 # No other sshd_config source may apply: the service must start sshd.exe
 # itself, with no argument (no -f file, no -o option).
@@ -3014,15 +3004,38 @@ export const ProvisionCleanup = z.enum([
   "left-running",
 ]);
 
+/**
+ * A failed provisionWindows reply, held to the combinations the script can
+ * make: the password is rotated only just before the setup-complete stage,
+ * and then nothing is cleaned up (the VM is kept); before rotation, cleanup
+ * starts at left-running, so "none" cannot occur. Any other combination is
+ * refused, and the caller gives the unresolved-password warning.
+ */
+export const ProvisionFailure = z.object({
+  failed: ProvisionStage,
+  rotated: z.boolean(),
+  cleanup: ProvisionCleanup,
+}).strict().refine(
+  (f) =>
+    f.rotated
+      ? f.failed === "setup-complete" && f.cleanup === "none"
+      : f.failed !== "setup-complete" && f.cleanup !== "none",
+  { message: "failure fields disagree with each other" },
+);
+
 /** provisionWindows's two replies: the created VM, or a closed failure. */
-export const ProvisionResponse = z.union([
-  z.object({
-    failed: ProvisionStage,
-    rotated: z.boolean(),
-    cleanup: ProvisionCleanup,
-  }).strict(),
-  VmCreatedRecord,
-]);
+export const ProvisionResponse = z.union([ProvisionFailure, VmCreatedRecord]);
+
+/**
+ * The warning for a provisioning reply that proves neither a rotated
+ * password nor a removed disk: no reply, an unusable reply, or one whose
+ * fields disagree. The original reason comes first.
+ */
+export function provisionUnresolvedMessage(e: unknown): string {
+  return `${e instanceof Error ? e.message : "provisionWindows failed"}. If ` +
+    `the VM was created, provisioning may have stopped before the ` +
+    `administrator password was rotated. ${REMEDY}`;
+}
 
 /** The cap on failed one-time-password logons, well below any lockout threshold. */
 export const AUTH_FAILURE_CAP = 3;
@@ -3299,20 +3312,23 @@ async function provisionWindows(
       request,
     );
   } catch (e) {
-    throw new Error(
-      `${e instanceof Error ? e.message : "provisionWindows failed"}. If the ` +
-        `VM was created, provisioning may have stopped before the ` +
-        `administrator password was rotated. ${REMEDY}`,
-    );
+    throw new Error(provisionUnresolvedMessage(e));
   }
-  // Success and failure are parsed whole, as one closed union, before any
-  // field is read: a missing or mistyped field is a protocol error, never a
-  // defaulted cleanup outcome.
-  const result = parseRow(
-    ProvisionResponse,
-    oneEnvelope(raw, "provisionWindows"),
-    "provisionWindows reply",
-  );
+  // One rule: unless the reply proves that the password was rotated or the
+  // disk was removed, the error gives the unresolved-password warning. Success
+  // and failure are parsed whole, as one closed union, before any field is
+  // read; a reply that does not parse, or whose fields disagree, proves
+  // neither.
+  let result: z.infer<typeof ProvisionResponse>;
+  try {
+    result = parseRow(
+      ProvisionResponse,
+      oneEnvelope(raw, "provisionWindows"),
+      "provisionWindows reply",
+    );
+  } catch (e) {
+    throw new Error(provisionUnresolvedMessage(e));
+  }
   if ("failed" in result) {
     throw new Error(
       provisionFailureMessage(result.failed, result.cleanup, result.rotated),
@@ -3892,6 +3908,17 @@ async function deleteVm(args: z.infer<typeof DeleteArgsSchema>, ctx: Ctx) {
     );
   }
 
+  if (
+    !args.deleteDisks &&
+    (envelope.diskCount !== 0 || envelope.results.length !== 0)
+  ) {
+    // Disks were not to be touched: a reply that reports disks contradicts
+    // the request and is not trusted.
+    throw new Error(
+      `${args.vmName} was deleted, but the host reported disk results for a ` +
+        "delete that keeps disks; check the VM's disks",
+    );
+  }
   if (args.deleteDisks) {
     const results = envelope.results;
     // Reconcile before judging. Fewer results than disks means the loop did
@@ -5347,8 +5374,15 @@ async function restartHost(
   } catch (e) {
     throw new Error(
       `${e instanceof Error ? e.message : "restartHost failed"}. The ` +
-        "restart was requested, but its record was not written: run " +
-        "waitHost, then updatesScan.",
+        "restart was requested, but its record was not written. " +
+        (args.shutdownVms.length
+          ? `${reply.vmsStopped.length} VM(s) named in shutdownVms were ` +
+            "stopped and stay off; check them. "
+          : "") +
+        // No host value in the message (remote output is never echoed):
+        // the boot time is in the scan the operator ran before.
+        "Run waitHost with sinceBootTime set to lastBootTime from the " +
+        "updatesScan before the restart, then updatesScan.",
     );
   }
 }

@@ -130,7 +130,7 @@ deleted.
 | `memoryGb`   | integer                  | no       | `4`              |                                                                                                                                                                                                                                                                                                                                                      |
 | `diskMode`   | `differencing` \| `copy` | no       | `"differencing"` |                                                                                                                                                                                                                                                                                                                                                      |
 | `guest`      | object                   | yes      |                  | Windows guest setup: os ("windows"), computerName (1-15 characters), adminPassword (sensitive, 14-127 characters; set by rotation, never written to a guest file or passed to a cmdlet in plain text), authorizedKeys (up to 16 unique SSH public keys), timeZone (optional, default "UTC") and enableSsh (default true). See "Windows guest" below. |
-| `timeoutSec` | integer                  | no       | `1200`           | Upper bound for first boot, setup, rotation and the setup-complete check. Creating the VM and cleaning up after a failure get 300 more seconds, so the behavior is locked for at most timeoutSec + 300.                                                                                                                                              |
+| `timeoutSec` | integer                  | no       | `1200`           | Seconds for first boot, setup, rotation and the setup-complete check. Creating the VM and cleaning up after a failure get 300 more, and the SSH call itself up to 10 more, so a run (and the behavior's lock) takes up to about timeoutSec + 310 seconds; this is a time limit on the call, not a promise about the guest.                           |
 
 #### `waitReady`
 
@@ -417,19 +417,38 @@ holding host inventory, like the resources this model writes.
   that already had the key file, an `sshd_config` or a running sshd, setup kept
   the key file's other access grants, kept the image's configuration (where a
   `Match` block could turn password sign-in back on for some clients) and left
-  sshd on its old settings. Setup now **drops the image's SSH customizations**:
-  it replaces `sshd_config` whole with Microsoft's `sshd_config_default` behind
-  two lines that turn password and keyboard-interactive sign-in off, and refuses
-  if that default is missing, has an `Include`, or has a `Match` block other
-  than the default administrators one. Add your own SSH settings after setup.
-  The key file and `sshd_config` each get their whole access list and owner
-  (SYSTEM and Administrators only), read back. The sshd service must start
-  `sshd.exe` with no argument (no `-f` file, no `-o` option). Then `sshd -t`, a
-  restart, and `sshd -T` for an administrator must show both sign-in methods
-  off. `sshd -T` checks one connection; the claim that password sign-in is off
-  for every connection rests on the known file and that check together. If any
-  step fails, the script stops before the done marker, and `provisionWindows`
-  fails.
+  sshd on its old settings. Setup now **drops the image's SSH customizations**
+  and writes this whole `sshd_config` itself (the settings of Microsoft's
+  default that OpenSSH on Windows needs, behind the sign-in lines); add your own
+  settings after setup:
+
+  ```
+  PasswordAuthentication no
+  KbdInteractiveAuthentication no
+  PubkeyAuthentication yes
+  AuthorizedKeysFile .ssh/authorized_keys
+  Subsystem sftp sftp-server.exe
+  Match Group administrators
+         AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys
+  ```
+
+  Nothing is read from the image or from Microsoft's default file. The key file
+  and `sshd_config` each get their whole access list and owner (SYSTEM and
+  Administrators only), read back. The sshd service must start `sshd.exe` with
+  no argument (no `-f` file, no `-o` option). Then `sshd -t` checks the file,
+  sshd restarts, and `sshd -T` for an administrator must show both sign-in
+  methods off. `sshd -T` checks one connection; the claim that password sign-in
+  is off for every connection rests on the known file and that check together.
+  If any step fails, the script stops before the done marker, and
+  `provisionWindows` fails.
+- **A provisioning error warns unless the reply proves the outcome.**
+  `provisionWindows` accepts only the failure replies its script can make (the
+  password is rotated only at the last stage, and then nothing is cleaned up).
+  Unless a reply proves that the password was rotated or the disk was removed,
+  the error tells you to delete the VM and its disk, because the one-time
+  password may still be valid there. That includes no reply, an unusable reply
+  and a reply whose fields disagree.
+- **A `delete` that keeps disks refuses a reply that reports disks.**
 - **A failed read no longer passes as "absent".** `Test-Path` answers false when
   it cannot read a path, so "is the disk gone?", "is a restart pending?" and
   "does this folder exist?" could take a failed read for the good answer. Those
