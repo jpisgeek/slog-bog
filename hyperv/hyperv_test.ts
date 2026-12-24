@@ -31,6 +31,8 @@ import {
   DiskDeleteEnvelope,
   dotNetDate,
   encodeCommand,
+  FileIdentity,
+  FolderCase,
   foldWindowsPath,
   frameParts,
   GlobalArgsSchema,
@@ -1420,7 +1422,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
   });
   assertEquals(
     await sha256Hex(script),
-    "b0391aa6737099cb278f6eebc56f9187a7e2cacacc4e8dc72418239dc4277118",
+    "94395f4e59c592c638618244db49e433a1050091f5d70e5b031435f121a9712f",
   );
 });
 
@@ -1457,7 +1459,10 @@ Deno.test("provisioning disk ownership checks walk current and checkpoint chains
     source,
     "script: " + String.fromCharCode(96) + "$" + "{FindAttachedDisk}",
   );
-  assertStringIncludes(source, "script: FindAttachedDisk + String.raw");
+  assertStringIncludes(
+    source,
+    "script: FindAttachedDisk + FolderCase + String.raw",
+  );
 });
 
 Deno.test("failed VM creation removes only the empty directory it created", () => {
@@ -1623,5 +1628,48 @@ Deno.test("Find-AttachedDisk compares file identities", async () => {
   assertEquals(
     classifyRemote("file identity unreadable"),
     "disk-identity-unreadable",
+  );
+});
+
+Deno.test("buildWindowsImage refuses a case-sensitive output folder before anything else", async () => {
+  const source = await Deno.readTextFile(
+    new URL("./hyperv.ts", import.meta.url),
+  );
+  const script =
+    source.split("script: FindAttachedDisk + FolderCase + String.raw")[1];
+  const check = script.indexOf(
+    "if (Get-FolderCaseSensitive $caseFolder) { throw 'output folder is case-sensitive' }",
+  );
+  assert(check > 0);
+  assert(check < script.indexOf("$exists = Test-Path"));
+  assert(check < script.indexOf("New-VHD"));
+  // The three answers: a read uses the flag, "not supported" errors mean
+  // not case-sensitive, any other error refuses.
+  assertStringIncludes(
+    FolderCase,
+    "if ($ok) { return (($flags -band 1) -ne 0) }",
+  );
+  assertStringIncludes(
+    FolderCase,
+    "if (@(1, 50, 87, 124) -contains $err) { return $false }",
+  );
+  assertStringIncludes(FolderCase, "throw 'case sensitivity unreadable'");
+  assertStringIncludes(
+    FolderCase,
+    "GetFileInformationByHandleEx($handle, 23, $buffer, 4)",
+  );
+  // The Win32 error is readable: SetLastError is on.
+  assertStringIncludes(FileIdentity, "$import.GetField('SetLastError')");
+  assertStringIncludes(
+    FolderCase,
+    "[Runtime.InteropServices.Marshal]::GetLastWin32Error()",
+  );
+  assertEquals(
+    classifyRemote("output folder is case-sensitive"),
+    "output-folder-case-sensitive",
+  );
+  assertEquals(
+    classifyRemote("case sensitivity unreadable"),
+    "case-sensitivity-unreadable",
   );
 });

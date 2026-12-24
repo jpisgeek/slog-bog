@@ -369,7 +369,13 @@ holding host inventory, like the resources this model writes.
   already in NFC form (all plain ASCII ones included) keep their IDs. Image IDs
   fold case one character at a time, as Windows compares names: a path with a
   character whose lowercase is two characters or has another uppercase (U+0130,
-  the Kelvin sign) gets a new image ID; other image paths keep theirs.
+  the Kelvin sign) gets a new image ID; other image paths keep theirs. Because
+  image IDs fold case, `buildWindowsImage` refuses an output folder that is
+  case-sensitive (a per-folder Windows setting), where Base.vhdx and base.vhdx
+  could both exist (`output-folder-case-sensitive`). A folder not yet made is
+  judged by the nearest folder above it. Where Windows or the file system has no
+  such setting, the folder is not case-sensitive; any other failure to read it
+  refuses (`case-sensitivity-unreadable`).
 - **A sweep refuses same-named objects instead of keeping one.** Hyper-V allows
   two VMs, two virtual switches, or two checkpoints of one VM with the same
   name. They got one resource ID, so `discover` (or a checkpoint method's record

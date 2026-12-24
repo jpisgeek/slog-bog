@@ -1133,6 +1133,8 @@ export function classifyRemote(stderr: string): string {
     [/VM already exists/i, "vm-already-exists"],
     [/disk is attached|image is attached/i, "disk-attached"],
     [/file identity unreadable/i, "disk-identity-unreadable"],
+    [/output folder is case-sensitive/i, "output-folder-case-sensitive"],
+    [/case sensitivity unreadable/i, "case-sensitivity-unreadable"],
     [
       /host key verification failed|remote host identification/i,
       "host-key-refused",
@@ -2307,33 +2309,76 @@ export const ExecSchema = z.object({
  * and the caller refuses.
  */
 export const FileIdentity = String.raw`
-function Get-FileIdentity([string]$path) {
-  # Volume serial and 128-bit file ID of the file a path reaches, links and
-  # junctions followed. Win32 FileIdInfo, defined in memory: no file is
-  # written. Opened for FILE_READ_ATTRIBUTES only, with every share mode, so
-  # a disk in use can be read. Any failure throws: no identity, no answer.
-  if (-not ('SwampFileIdentity.Native' -as [type])) {
-    $asm = [AppDomain]::CurrentDomain.DefineDynamicAssembly((New-Object Reflection.AssemblyName 'SwampFileIdentity'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
-    $tb = $asm.DefineDynamicModule('SwampFileIdentity').DefineType('SwampFileIdentity.Native', 'Public, Class, Sealed')
-    foreach ($s in @(
-        @('CreateFileW', [IntPtr], @([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr])),
-        @('GetFileInformationByHandleEx', [bool], @([IntPtr], [int], [byte[]], [uint32])),
-        @('CloseHandle', [bool], @([IntPtr])))) {
-      $m = $tb.DefinePInvokeMethod($s[0], 'kernel32.dll', [Reflection.MethodAttributes]'Public, Static, PinvokeImpl', [Reflection.CallingConventions]::Standard, $s[1], [Type[]]$s[2], [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
-      $m.SetImplementationFlags([Reflection.MethodImplAttributes]::PreserveSig)
-    }
-    [void]$tb.CreateType()
+function Get-NativeFile {
+  # kernel32 calls for file identity and folder case sensitivity, defined in
+  # memory with Reflection.Emit: no file is compiled or written. SetLastError
+  # is on, so a failed call's Win32 error can be read.
+  $type = 'SwampNativeFile.Native' -as [type]
+  if ($type) { return $type }
+  $asm = [AppDomain]::CurrentDomain.DefineDynamicAssembly((New-Object Reflection.AssemblyName 'SwampNativeFile'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
+  $tb = $asm.DefineDynamicModule('SwampNativeFile').DefineType('SwampNativeFile.Native', 'Public, Class, Sealed')
+  $import = [Runtime.InteropServices.DllImportAttribute]
+  $fields = [Reflection.FieldInfo[]]@($import.GetField('SetLastError'), $import.GetField('CharSet'), $import.GetField('EntryPoint'))
+  foreach ($s in @(
+      @('CreateFileW', [IntPtr], @([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr])),
+      @('GetFileInformationByHandleEx', [bool], @([IntPtr], [int], [byte[]], [uint32])),
+      @('CloseHandle', [bool], @([IntPtr])))) {
+    $m = $tb.DefineMethod($s[0], [Reflection.MethodAttributes]'Public, Static, PinvokeImpl', $s[1], [Type[]]$s[2])
+    $m.SetCustomAttribute((New-Object Reflection.Emit.CustomAttributeBuilder($import.GetConstructor([Type[]]@([string])), [object[]]@('kernel32.dll'), $fields, [object[]]@($true, [Runtime.InteropServices.CharSet]::Unicode, $s[0]))))
   }
-  $native = 'SwampFileIdentity.Native' -as [type]
+  return $tb.CreateType()
+}
+function Open-ForAttributes([string]$path) {
   # 0x80 FILE_READ_ATTRIBUTES; 7 share read, write and delete; 3 OPEN_EXISTING;
-  # 0x02000000 FILE_FLAG_BACKUP_SEMANTICS.
-  $handle = $native::CreateFileW([IO.Path]::GetFullPath($path), 0x80, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
-  if ($handle.ToInt64() -eq -1 -or $handle -eq [IntPtr]::Zero) { throw 'file identity unreadable' }
+  # 0x02000000 FILE_FLAG_BACKUP_SEMANTICS (opens folders too). Links and
+  # junctions are followed to the file or folder they reach.
+  $handle = (Get-NativeFile)::CreateFileW([IO.Path]::GetFullPath($path), 0x80, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+  if ($handle.ToInt64() -eq -1 -or $handle -eq [IntPtr]::Zero) { return $null }
+  return $handle
+}
+function Get-FileIdentity([string]$path) {
+  # Volume serial and 128-bit file ID of the file a path reaches. Opened for
+  # read attributes only, with every share mode, so a disk in use can be
+  # read. Any failure throws: no identity, no answer.
+  $native = Get-NativeFile
+  $handle = Open-ForAttributes $path
+  if ($null -eq $handle) { throw 'file identity unreadable' }
   try {
     # 18 FileIdInfo: 8-byte volume serial, then a 16-byte file ID.
     $buffer = New-Object byte[] 24
     if (-not $native::GetFileInformationByHandleEx($handle, 18, $buffer, 24)) { throw 'file identity unreadable' }
     return ([BitConverter]::ToString($buffer) -replace '-', '')
+  } finally { [void]$native::CloseHandle($handle) }
+}
+`;
+
+/**
+ * Whether a folder is case-sensitive (a per-folder Windows feature), read
+ * with the same in-memory call. Errors that mean the feature does not exist
+ * there read as not case-sensitive; any other failure refuses. Needs
+ * FileIdentity's Get-NativeFile and Open-ForAttributes.
+ */
+export const FolderCase = String.raw`
+function Get-CaseVerdict([bool]$ok, [uint32]$flags, [int]$err) {
+  # A read: bit 1 (FILE_CS_FLAG_CASE_SENSITIVE_DIR) says case-sensitive. A
+  # file system or Windows version without FileCaseSensitiveInfo answers 1
+  # (invalid function), 50 (not supported), 87 (invalid parameter) or 124
+  # (invalid level): there are no case-sensitive folders there. Any other
+  # error is unknown, and unknown refuses.
+  if ($ok) { return (($flags -band 1) -ne 0) }
+  if (@(1, 50, 87, 124) -contains $err) { return $false }
+  throw 'case sensitivity unreadable'
+}
+function Get-FolderCaseSensitive([string]$folder) {
+  $native = Get-NativeFile
+  $handle = Open-ForAttributes $folder
+  if ($null -eq $handle) { throw 'case sensitivity unreadable' }
+  try {
+    # 23 FileCaseSensitiveInfo: one 4-byte Flags field.
+    $buffer = New-Object byte[] 4
+    $ok = $native::GetFileInformationByHandleEx($handle, 23, $buffer, 4)
+    $err = if ($ok) { 0 } else { [Runtime.InteropServices.Marshal]::GetLastWin32Error() }
+    return (Get-CaseVerdict $ok ([BitConverter]::ToUInt32($buffer, 0)) $err)
   } finally { [void]$native::CloseHandle($handle) }
 }
 `;
@@ -2456,11 +2501,21 @@ async function buildWindowsImage(
   const prior = z.object(ImageFields).safeParse(await ctx.readResource?.(id));
   const request = {
     data: { ...args, prior: prior.success ? prior.data : null },
-    script: FindAttachedDisk + String.raw`
+    script: FindAttachedDisk + FolderCase + String.raw`
 $ProgressPreference = 'SilentlyContinue'
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $iso = Get-Item -LiteralPath $Data.isoPath
 $output = $Data.outputPath
+# Image IDs fold case, as Windows compares names. A case-sensitive folder can
+# hold Base.vhdx and base.vhdx, which would share one ID, so it is refused
+# before anything is read or written. A folder not yet made inherits the
+# setting of the nearest folder above it, so that one is checked.
+$caseFolder = Split-Path -Parent $output
+while ($caseFolder -and -not (Test-Path -LiteralPath $caseFolder -PathType Container)) {
+  $caseFolder = Split-Path -Parent $caseFolder
+}
+if (-not $caseFolder) { throw 'case sensitivity unreadable' }
+if (Get-FolderCaseSensitive $caseFolder) { throw 'output folder is case-sensitive' }
 $stamp = $iso.LastWriteTimeUtc.ToString('o')
 $exists = Test-Path -LiteralPath $output
 $prior = $Data.prior
