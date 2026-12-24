@@ -61,7 +61,7 @@ caveats: |
      stays the same for `stableSec`, and no restart is pending.
 
   The `@jpisgeek/windows-updates` report says clean only in one state:
-  exactly one install ran and its record was read; every approved update
+  exactly one install ran, its step succeeded and its record was read; every approved update
   was installed, none failed, installed with errors or was no longer
   offered, and the install task and folder were removed; a final scan after
   every change succeeded and lists no pending update at all (approved or

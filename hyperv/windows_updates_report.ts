@@ -110,6 +110,8 @@ type Boot = z.infer<typeof HostBootSchema>;
 export type RunFacts = {
   /** updatesInstall steps of this host in the run. */
   installs: number;
+  /** The install step succeeded (a failed one can still write its record). */
+  installOk: boolean;
   /** A restartHost step ran, and whether it succeeded. */
   restartRan: boolean;
   restartOk: boolean;
@@ -146,6 +148,7 @@ export function judgeClean(
   const why: string[] = [];
   if (i.installs === 0) why.push("no install ran");
   if (i.installs > 1) why.push("more than one install ran on this host");
+  if (i.installs > 0 && !i.installOk) why.push("the install step failed");
   const inst = i.install;
   if (i.installs > 0 && inst === null) {
     why.push("the install record is missing or unreadable");
@@ -429,6 +432,7 @@ export const report = {
     const waitSteps = mine.filter((s) => s.methodName === "waitHost");
     const facts: RunFacts = {
       installs,
+      installOk: installAt >= 0 && ok(mine[installAt]),
       restartRan: restartSteps.length > 0,
       restartOk: restartSteps.length > 0 && restartSteps.every(ok),
       waitRan: waitSteps.length > 0,

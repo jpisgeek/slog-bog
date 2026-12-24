@@ -443,6 +443,7 @@ const BOOT = {
 } as CleanInput["boot"] & object;
 const NO_RESTART: CleanInput = {
   installs: 1,
+  installOk: true,
   restartRan: false,
   restartOk: false,
   waitRan: false,
@@ -509,6 +510,7 @@ Deno.test("clean: only the full good state is clean, every other input is not", 
   const bad: [string, CleanInput][] = [
     ["no install", { ...NO_RESTART, installs: 0, install: null }],
     ["two installs", { ...NO_RESTART, installs: 2 }],
+    ["install step failed", { ...NO_RESTART, installOk: false }],
     ["install record unreadable", { ...NO_RESTART, install: null }],
     ["nothing approved", inst(NO_RESTART, { approved: [], installed: [] })],
     ["approved not installed", inst(NO_RESTART, { installed: [] })],
@@ -679,4 +681,15 @@ Deno.test("a scan-only report shows an unknown update agent signal", async () =>
     step("updatesScan", "updateScan", scan([upd(A, 1, "KB1")], "26100.1")),
   ]);
   assertStringIncludes(out.markdown, "restart signal is unknown");
+});
+
+Deno.test("a failed install step is never clean, even with a good-looking record", async () => {
+  const out = await run([
+    { ...step("updatesInstall", "updateInstall", ONE), status: "failed" },
+    step("updatesScan", "updateScan", scan([], "26100.1")),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.clean, false);
+  assert(j.reasons.includes("the install step failed"));
 });

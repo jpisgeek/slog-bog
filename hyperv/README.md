@@ -306,17 +306,17 @@ globalArguments:
    for `stableSec`, and no restart is pending.
 
 The `@jpisgeek/windows-updates` report says clean only in one state: exactly one
-install ran and its record was read; every approved update was installed, none
-failed, installed with errors or was no longer offered, and the install task and
-folder were removed; a final scan after every change succeeded and lists no
-pending update at all (approved or not), no restart signal and no leftover; and
-when a restart ran or the install needed one, both the restart and the wait
-succeeded, and the wait ran after the restart from the boot time it recorded.
-Anything missing or unreadable counts against clean, and the report lists each
-reason. When the approved updates are installed but other updates are still
-pending, it says so and is not clean. The update agent's restart signal is
-unknown over SSH; the report shows a line when it is. Host text in its Markdown
-is escaped.
+install ran, its step succeeded and its record was read; every approved update
+was installed, none failed, installed with errors or was no longer offered, and
+the install task and folder were removed; a final scan after every change
+succeeded and lists no pending update at all (approved or not), no restart
+signal and no leftover; and when a restart ran or the install needed one, both
+the restart and the wait succeeded, and the wait ran after the restart from the
+boot time it recorded. Anything missing or unreadable counts against clean, and
+the report lists each reason. When the approved updates are installed but other
+updates are still pending, it says so and is not clean. The update agent's
+restart signal is unknown over SSH; the report shows a line when it is. Host
+text in its Markdown is escaped.
 
 **What the report stores.** Swamp keeps the report's Markdown and JSON with the
 workflow run, in the repository's Swamp datastore, where `swamp report get`
