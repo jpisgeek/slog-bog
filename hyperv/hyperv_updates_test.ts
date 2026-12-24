@@ -1485,3 +1485,44 @@ Deno.test("an install whose record cannot be written says to scan again", async 
     (Deno as any).Command = real;
   }
 });
+
+Deno.test("a missing COM collection or value is never read as empty or false", () => {
+  // Updates: a loop over a missing collection runs zero times.
+  assertStringIncludes(
+    ScanScript,
+    'if ($null -eq $search.Updates) { throw "hyperv-updates:search-failed" }',
+  );
+  assertStringIncludes(ScanScript, "(Get-Required $u.KBArticleIDs)");
+  const task = renderInstallTaskScript(TASK, [{ updateId: ID_A, revision: 1 }]);
+  assertStringIncludes(
+    task,
+    "if ($null -eq $search.Updates) { throw 'search' }",
+  );
+  assertStringIncludes(
+    task,
+    "if ($null -eq $u.Identity -or $null -eq $u.Identity.UpdateID) { throw 'identity' }",
+  );
+  // Boot order: a missing type list or element list is unreadable.
+  assertStringIncludes(
+    UPDATE_FUNCTIONS,
+    "if ($null -eq $types.Types) { throw 'types' }",
+  );
+  assertStringIncludes(
+    UPDATE_FUNCTIONS,
+    "$null -eq $display.Element.Ids) { throw 'displayorder' }",
+  );
+  assertStringIncludes(
+    UPDATE_FUNCTIONS,
+    "$null -eq $sequence.Element.Ids) { throw 'bootsequence' }",
+  );
+  // The update agent signal: only a real boolean is kept; else unknown.
+  assertStringIncludes(
+    UPDATE_FUNCTIONS,
+    "if ($value -is [bool]) { $agent = $value }",
+  );
+  assertFalse(
+    UPDATE_FUNCTIONS.includes(
+      "[bool](New-Object -ComObject Microsoft.Update.SystemInfo)",
+    ),
+  );
+});

@@ -311,9 +311,10 @@ failed, installed with errors or was no longer offered, and the install task and
 folder were removed; a final scan after every change succeeded and lists no
 pending update at all (approved or not), no restart signal and no leftover; and
 when a restart ran or the install needed one, both the restart and the wait
-succeeded. Anything missing or unreadable counts against clean, and the report
-lists each reason. When the approved updates are installed but other updates are
-still pending, it says so and is not clean. The update agent's restart signal is
+succeeded, and the wait ran after the restart from the boot time it recorded.
+Anything missing or unreadable counts against clean, and the report lists each
+reason. When the approved updates are installed but other updates are still
+pending, it says so and is not clean. The update agent's restart signal is
 unknown over SSH; the report shows a line when it is. Host text in its Markdown
 is escaped.
 

@@ -116,6 +116,8 @@ export type RunFacts = {
   /** A waitHost step ran, and whether it succeeded. */
   waitRan: boolean;
   waitOk: boolean;
+  /** The last successful wait ran after the last restart step. */
+  waitAfterRestart: boolean;
 };
 
 /** Everything the clean verdict reads. A null record is missing or unreadable. */
@@ -196,11 +198,19 @@ export function judgeClean(
   }
   const restarted = i.restartRan && i.restartOk && i.restart?.restartIssued;
   const waited = i.waitRan && i.waitOk && i.boot !== null;
+  // The wait must be for this restart: after it, and from its boot time.
+  const before = Date.parse(i.restart?.lastBootTimeBefore ?? "");
+  const since = Date.parse(i.boot?.sinceBootTime ?? "");
+  const waitedForIt = waited && i.waitAfterRestart &&
+    Number.isFinite(before) && before === since;
   if (restarted && !waited) {
     why.push("the host restarted and no wait succeeded");
   }
+  if (restarted && waited && !waitedForIt) {
+    why.push("the wait did not follow the restart from its boot time");
+  }
   if (!restarted && i.waitRan) why.push("a wait ran without a restart");
-  if (inst?.rebootRequired && !(restarted && waited)) {
+  if (inst?.rebootRequired && !(restarted && waitedForIt)) {
     why.push("the install needs a restart and none completed");
   }
   return { clean: why.length === 0, reasons: why };
@@ -238,6 +248,7 @@ export function summarise(
       ? {
         osBuild: before.osBuild,
         lastBootTime: before.lastBootTime,
+        updateAgentUnknown: before.restartPendingDetail.updateAgent === null,
         pending: before.updates.map(label),
       }
       : null,
@@ -273,6 +284,10 @@ export function summarise(
   };
 }
 
+const AGENT_UNKNOWN = "The update agent's restart signal is unknown: " +
+  "Windows does not give it to a remote session. The other restart " +
+  "signals are shown above.\n";
+
 function lines(
   title: string,
   rows: { kbs: string[]; title: string | null; updateId: string }[],
@@ -298,6 +313,8 @@ export function render(s: ReturnType<typeof summarise>): string {
       }.\n`,
     );
     out.push(lines("Pending", s.before.pending));
+    // With no final scan, the first scan is the one shown: say it there.
+    if (s.before.updateAgentUnknown && !s.after) out.push(AGENT_UNKNOWN);
   }
   out.push(lines("Installed", s.installed));
   out.push(lines("Installed with errors", s.installedWithErrors));
@@ -334,13 +351,7 @@ export function render(s: ReturnType<typeof summarise>): string {
       `After: build ${mdText(s.after.osBuild)}, restart pending: ` +
         `${s.after.restartPending ? "yes" : "no"}.\n`,
     );
-    if (s.after.updateAgentUnknown) {
-      out.push(
-        "The update agent's restart signal is unknown: Windows does not " +
-          "give it to a remote session. The other restart signals are " +
-          "shown above.\n",
-      );
-    }
+    if (s.after.updateAgentUnknown) out.push(AGENT_UNKNOWN);
     out.push(lines("Approved and still pending", s.after.leftApproved));
     out.push(lines("Other pending", s.after.otherPending));
     if (
@@ -414,6 +425,9 @@ export const report = {
       restartOk: restartSteps.length > 0 && restartSteps.every(ok),
       waitRan: waitSteps.length > 0,
       waitOk: waitSteps.length > 0 && waitSteps.every(ok),
+      waitAfterRestart:
+        mine.findLastIndex((s) => s.methodName === "waitHost" && ok(s)) >
+          mine.findLastIndex((s) => s.methodName === "restartHost"),
     };
     const before = beforeStep
       ? await readRecord(ctx, beforeStep.s, "updateScan", UpdateScanSchema)

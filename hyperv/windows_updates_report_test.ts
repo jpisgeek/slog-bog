@@ -447,6 +447,7 @@ const NO_RESTART: CleanInput = {
   restartOk: false,
   waitRan: false,
   waitOk: false,
+  waitAfterRestart: false,
   install: GOOD_INSTALL,
   after: GOOD_AFTER,
   restart: null,
@@ -459,6 +460,7 @@ const WITH_RESTART: CleanInput = {
   restartOk: true,
   waitRan: true,
   waitOk: true,
+  waitAfterRestart: true,
   restart: RESTART,
   boot: BOOT,
 };
@@ -569,7 +571,17 @@ Deno.test("clean: only the full good state is clean, every other input is not", 
       ...NO_RESTART,
       waitRan: true,
       waitOk: true,
+      waitAfterRestart: true,
       boot: BOOT,
+    }],
+    ["wait before the restart", { ...WITH_RESTART, waitAfterRestart: false }],
+    ["wait from another boot time", {
+      ...WITH_RESTART,
+      boot: { ...BOOT, sinceBootTime: "2026-12-22T09:00:00Z" },
+    }],
+    ["restart without a boot time", {
+      ...WITH_RESTART,
+      restart: { ...RESTART, lastBootTimeBefore: "not a time" },
     }],
     ["reboot required, restart missing", {
       ...WITH_RESTART,
@@ -610,4 +622,49 @@ Deno.test("an unknown update agent restart signal is shown in the report", async
   assertStringIncludes(out.markdown, "restart signal is unknown");
   // deno-lint-ignore no-explicit-any
   assertEquals((out.json as any).after.updateAgentUnknown, true);
+});
+
+Deno.test("a wait that ran before the restart does not make the run clean", async () => {
+  const restart = {
+    requestedAt: "t",
+    restartIssued: true,
+    vmStateKnown: true,
+    failure: null,
+    lastBootTimeBefore: "2026-12-23T09:00:00Z",
+    bootOrder: "windowsFirst",
+    vmsStopped: [],
+  };
+  const boot = {
+    checkedAt: "t",
+    sinceBootTime: "2026-12-23T09:00:00Z",
+    lastBootTime: "2026-12-23T10:32:00Z",
+    bootsSeen: 1,
+    osBuild: "26100.2",
+    stableSec: 180,
+  };
+  const install = { ...ONE, rebootRequired: true };
+  const good = [
+    step("updatesInstall", "updateInstall", install),
+    step("restartHost", "hostRestart", restart),
+    step("waitHost", "hostBoot", boot),
+    step("updatesScan", "updateScan", scan([], "26100.2")),
+  ];
+  // deno-lint-ignore no-explicit-any
+  assertEquals(((await run(good)).json as any).clean, true);
+  const reversed = [good[0], good[2], good[1], good[3]];
+  // deno-lint-ignore no-explicit-any
+  const j = (await run(reversed)).json as any;
+  assertEquals(j.clean, false);
+  assert(
+    j.reasons.includes(
+      "the wait did not follow the restart from its boot time",
+    ),
+  );
+});
+
+Deno.test("a scan-only report shows an unknown update agent signal", async () => {
+  const out = await run([
+    step("updatesScan", "updateScan", scan([upd(A, 1, "KB1")], "26100.1")),
+  ]);
+  assertStringIncludes(out.markdown, "restart signal is unknown");
 });

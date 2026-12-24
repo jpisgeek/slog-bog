@@ -3699,8 +3699,12 @@ function Get-HostState {
   $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
   # Windows refuses this COM object to a remote session (seen live over SSH):
   # null means unknown, never "no restart". The report shows it as unknown.
+  # A missing or non-boolean value is unknown too: never cast to false.
   $agent = $null
-  try { $agent = [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired } catch { $agent = $null }
+  try {
+    $value = (New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired
+    if ($value -is [bool]) { $agent = $value }
+  } catch { $agent = $null }
   [ordered]@{
     osBuild = '{0}.{1}' -f $cv.CurrentBuild, $cv.UBR
     lastBootTime = $os.LastBootUpTime.ToUniversalTime().ToString('o')
@@ -3775,13 +3779,16 @@ function Get-BootOrder {
     if (-not $fw.ReturnValue) { throw 'fwbootmgr' }
     $types = Invoke-CimMethod -InputObject $fw.Object -MethodName EnumerateElementTypes
     if (-not $types.ReturnValue) { throw 'types' }
+    # A missing list must not read as an empty one (no boot sequence, or an
+    # empty display order): each is checked before it is used.
+    if ($null -eq $types.Types) { throw 'types' }
     $display = Invoke-CimMethod -InputObject $fw.Object -MethodName GetElement -Arguments @{ Type = [uint32]0x24000001 }
-    if (-not $display.ReturnValue) { throw 'displayorder' }
+    if (-not $display.ReturnValue -or $null -eq $display.Element -or $null -eq $display.Element.Ids) { throw 'displayorder' }
     $order.displayOrder = @($display.Element.Ids | ForEach-Object { ([string]$_).ToLowerInvariant() })
     $order.bootSequence = @()
     if (@($types.Types) -contains [uint32]0x24000002) {
       $sequence = Invoke-CimMethod -InputObject $fw.Object -MethodName GetElement -Arguments @{ Type = [uint32]0x24000002 }
-      if (-not $sequence.ReturnValue) { throw 'bootsequence' }
+      if (-not $sequence.ReturnValue -or $null -eq $sequence.Element -or $null -eq $sequence.Element.Ids) { throw 'bootsequence' }
       $order.bootSequence = @($sequence.Element.Ids | ForEach-Object { ([string]$_).ToLowerInvariant() })
     }
   } catch { $order.error = 'unreadable' }
@@ -3835,6 +3842,8 @@ $session = New-Object -ComObject Microsoft.Update.Session
 $session.ClientApplicationID = 'swamp-hyperv'
 $search = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
 if ([int]$search.ResultCode -ne 2) { throw "hyperv-updates:search-failed" }
+# A missing collection is not an empty one: a loop over it runs zero times.
+if ($null -eq $search.Updates) { throw "hyperv-updates:search-failed" }
 # A cast turns a missing value into 0, '' or false (a missing reboot
 # behaviour would read as 'never'), so each field is checked before its cast.
 function Get-Required($value) {
@@ -3849,7 +3858,8 @@ $updates = @(foreach ($u in $search.Updates) {
     updateId = ([string](Get-Required $u.Identity.UpdateID)).ToLowerInvariant()
     revision = [int](Get-Required $u.Identity.RevisionNumber)
     title = [string](Get-Required $u.Title)
-    kbs = @(foreach ($k in $u.KBArticleIDs) { 'KB' + [string]$k })
+    # The collection must exist; it can be empty (an update with no KB).
+    kbs = @(foreach ($k in (Get-Required $u.KBArticleIDs)) { 'KB' + [string](Get-Required $k) })
     severity = $severity
     rebootBehavior = [int](Get-Required (Get-Required $u.InstallationBehavior).RebootBehavior)
     eulaAccepted = [bool](Get-Required $u.EulaAccepted)
@@ -4047,8 +4057,12 @@ try {
   $session.ClientApplicationID = 'swamp-hyperv'
   $search = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
   if ([int]$search.ResultCode -ne 2) { throw 'search' }
+  # A missing collection would leave every approved update notOffered.
+  if ($null -eq $search.Updates) { throw 'search' }
   $selected = New-Object -ComObject Microsoft.Update.UpdateColl
   foreach ($u in $search.Updates) {
+    # A missing ID would read as '' and skip a possibly approved update.
+    if ($null -eq $u.Identity -or $null -eq $u.Identity.UpdateID) { throw 'identity' }
     $id = ([string]$u.Identity.UpdateID).ToLowerInvariant()
     if (-not $items.Contains($id)) { continue }
     $item = $items[$id]
