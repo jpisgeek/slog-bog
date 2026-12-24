@@ -1086,6 +1086,8 @@ export const DELETE_REFUSALS = [
   "shared-disk",
   "disk-attached-twice",
   "disk-identity-unreadable",
+  "disk-path-case-sensitive",
+  "case-sensitivity-unreadable",
   "pre-check-failed",
   "remove-vm-failed",
 ] as const;
@@ -1133,7 +1135,7 @@ export function classifyRemote(stderr: string): string {
     [/VM already exists/i, "vm-already-exists"],
     [/disk is attached|image is attached/i, "disk-attached"],
     [/file identity unreadable/i, "disk-identity-unreadable"],
-    [/output folder is case-sensitive/i, "output-folder-case-sensitive"],
+    [/path is under a case-sensitive folder/i, "path-case-sensitive"],
     [/case sensitivity unreadable/i, "case-sensitivity-unreadable"],
     [
       /host key verification failed|remote host identification/i,
@@ -1814,7 +1816,8 @@ async function vmState(
   const ps = `
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
-$hits = @(Get-VM -ErrorAction Stop | Where-Object { [string]::Equals($_.Name, ${name}, [StringComparison]::OrdinalIgnoreCase) })
+${PsText}
+$hits = @(Get-VM -ErrorAction Stop | Where-Object { Test-SameName $_.Name ${name} })
 if ($hits.Count -gt 1) {
   throw "expected at most one VM matching the given name, found $($hits.Count)"
 }
@@ -1898,6 +1901,30 @@ export function psQuote(v: string): string {
 }
 
 /**
+ * The one rule for comparing text in PowerShell. -eq, -ceq, -in, -like,
+ * switch and the rest compare linguistically: they can call two different
+ * strings equal (an ignorable character such as a soft hyphen, an
+ * expansion such as ss and U+00DF). These helpers compare code units
+ * ordinally. A null on either side is never equal. A unit test fails on any
+ * other text comparison in the generated scripts (hyperv_ps_rules_test.ts).
+ */
+export const PsText = String.raw`
+function Test-SameText($a, $b) {
+  if ($null -eq $a -or $null -eq $b) { return $false }
+  return [string]::Equals([string]$a, [string]$b, [StringComparison]::Ordinal)
+}
+function Test-SameName($a, $b) {
+  # Ignoring case one code unit at a time, as Windows and Hyper-V compare names.
+  if ($null -eq $a -or $null -eq $b) { return $false }
+  return [string]::Equals([string]$a, [string]$b, [StringComparison]::OrdinalIgnoreCase)
+}
+function Test-TextIn($a, $list) {
+  foreach ($x in @($list)) { if (Test-SameText $a $x) { return $true } }
+  return $false
+}
+`;
+
+/**
  * PowerShell that resolves a VM name to exactly one machine, or refuses.
  *
  * Hyper-V matches names case-insensitively, so a host can legitimately hold
@@ -1909,9 +1936,14 @@ export function psQuote(v: string): string {
  * name a second time and inviting the host to resolve it again, differently.
  */
 function resolveOneVm(vmName: string): string {
+  // Every VM is listed (an error stops the script) and matched with the one
+  // ordinal rule; Get-VM -Name with suppressed errors could miss VMs.
   return `$ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
-$hits = @(Get-VM -Name ${psQuote(vmName)} -ErrorAction SilentlyContinue)
+${PsText}
+$hits = @(Get-VM -ErrorAction Stop | Where-Object { Test-SameName $_.Name ${
+    psQuote(vmName)
+  } })
 if ($hits.Count -ne 1) {
   throw "expected exactly one VM matching the given name, found $($hits.Count)"
 }
@@ -1924,8 +1956,8 @@ $vm = $hits[0]`;
  * differ only in case both match and the script refuses. The caller then acts
  * only on `$vm` or its immutable `$vm.Id`, never on the name again.
  */
-export const RESOLVE_ONE_VM_FROM_DATA = String
-  .raw`$hits = @(Get-VM -ErrorAction Stop | Where-Object { [string]::Equals($_.Name, [string]$Data.vmName, [StringComparison]::OrdinalIgnoreCase) })
+export const RESOLVE_ONE_VM_FROM_DATA = PsText + String
+  .raw`$hits = @(Get-VM -ErrorAction Stop | Where-Object { Test-SameName $_.Name $Data.vmName })
 if ($hits.Count -ne 1) {
   throw "expected exactly one VM matching the given name, found $($hits.Count)"
 }
@@ -2119,9 +2151,9 @@ async function checkpoint(
 # That keeps the earlier requirement -- a suppressed error must never read as
 # "no duplicate" -- without manufacturing the failure it was guarding against.
 $all = @(Get-VMSnapshot -VM $vm)
-$existing = @($all | Where-Object { [string]::Equals($_.Name, ${
+$existing = @($all | Where-Object { Test-SameName $_.Name ${
       psQuote(args.name)
-    }, [StringComparison]::OrdinalIgnoreCase) })
+    } })
 if ($existing.Count -ne 0) {
   throw "a checkpoint with that name already exists on this VM"
 }
@@ -2179,9 +2211,7 @@ async function restoreCheckpoint(
 # could appear, and Restore-VMSnapshot would then roll back to whichever it
 # matched -- discarding a different span of work than was acknowledged.
 $all = @(Get-VMSnapshot -VM $vm)
-$snaps = @($all | Where-Object { [string]::Equals($_.Name, ${
-      psQuote(args.name)
-    }, [StringComparison]::OrdinalIgnoreCase) })
+$snaps = @($all | Where-Object { Test-SameName $_.Name ${psQuote(args.name)} })
 if ($snaps.Count -ne 1) {
   throw "expected exactly one checkpoint matching the given name, found $($snaps.Count)"
 }
@@ -2227,9 +2257,7 @@ async function removeCheckpoint(
     `${resolveOneVm(args.vmName)}
 # Same reason as restore: the check and the deletion have to be one operation.
 $all = @(Get-VMSnapshot -VM $vm)
-$snaps = @($all | Where-Object { [string]::Equals($_.Name, ${
-      psQuote(args.name)
-    }, [StringComparison]::OrdinalIgnoreCase) })
+$snaps = @($all | Where-Object { Test-SameName $_.Name ${psQuote(args.name)} })
 if ($snaps.Count -ne 1) {
   throw "expected exactly one checkpoint matching the given name, found $($snaps.Count)"
 }
@@ -2390,6 +2418,27 @@ function Get-FolderCaseSensitive([string]$folder) {
 `;
 
 /**
+ * The one rule for paths this model takes, stores or compares: refuse a path
+ * under a case-sensitive folder at any existing level up to the drive root.
+ * Windows compares names without case everywhere else, and so do this
+ * model's IDs and path checks; in a case-sensitive folder, A and a are two
+ * different names, so every later compare would be wrong. A level not yet
+ * made inherits from the folder above it, which is checked. A failed read
+ * refuses. Needs PathPresence, PsText, FileIdentity and FolderCase.
+ */
+export const CasePath = String.raw`
+function Assert-CaseInsensitivePath([string]$path) {
+  $cur = [IO.Path]::GetFullPath($path)
+  while ($cur) {
+    if ((Test-Present $cur) -and (Get-Item -LiteralPath $cur -Force).PSIsContainer) {
+      if (Get-FolderCaseSensitive $cur) { throw 'path is under a case-sensitive folder' }
+    }
+    $cur = [IO.Path]::GetDirectoryName($cur)
+  }
+}
+`;
+
+/**
  * The one rule for walking a disk chain: the disk, then each parent behind
  * it, as { path, id } with id the file identity. The walk ends only when a
  * disk has no parent: parent and child are never compared as text (a
@@ -2407,8 +2456,12 @@ function Get-DiskChain([string]$path) {
     if (-not $seen.Add($id)) { throw 'disk chain is cyclic' }
     $chain += [pscustomobject]@{ path = $cur; id = $id }
     if ($chain.Count -gt 32) { throw 'disk chain too deep' }
-    $vhd = $null
-    try { $vhd = Get-VHD -Path $cur -ErrorAction Stop } catch { throw 'disk chain unreadable' }
+    $found = $null
+    try { $found = @(Get-VHD -Path $cur -ErrorAction Stop) } catch { throw 'disk chain unreadable' }
+    # Exactly one disk with a ParentPath property: an empty answer is not
+    # "no parent".
+    if ($found.Count -ne 1 -or $null -eq $found[0].PSObject.Properties['ParentPath']) { throw 'disk chain unreadable' }
+    $vhd = $found[0]
     if ([string]::IsNullOrEmpty([string]$vhd.ParentPath)) { break }
     $cur = [string]$vhd.ParentPath
   }
@@ -2450,8 +2503,8 @@ function Get-VmDrivePaths($vm) {
 
 // This walk uses the same drive rule, depth bound and fail-closed semantics
 // as delete.
-const FindAttachedDisk = PathPresence + VmDrivePaths + FileIdentity +
-  DiskChain + String.raw`
+const FindAttachedDisk = PathPresence + PsText + VmDrivePaths + FileIdentity +
+  FolderCase + CasePath + DiskChain + String.raw`
 function Find-AttachedDisk([string]$path) {
   # Compared by file identity, not path text (see Get-FileIdentity).
   $target = Get-FileIdentity $path
@@ -2461,7 +2514,7 @@ function Find-AttachedDisk([string]$path) {
       if (-not $drivePath) { continue }
       foreach ($link in (Get-DiskChain $drivePath)) {
         # Identities are fixed hex text: an ordinal compare.
-        if ($link.id -ceq $target) { return $vm.Name }
+        if (Test-SameText $link.id $target) { return $vm.Name }
       }
     }
   }
@@ -2480,6 +2533,7 @@ async function deleteDisk(
     script: `${FindAttachedDisk}
 $path = $Data.path
 if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'disk is missing' }
+Assert-CaseInsensitivePath $path
 $disk = Get-VHD -Path $path
 if ($disk.Attached -or (Find-AttachedDisk $path)) { throw 'disk is attached' }
 if ($disk.VhdType -ne 'Differencing' -and -not $Data.allowBaseDisk) { throw 'base disk refused' }
@@ -2522,7 +2576,7 @@ async function buildWindowsImage(
   const prior = z.object(ImageFields).safeParse(await ctx.readResource?.(id));
   const request = {
     data: { ...args, prior: prior.success ? prior.data : null },
-    script: FindAttachedDisk + FolderCase + String.raw`
+    script: FindAttachedDisk + String.raw`
 $ProgressPreference = 'SilentlyContinue'
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $iso = Get-Item -LiteralPath $Data.isoPath
@@ -2531,22 +2585,18 @@ $output = $Data.outputPath
 # hold Base.vhdx and base.vhdx, which would share one ID, so it is refused
 # before anything is read or written. A folder not yet made inherits the
 # setting of the nearest folder above it, so that one is checked.
-$caseFolder = Split-Path -Parent $output
-while ($caseFolder -and -not (Test-Present $caseFolder)) {
-  $caseFolder = Split-Path -Parent $caseFolder
-}
-if (-not $caseFolder) { throw 'case sensitivity unreadable' }
-if (Get-FolderCaseSensitive $caseFolder) { throw 'output folder is case-sensitive' }
+Assert-CaseInsensitivePath $output
+Assert-CaseInsensitivePath $Data.isoPath
 $stamp = $iso.LastWriteTimeUtc.ToString('o')
 $exists = Test-Present $output
 $prior = $Data.prior
 if ($exists -and -not $Data.rebuild) {
-  # Ordinal, case-insensitive: the prior record was found by the image ID,
-  # which folds case; a linguistic -eq could match a different spelling.
-  if ($prior -and [string]::Equals([string]$prior.path, $output, [StringComparison]::OrdinalIgnoreCase) -and
-      [string]::Equals([string]$prior.isoPath, [string]$Data.isoPath, [StringComparison]::OrdinalIgnoreCase) -and
-      $prior.isoLength -eq $iso.Length -and $prior.isoLastWriteTime -ceq $stamp -and
-      $prior.edition -ceq $Data.edition -and $prior.sizeGb -eq $Data.sizeGb -and
+  # Ignoring case, as the image ID does (the paths are not under a
+  # case-sensitive folder: checked above).
+  if ($prior -and (Test-SameName $prior.path $output) -and
+      (Test-SameName $prior.isoPath $Data.isoPath) -and
+      $prior.isoLength -eq $iso.Length -and (Test-SameText $prior.isoLastWriteTime $stamp) -and
+      (Test-SameText $prior.edition $Data.edition) -and $prior.sizeGb -eq $Data.sizeGb -and
       (Get-VHD -Path $output).Size -eq ($Data.sizeGb * 1GB)) {
     $prior | ConvertTo-Json -Compress
     return
@@ -2579,7 +2629,7 @@ try {
     }
     $stage = 'select-edition'
     $editions = @(Get-WindowsImage -ImagePath $source)
-    $matching = @($editions | Where-Object { $_.ImageName -ceq $Data.edition })
+    $matching = @($editions | Where-Object { Test-SameText $_.ImageName $Data.edition })
     if ($matching.Count -ne 1) {
       @{ editions = @($editions | ForEach-Object { $_.ImageName }) } | ConvertTo-Json -Compress
       return
@@ -2750,16 +2800,19 @@ export function createVmRequest(input: unknown): StdinRequest {
  * Create the VM and its disk, writing any first-boot files into the disk.
  * On failure it removes what it created and rethrows.
  */
-const CreateVmScript = PathPresence + String.raw`
+const CreateVmScript = PathPresence + PsText + FileIdentity + FolderCase +
+  CasePath + String.raw`
 $ProgressPreference = 'SilentlyContinue'
 $name = $Data.vmName
-if (Get-VM | Where-Object { $_.Name -eq $name }) { throw 'VM already exists' }
-if (@(Get-VMSwitch | Where-Object { [string]::Equals($_.Name, [string]$Data.switchName, [StringComparison]::OrdinalIgnoreCase) }).Count -ne 1) {
+if (@(Get-VM -ErrorAction Stop | Where-Object { Test-SameName $_.Name $name }).Count -ne 0) { throw 'VM already exists' }
+if (@(Get-VMSwitch -ErrorAction Stop | Where-Object { Test-SameName $_.Name $Data.switchName }).Count -ne 1) {
   throw 'switch does not exist'
 }
 $root = (Get-VMHost).VirtualMachinePath
-if ($name -match '[\\/:<>|"?*]' -or $name.EndsWith('.')) { throw 'VM name is not a safe directory component' }
+if ($name -match '[\\/:<>|"?*]' -or $name.EndsWith('.', [StringComparison]::Ordinal)) { throw 'VM name is not a safe directory component' }
 $folder = Join-Path $root $name
+Assert-CaseInsensitivePath $folder
+Assert-CaseInsensitivePath $Data.baseImage
 if (Test-Present $folder) { throw 'VM folder already exists' }
 $diskPath = Join-Path $folder 'system.vhdx'
 $parentPath = $null
@@ -2769,7 +2822,7 @@ $vm = $null
 try {
   New-Item -Path $folder -ItemType Directory | Out-Null
   $folderCreated = $true
-  if ($Data.diskMode -eq 'differencing') {
+  if (Test-SameText $Data.diskMode 'differencing') {
     New-VHD -Path $diskPath -ParentPath $Data.baseImage -Differencing | Out-Null
     $parentPath = (Get-VHD -Path $diskPath).ParentPath
   } else {
@@ -2967,9 +3020,9 @@ try {
     foreach ($item in @($exchange.GuestExchangeItems)) {
       try {
         $props = ([xml]$item).INSTANCE.PROPERTY
-        $itemName = ($props | Where-Object { $_.NAME -ceq 'Name' }).VALUE
-        $itemData = ($props | Where-Object { $_.NAME -ceq 'Data' }).VALUE
-        if ($itemName -ceq $Data.kvpName -and $itemData -ceq $Data.nonce) { $seen = $true }
+        $itemName = ($props | Where-Object { Test-SameText $_.NAME 'Name' }).VALUE
+        $itemData = ($props | Where-Object { Test-SameText $_.NAME 'Data' }).VALUE
+        if ((Test-SameText $itemName $Data.kvpName) -and (Test-SameText $itemData $Data.nonce)) { $seen = $true }
       } catch { }
     }
     if (-not $seen) { Start-Sleep -Seconds 5 }
@@ -2982,9 +3035,9 @@ try {
   $loggedIn = $false
   while (-not $loggedIn -and $timer.Elapsed.TotalSeconds -lt $Data.timeoutSec) {
     $attempt = Invoke-Guest $otp { $true } @()
-    if ($attempt.kind -eq 'ok') { $loggedIn = $true; break }
+    if (Test-SameText $attempt.kind 'ok') { $loggedIn = $true; break }
     $failures++
-    if ($attempt.kind -eq 'auth') { $authFailures++ }
+    if (Test-SameText $attempt.kind 'auth') { $authFailures++ }
     if ($authFailures -ge $Data.authFailureCap -or $failures -ge $Data.logonAttemptCap) {
       $stage = 'auth-cap'; throw 'stage'
     }
@@ -3005,12 +3058,12 @@ try {
     Set-LocalUser -SID $admin[0].SID -Password $pw
     $true
   } @($current.Password)
-  if ($set.kind -ne 'ok') { throw 'stage' }
+  if (-not (Test-SameText $set.kind 'ok')) { throw 'stage' }
   $stage = 'prove'
   $probe = Invoke-Guest $otp { $true } @()
-  if ($probe.kind -ne 'auth') { throw 'stage' }
+  if (-not (Test-SameText $probe.kind 'auth')) { throw 'stage' }
   $check = Invoke-Guest $current { $true } @()
-  if ($check.kind -ne 'ok') { throw 'stage' }
+  if (-not (Test-SameText $check.kind 'ok')) { throw 'stage' }
   $rotated = $true
   $stage = 'setup-complete'
   $done = $false
@@ -3024,10 +3077,10 @@ try {
       $gone = $false
       try { $null = Get-Item -LiteralPath (Join-Path $scripts 'SetupComplete.ps1') -Force -ErrorAction Stop }
       catch [System.Management.Automation.ItemNotFoundException] { $gone = $true }
-      (Test-Path -LiteralPath $path) -and ([IO.File]::ReadAllText($path) -ceq $nonce) -and $gone
+      (Test-Path -LiteralPath $path) -and [string]::Equals([IO.File]::ReadAllText($path), [string]$nonce, [StringComparison]::Ordinal) -and $gone
     } @($Data.nonce, $Data.doneMarker)
-    if ($state.kind -eq 'auth') { throw 'stage' }
-    if ($state.kind -eq 'ok' -and ($state.value | Select-Object -Last 1) -eq $true) { $done = $true }
+    if (Test-SameText $state.kind 'auth') { throw 'stage' }
+    if ((Test-SameText $state.kind 'ok') -and ($state.value | Select-Object -Last 1) -eq $true) { $done = $true }
     else { Start-Sleep -Seconds 5 }
   }
   if (-not $done) { throw 'stage' }
@@ -3043,7 +3096,7 @@ try {
       # A search that fails must not read as "nothing left": it stops here
       # and the cleanup stays 'disk-left'.
       $left = @(Get-ChildItem -LiteralPath $folder -Recurse -Force -ErrorAction Stop |
-        Where-Object { $_.Extension -in '.vhdx', '.avhdx' })
+        Where-Object { (Test-SameName $_.Extension '.vhdx') -or (Test-SameName $_.Extension '.avhdx') })
       if ($left.Count -eq 0) {
         $cleanup = 'removed'
         if (@([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0) { [IO.Directory]::Delete($folder, $false) }
@@ -3223,11 +3276,11 @@ $condition = 'heartbeat'
 while ($timer.Elapsed.TotalSeconds -lt $Data.timeoutSec) {
   $vm = Get-VM -Id $vmId
   $heartbeat = [string]$vm.Heartbeat
-  if ($heartbeat -cin $Data.failedHeartbeats) {
+  if (Test-TextIn $heartbeat $Data.failedHeartbeats) {
     @{ heartbeat = $heartbeat; failed = $true } | ConvertTo-Json -Compress
     return
   }
-  if ($heartbeat -cin $Data.readyHeartbeats) {
+  if (Test-TextIn $heartbeat $Data.readyHeartbeats) {
     $condition = 'ipv4'
     $ip = @(Get-VMNetworkAdapter -VM $vm | ForEach-Object { $_.IPAddresses } |
       Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$' -and $_ -notmatch '^(169\.254|127\.|0\.)' } |
@@ -3377,7 +3430,7 @@ $allowForce = ${args.confirmForcePowerOff ? "$true" : "$false"}
 $allowBase = ${args.allowBaseDisk ? "$true" : "$false"}
 ${
     args.deleteDisks
-      ? `${PathPresence}${VmDrivePaths}${FileIdentity}${DiskChain}
+      ? `${PathPresence}${VmDrivePaths}${FileIdentity}${FolderCase}${CasePath}${DiskChain}
 # Disks are compared by file identity in every check below. A failure to read
 # one is a refusal, never "not shared".
 function Get-DiskIdentity([string]$p) {
@@ -3387,9 +3440,9 @@ function Get-DiskIdentity([string]$p) {
 function Get-DeleteChain([string]$p) {
   try { return ,(Get-DiskChain $p) } catch {
     $why = [string]$_.Exception.Message
-    if ($why -ceq 'disk chain too deep') { throw "hyperv-delete:disk-chain-too-deep" }
-    if ($why -ceq 'disk chain is cyclic') { throw "hyperv-delete:disk-chain-cyclic" }
-    if ($why -ceq 'file identity unreadable') { throw "hyperv-delete:disk-identity-unreadable" }
+    if (Test-SameText $why 'disk chain too deep') { throw "hyperv-delete:disk-chain-too-deep" }
+    if (Test-SameText $why 'disk chain is cyclic') { throw "hyperv-delete:disk-chain-cyclic" }
+    if (Test-SameText $why 'file identity unreadable') { throw "hyperv-delete:disk-identity-unreadable" }
     throw "hyperv-delete:disk-chain-unreadable"
   }
 }
@@ -3421,15 +3474,23 @@ function Normalise-Path([string]$p) {
 function Test-OwnParent([string]$child, [string]$parent) {
   # Ordinal: a linguistic compare ignores characters such as a soft hyphen,
   # so another extension could pass as Hyper-V's own .avhdx.
-  if (-not [string]::Equals([System.IO.Path]::GetExtension($child), '.avhdx', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+  if (-not (Test-SameName ([System.IO.Path]::GetExtension($child)) '.avhdx')) { return $false }
+  # The same folder by file identity, not by path text.
   $childDir = [System.IO.Path]::GetDirectoryName((Normalise-Path $child))
   $parentDir = [System.IO.Path]::GetDirectoryName((Normalise-Path $parent))
-  return [string]::Equals($childDir, $parentDir, [StringComparison]::OrdinalIgnoreCase)
+  return (Test-SameText (Get-DiskIdentity $childDir) (Get-DiskIdentity $parentDir))
 }
 $disks = @()
 foreach ($attached in @(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop | Select-Object -ExpandProperty Path)) {
   if (-not $attached) { continue }
   $chain = Get-DeleteChain $attached
+  # Every own disk: not under a case-sensitive folder (one rule for paths).
+  foreach ($link in $chain) {
+    try { Assert-CaseInsensitivePath $link.path } catch {
+      if (Test-SameText ([string]$_.Exception.Message) 'path is under a case-sensitive folder') { throw "hyperv-delete:disk-path-case-sensitive" }
+      throw "hyperv-delete:case-sensitivity-unreadable"
+    }
+  }
   for ($i = 0; $i -lt $chain.Count; $i++) {
     # Judge each parent before it joins the set: a base disk never does.
     if ($i -gt 0 -and -not $allowBase -and -not (Test-OwnParent $chain[$i - 1].path $chain[$i].path)) {
@@ -3497,9 +3558,9 @@ foreach ($d in $disks) {
   $n = Get-DiskIdentity $d
   if (-not $selfSeen.Add($n)) { $selfDup += $n }
 }
-# Collapse only NOW, after the guard above has had a chance to see the
-# duplicates. The removal loop should then visit each file once.
-$disks = @($disks | Select-Object -Unique)
+# No collapse is needed: the guard above refuses any file seen twice (by
+# identity, so two spellings of one file too), so each disk is in the list
+# once.
 # Each disk's identity, read now: after Remove-VM a file Hyper-V cleaned up
 # is gone and has no identity to read.
 $diskIds = @($disks | ForEach-Object { Get-DiskIdentity $_ })
@@ -3521,7 +3582,7 @@ $state = $vm.State.ToString()
 # where a VM starts in between -- and the old script then cut its power
 # regardless of what the caller had agreed to. The host makes this decision
 # with the state it has at that instant.
-if ($state -ne 'Off') {
+if (-not (Test-SameText $state 'Off')) {
   if (-not $allowForce) {
     throw "hyperv-delete:vm-running-unconfirmed"
   }
@@ -3530,7 +3591,7 @@ if ($state -ne 'Off') {
 } catch {
   $why = [string]$_.Exception.Message
   if ($why -match '^hyperv-delete:([a-z-]+)$') { throw $why }
-  if ($why -like 'expected exactly one VM*') { throw "hyperv-delete:vm-not-unique" }
+  if ($why.StartsWith('expected exactly one VM', [StringComparison]::Ordinal)) { throw "hyperv-delete:vm-not-unique" }
   throw "hyperv-delete:pre-check-failed"
 }
 try { Remove-VM -VM $vm -Force } catch { throw "hyperv-delete:remove-vm-failed" }
@@ -3937,7 +3998,7 @@ export function blockingVms(
 }
 
 /** PowerShell functions shared by the update and restart scripts. */
-export const UPDATE_FUNCTIONS = PathPresence + String.raw`
+export const UPDATE_FUNCTIONS = PathPresence + PsText + String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $WarningPreference = 'SilentlyContinue'
@@ -3970,7 +4031,7 @@ function Get-HostState {
   }
 }
 function Get-UpdateTasks {
-  @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -cmatch $ownName })
+  @(Get-ScheduledTask -ErrorAction Stop | Where-Object { (Test-SameText $_.TaskPath '\') -and $_.TaskName -cmatch $ownName })
 }
 function Get-UpdateFolders {
   @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -ErrorAction Stop | Where-Object { $_.Name -cmatch $ownName })
@@ -3993,7 +4054,7 @@ function Test-TaskActive($task) {
   # Only a known idle state is idle. Running, Queued, Unknown and anything
   # new count as active, so nothing is removed or restarted under them.
   $state = [string]$task.State
-  return -not ($state -ceq 'Ready' -or $state -ceq 'Disabled')
+  return -not ((Test-SameText $state 'Ready') -or (Test-SameText $state 'Disabled'))
 }
 $lockName = 'Global\swamp-hyperv-updates'
 function Enter-InstallLock {
@@ -4019,11 +4080,10 @@ function Test-InstallLocked {
 }
 function Get-BootOrder {
   $order = [ordered]@{ firmwareType = $null; displayOrder = $null; bootSequence = $null; error = $null }
-  switch ([string]$env:firmware_type) {
-    'UEFI' { $order.firmwareType = 2 }
-    'Legacy' { $order.firmwareType = 1 }
-    default { $order.error = 'unreadable'; return $order }
-  }
+  # Not a switch: switch compares like -eq.
+  if (Test-SameText $env:firmware_type 'UEFI') { $order.firmwareType = 2 }
+  elseif (Test-SameText $env:firmware_type 'Legacy') { $order.firmwareType = 1 }
+  else { $order.error = 'unreadable'; return $order }
   if ($order.firmwareType -ne 2) { return $order }
   try {
     $store = Invoke-CimMethod -Namespace root\wmi -ClassName BcdStore -MethodName OpenStore -Arguments @{ File = '' }
@@ -4298,9 +4358,12 @@ export function renderInstallTaskScript(
   ).join(", ");
   return String.raw`$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+` + PsText + String.raw`
 $folder = Join-Path $env:ProgramData '${taskName}'
 $approved = @(${approved})
-$items = [ordered]@{}
+# Keyed by update ID with an ordinal comparer: a PowerShell hashtable compares
+# keys linguistically, so another ID could find an approved entry.
+$items = New-Object System.Collections.Specialized.OrderedDictionary ([StringComparer]::Ordinal)
 foreach ($a in $approved) {
   $items[$a.id] = [ordered]@{ updateId = $a.id; revision = $a.rev; outcome = 'notOffered'; offeredRevision = $null; resultCode = $null; hresult = $null; rebootRequired = $false }
 }
@@ -4319,7 +4382,7 @@ try {
     $id = ([string]$u.Identity.UpdateID).ToLowerInvariant()
     if (-not $items.Contains($id)) { continue }
     $item = $items[$id]
-    if ($item.outcome -ne 'notOffered') { continue }
+    if (-not (Test-SameText $item.outcome 'notOffered')) { continue }
     # A cast turns a missing value into 0 or false: check before each cast.
     if ($null -eq $u.Identity.RevisionNumber) { throw 'revision' }
     $item.offeredRevision = [int]$u.Identity.RevisionNumber
@@ -4387,12 +4450,12 @@ function Test-WorkFolderAcl([string]$path) {
   if (-not $acl.AreAccessRulesProtected) { return $false }
   $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
   if (@($rules | Where-Object { [string]$_.AccessControlType -ne 'Allow' }).Count -ne 0) { return $false }
-  return ((Get-GrantedSids $path) -join ',') -ceq 'S-1-5-18,S-1-5-32-544'
+  return (Test-SameText ((Get-GrantedSids $path) -join ',') 'S-1-5-18,S-1-5-32-544')
 }
 function Remove-WorkFolder([string]$path) {
   if (-not (Test-WorkFolderAcl $path)) { throw "hyperv-updates:leftover-untrusted" }
   foreach ($f in @(Get-ChildItem -LiteralPath $path -Force)) {
-    if ($f.PSIsContainer -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($f.Name -cnotin @('result.json', 'result.tmp'))) {
+    if ($f.PSIsContainer -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (-not (Test-TextIn $f.Name @('result.json', 'result.tmp')))) {
       throw "hyperv-updates:leftover-untrusted"
     }
     Remove-Item -LiteralPath $f.FullName -Force
@@ -4836,23 +4899,23 @@ $installLock = Enter-InstallLock
 if (Test-Present ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
 $order = Get-BootOrder
 if ($order.error) { throw "hyperv-updates:boot-order-unreadable" }
-if ([string]$order.firmwareType -cne [string]$Data.firmwareType -or
-    (@($order.displayOrder) -join ',') -cne $Data.displayOrder -or
-    (@($order.bootSequence) -join ',') -cne $Data.bootSequence) {
+if (-not (Test-SameText ([string]$order.firmwareType) $Data.firmwareType) -or
+    -not (Test-SameText (@($order.displayOrder) -join ',') $Data.displayOrder) -or
+    -not (Test-SameText (@($order.bootSequence) -join ',') $Data.bootSequence)) {
   throw "hyperv-updates:boot-order-changed"
 }
 if (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0) { throw "hyperv-updates:install-running" }
 $named = @($Data.shutdownVms)
 $all = @(Get-VM -ErrorAction Stop)
 foreach ($n in $named) {
-  if (@($all | Where-Object { [string]::Equals($_.Name, [string]$n, [StringComparison]::OrdinalIgnoreCase) }).Count -ne 1) { throw "hyperv-updates:vm-not-unique" }
+  if (@($all | Where-Object { Test-SameName $_.Name $n }).Count -ne 1) { throw "hyperv-updates:vm-not-unique" }
 }
 $toStop = @()
 foreach ($vm in $all) {
   $state = $vm.State.ToString()
-  if ($state -ceq 'Off' -or $state -ceq 'Saved') { continue }
-  $isNamed = @($named | Where-Object { [string]::Equals([string]$_, $vm.Name, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
-  if (-not $isNamed -or $state -cne 'Running') { throw "hyperv-updates:vm-not-off" }
+  if ((Test-SameText $state 'Off') -or (Test-SameText $state 'Saved')) { continue }
+  $isNamed = @($named | Where-Object { Test-SameName $_ $vm.Name }).Count -gt 0
+  if (-not $isNamed -or -not (Test-SameText $state 'Running')) { throw "hyperv-updates:vm-not-off" }
   $toStop += $vm
 }
 $stopped = @()
@@ -4865,7 +4928,7 @@ try {
   }
   foreach ($vm in @(Get-VM -ErrorAction Stop)) {
     $state = $vm.State.ToString()
-    if ($state -cne 'Off' -and $state -cne 'Saved') { throw "hyperv-updates:vm-stop-failed" }
+    if (-not (Test-SameText $state 'Off') -and -not (Test-SameText $state 'Saved')) { throw "hyperv-updates:vm-stop-failed" }
   }
   if (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0) { throw "hyperv-updates:install-running" }
   $before = (Get-HostState).lastBootTime
@@ -4893,7 +4956,7 @@ try {
   try {
     $off = @(foreach ($vm in $toStop) {
       $s = (Get-VM -Id $vm.Id -ErrorAction Stop).State.ToString()
-      if ($s -ceq 'Off' -or $s -ceq 'Saved') { [string]$vm.Name }
+      if ((Test-SameText $s 'Off') -or (Test-SameText $s 'Saved')) { [string]$vm.Name }
     })
   } catch { $off = $stopped; $stateKnown = $false }
   $reply = [ordered]@{ restartIssued = $false; failure = $failure; vmsStopped = @($off); vmStateKnown = $stateKnown }

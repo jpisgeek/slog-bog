@@ -252,7 +252,7 @@ Deno.test("no logon is attempted before the guest's setup signal", () => {
   const signal = script.indexOf("GuestExchangeItems");
   const firstLogon = script.indexOf("Invoke-Guest $otp");
   assert(signal > 0 && signal < firstLogon);
-  assertStringIncludes(script, "$itemData -ceq $Data.nonce");
+  assertStringIncludes(script, "(Test-SameText $itemData $Data.nonce)");
   assertStringIncludes(script, "-ResultClassName Msvm_KvpExchangeComponent");
 });
 
@@ -280,9 +280,9 @@ Deno.test("every failed attempt counts, so the cap holds in any language", () =>
   );
   // The total counter rises on every non-ok attempt, before any branching
   // on how the error was classified.
-  const ok = login.indexOf("if ($attempt.kind -eq 'ok')");
+  const ok = login.indexOf("if (Test-SameText $attempt.kind 'ok')");
   const count = login.indexOf("$failures++");
-  const classify = login.indexOf("if ($attempt.kind -eq 'auth')");
+  const classify = login.indexOf("if (Test-SameText $attempt.kind 'auth')");
   assert(ok < count && count < classify);
   assertStringIncludes(login, "$failures -ge $Data.logonAttemptCap");
 });
@@ -325,7 +325,7 @@ Deno.test("the rejection proof is exactly one attempt and gates rotated", () => 
   const prove = between(script, "$stage = 'prove'", "$rotated = $true");
   assertEquals(prove.split("Invoke-Guest $otp").length - 1, 1);
   assertFalse(/\bwhile\b|\bfor(each)?\b/.test(prove), "no loop in the proof");
-  assertStringIncludes(prove, "$probe.kind -ne 'auth'");
+  assertStringIncludes(prove, "-not (Test-SameText $probe.kind 'auth')");
   // Rotation is recorded only after the proof, and before setup-complete.
   assert(
     script.indexOf("$rotated = $true") <
@@ -342,7 +342,10 @@ Deno.test("a failure before rotation removes the VM and its disk", () => {
   // Remove-VM leaves disks; the disk is removed explicitly, and "removed" is
   // claimed only when no virtual disk is left in the VM's folder.
   assertStringIncludes(cleanup, "Remove-Item -LiteralPath $diskPath");
-  assertStringIncludes(cleanup, "'.vhdx', '.avhdx'");
+  assertStringIncludes(
+    cleanup,
+    "(Test-SameName $_.Extension '.vhdx') -or (Test-SameName $_.Extension '.avhdx')",
+  );
   assert(
     cleanup.indexOf("'.avhdx'") < cleanup.indexOf("$cleanup = 'removed'"),
   );
@@ -376,22 +379,22 @@ Deno.test("every name-taking script resolves exactly one VM, case-insensitively"
   // No script hands Hyper-V a name to resolve on its own: -VMName and
   // Get-VM -Name both match case-insensitively and may pick several VMs.
   assertFalse(src.includes("-VMName"), "a script targets a VM by name");
-  // Get-VM -Name appears only in resolveOneVm (comments aside), which counts
-  // every match.
+  // No script asks Get-VM -Name: every lookup lists all VMs (an error stops
+  // it) and matches with the one ordinal rule, then counts the matches.
   const code = src.split("\n").filter((l) => !/^\s*(#|\/\/|\*)/.test(l));
   assertEquals(
     code.filter((l) => l.includes("Get-VM -Name")).length,
-    1,
-    "Get-VM -Name outside the guard",
+    0,
+    "Get-VM -Name in a script",
   );
-  assertMatch(
+  assertStringIncludes(
     src,
-    /\$hits = @\(Get-VM -Name \$\{psQuote\(vmName\)\} -ErrorAction SilentlyContinue\)\nif \(\$hits\.Count -ne 1\)/,
+    "$hits = @(Get-VM -ErrorAction Stop | Where-Object { Test-SameName $_.Name ${\n    psQuote(vmName)\n  } })\nif ($hits.Count -ne 1)",
   );
   // Scripts reading the name from $Data use the shared guard, then the Id.
   assertStringIncludes(
     RESOLVE_ONE_VM_FROM_DATA,
-    "Where-Object { [string]::Equals($_.Name, [string]$Data.vmName, [StringComparison]::OrdinalIgnoreCase) }",
+    "Where-Object { Test-SameName $_.Name $Data.vmName }",
   );
   assertStringIncludes(RESOLVE_ONE_VM_FROM_DATA, "if ($hits.Count -ne 1)");
   const exec = guestExecRequest({
@@ -411,13 +414,13 @@ Deno.test("every name-taking script resolves exactly one VM, case-insensitively"
   const { script } = provisionWindowsRequest(ARGS, OTP, NONCE);
   assertStringIncludes(
     script,
-    "if (Get-VM | Where-Object { $_.Name -eq $name })",
+    "if (@(Get-VM -ErrorAction Stop | Where-Object { Test-SameName $_.Name $name }).Count -ne 0)",
   );
   assertFalse(/Invoke-Command -VMName/.test(script));
   // The state probe counts matches too, and refuses more than one.
   assertStringIncludes(
     src,
-    "$hits = @(Get-VM -ErrorAction Stop | Where-Object { [string]::Equals($_.Name, ${name}, [StringComparison]::OrdinalIgnoreCase) })\nif ($hits.Count -gt 1)",
+    "$hits = @(Get-VM -ErrorAction Stop | Where-Object { Test-SameName $_.Name ${name} })\nif ($hits.Count -gt 1)",
   );
 });
 

@@ -122,6 +122,12 @@ export type RunFacts = {
   waitAfterRestart: boolean;
   /** The last restart step ran after the install step. */
   restartAfterInstall: boolean;
+  /**
+   * Restart records (every restart step) and wait records (every successful
+   * wait step) that were missing or unreadable. The verdict reads the last
+   * of each; every one of them must still be readable.
+   */
+  unreadableRecords: number;
 };
 
 /** Everything the clean verdict reads. A null record is missing or unreadable. */
@@ -189,6 +195,9 @@ export function judgeClean(
       d.updateAgent === true || d.restartRequested
     ) why.push("a restart is pending");
     if (a.leftovers.length) why.push("an install task or folder is left");
+  }
+  if (i.unreadableRecords > 0) {
+    why.push("a restart or wait record is missing or unreadable");
   }
   if (i.restartRan && !i.restartOk) why.push("the restart failed");
   if (i.restartRan && i.restart === null) {
@@ -439,6 +448,7 @@ export const report = {
       waitOk: waitSteps.length > 0 && waitSteps.every(ok),
       restartAfterInstall: installAt >= 0 &&
         mine.findLastIndex((s) => s.methodName === "restartHost") > installAt,
+      unreadableRecords: 0,
       waitAfterRestart:
         mine.findLastIndex((s) => s.methodName === "waitHost" && ok(s)) >
           mine.findLastIndex((s) => s.methodName === "restartHost"),
@@ -454,15 +464,21 @@ export const report = {
     const install = installStep
       ? await readRecord(ctx, installStep, "updateInstall", UpdateInstallSchema)
       : null;
-    // A failed restart still writes its record when it stopped VMs.
-    const restartStep = restartSteps.at(-1);
-    const restart = restartStep
-      ? await readRecord(ctx, restartStep, "hostRestart", HostRestartSchema)
-      : null;
-    const bootStep = waitSteps.filter(ok).at(-1);
-    const boot = bootStep
-      ? await readRecord(ctx, bootStep, "hostBoot", HostBootSchema)
-      : null;
+    // Every restart record (a failed restart still writes one when it
+    // stopped VMs) and every successful wait's record is read; the last of
+    // each decides, and any that cannot be read counts against clean.
+    const restarts = [];
+    for (const s of restartSteps) {
+      restarts.push(await readRecord(ctx, s, "hostRestart", HostRestartSchema));
+    }
+    const boots = [];
+    for (const s of waitSteps.filter(ok)) {
+      boots.push(await readRecord(ctx, s, "hostBoot", HostBootSchema));
+    }
+    facts.unreadableRecords = [...restarts, ...boots].filter((r) => r === null)
+      .length;
+    const restart = restarts.at(-1) ?? null;
+    const boot = boots.at(-1) ?? null;
     const summary = summarise(before, install, after, restart, boot, facts);
     const markdown = render(summary) +
       (installs > 1

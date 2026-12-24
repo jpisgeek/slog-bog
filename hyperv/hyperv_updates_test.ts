@@ -140,7 +140,7 @@ Deno.test("boot order is read through the BCD WMI provider, not localised bcdedi
   // Only UEFI and Legacy are known; anything else is unreadable.
   assertStringIncludes(
     f,
-    "default { $order.error = 'unreadable'; return $order }",
+    "else { $order.error = 'unreadable'; return $order }",
   );
 });
 
@@ -400,7 +400,7 @@ Deno.test("the work folder is new and only SYSTEM and Administrators can use it"
   );
   assertStringIncludes(
     s,
-    "return ((Get-GrantedSids $path) -join ',') -ceq 'S-1-5-18,S-1-5-32-544'",
+    "return (Test-SameText ((Get-GrantedSids $path) -join ',') 'S-1-5-18,S-1-5-32-544')",
   );
 });
 
@@ -418,7 +418,10 @@ Deno.test("cleanup runs after a failure, never removes a running task, never rec
   assertStringIncludes(fin, "Remove-WorkFolder $folder");
   assertFalse(/-Recurse/.test(s));
   // Only the two known file names, and no link, are removed from a folder.
-  assertStringIncludes(s, "($f.Name -cnotin @('result.json', 'result.tmp'))");
+  assertStringIncludes(
+    s,
+    "(-not (Test-TextIn $f.Name @('result.json', 'result.tmp')))",
+  );
   assertStringIncludes(s, "[IO.FileAttributes]::ReparsePoint");
 });
 
@@ -827,7 +830,7 @@ Deno.test("the scan reads nothing inside a leftover folder", () => {
 Deno.test("only Ready or Disabled is idle; every other state counts as active", () => {
   assertStringIncludes(
     UPDATE_FUNCTIONS,
-    "return -not ($state -ceq 'Ready' -or $state -ceq 'Disabled')",
+    "return -not ((Test-SameText $state 'Ready') -or (Test-SameText $state 'Disabled'))",
   );
   for (const script of [InstallScript, RestartScript]) {
     assertFalse(/\.State -eq 'Running'/.test(code(script)));

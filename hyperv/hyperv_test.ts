@@ -1311,12 +1311,10 @@ Deno.test("disk deletion collects the chain, not just the attached leaf", async 
   assertStringIncludes(DiskChain, "ParentPath");
   // And the whole collection must precede the removal.
   assertEquals(at < src.indexOf("Remove-VM -VM $vm -Force"), true);
-  // Dedup must come AFTER the self-duplicate guard. Collapsing the list first
-  // made that guard structurally incapable of ever firing, since it would
-  // have been reading a list with the duplicates already removed.
-  const dedup = src.indexOf("Select-Object -Unique");
-  const dupGuard = src.indexOf("$selfDup += $n");
-  assertEquals(dedup > dupGuard && dupGuard > 0, true);
+  // No collapse: the self-duplicate guard (by identity) refuses any file
+  // seen twice, so there is nothing to deduplicate.
+  assertEquals(src.indexOf("$disks = @($disks | Select-Object -Unique)"), -1);
+  assert(src.indexOf("$selfDup += $n") > 0);
 });
 
 Deno.test("a pass-through disk is skipped, not treated as a broken chain", async () => {
@@ -1425,7 +1423,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
   });
   assertEquals(
     await sha256Hex(script),
-    "6dbf72de20aaeafa4ad9cbca69caa6787b7db119ba00dac3d06fce4ad28a6e91",
+    "ed0337f70401de3c468d6101b61742839fd585f948e367a36f08db6ddf83b2ce",
   );
 });
 
@@ -1464,7 +1462,7 @@ Deno.test("provisioning disk ownership checks walk current and checkpoint chains
   );
   assertStringIncludes(
     source,
-    "script: FindAttachedDisk + FolderCase + String.raw",
+    "script: FindAttachedDisk + String.raw",
   );
 });
 
@@ -1626,7 +1624,10 @@ Deno.test("Find-AttachedDisk compares file identities", async () => {
     "async function deleteDisk(",
   )[0];
   assertStringIncludes(walk, "$target = Get-FileIdentity $path");
-  assertStringIncludes(walk, "if ($link.id -ceq $target) { return $vm.Name }");
+  assertStringIncludes(
+    walk,
+    "if (Test-SameText $link.id $target) { return $vm.Name }",
+  );
   assertFalse(walk.includes("GetFullPath($cur) -eq $target"));
   assertEquals(
     classifyRemote("file identity unreadable"),
@@ -1638,10 +1639,9 @@ Deno.test("buildWindowsImage refuses a case-sensitive output folder before anyth
   const source = await Deno.readTextFile(
     new URL("./hyperv.ts", import.meta.url),
   );
-  const script =
-    source.split("script: FindAttachedDisk + FolderCase + String.raw")[1];
+  const script = source.split("script: FindAttachedDisk + String.raw")[1];
   const check = script.indexOf(
-    "if (Get-FolderCaseSensitive $caseFolder) { throw 'output folder is case-sensitive' }",
+    "Assert-CaseInsensitivePath $output\nAssert-CaseInsensitivePath $Data.isoPath",
   );
   assert(check > 0);
   assert(check < script.indexOf("$exists = Test-Present $output"));
@@ -1668,8 +1668,8 @@ Deno.test("buildWindowsImage refuses a case-sensitive output folder before anyth
     "[Runtime.InteropServices.Marshal]::GetLastWin32Error()",
   );
   assertEquals(
-    classifyRemote("output folder is case-sensitive"),
-    "output-folder-case-sensitive",
+    classifyRemote("path is under a case-sensitive folder"),
+    "path-case-sensitive",
   );
   assertEquals(
     classifyRemote("case sensitivity unreadable"),
@@ -1728,7 +1728,7 @@ Deno.test("no check reads a failed Test-Path as absent where absent is the good 
     const needle of [
       "if (Test-Present $path) { throw 'disk remains present' }",
       "$exists = Test-Present $output",
-      "while ($caseFolder -and -not (Test-Present $caseFolder)) {",
+      "Assert-CaseInsensitivePath $output",
       "if (Test-Present $folder) { throw 'VM folder already exists' }",
       "try { $present = Test-Present $d } catch { $present = $true }",
       "try { if (Test-Present $d) { $ok = $false } } catch { $ok = $false }",
@@ -1762,6 +1762,6 @@ Deno.test("names, extensions and IDs compare ordinal where a match acts", async 
   }
   assertStringIncludes(
     src,
-    "[string]::Equals([System.IO.Path]::GetExtension($child), '.avhdx', [StringComparison]::OrdinalIgnoreCase)",
+    "Test-SameName ([System.IO.Path]::GetExtension($child)) '.avhdx'",
   );
 });

@@ -375,17 +375,25 @@ holding host inventory, like the resources this model writes.
   already in NFC form (all plain ASCII ones included) keep their IDs. Image IDs
   fold case one character at a time, as Windows compares names: a path with a
   character whose lowercase is two characters or has another uppercase (U+0130,
-  the Kelvin sign) gets a new image ID; other image paths keep theirs. Because
-  image IDs fold case, `buildWindowsImage` refuses an output folder that is
-  case-sensitive (a per-folder Windows setting), where Base.vhdx and base.vhdx
-  could both exist (`output-folder-case-sensitive`). A folder not yet made is
-  judged by the nearest folder above it. Where Windows or the file system has no
-  such setting, the folder is not case-sensitive; any other failure to read it
-  refuses (`case-sensitivity-unreadable`). Its reply must name the requested
+  the Kelvin sign) gets a new image ID; other image paths keep theirs.
+- **No path under a case-sensitive folder.** Windows can make one folder
+  case-sensitive, so A and a are two names there. This model compares paths
+  without case (image IDs, the prior-image match, folder checks), so
+  `buildWindowsImage` (output and ISO), `deleteDisk`, `delete` with
+  `deleteDisks` (every disk in the VM's chain) and `createVm` and
+  `provisionWindows` (VM folder and base image) refuse a path with a
+  case-sensitive folder at any existing level up to the drive root
+  (`path-case-sensitive`, or `disk-path-case-sensitive` from `delete`). A level
+  not yet made inherits from the folder above it. Where Windows or the file
+  system has no such setting, a folder is not case-sensitive; any other failure
+  to read it refuses (`case-sensitivity-unreadable`). `delete` also compares a
+  checkpoint disk's folder with its parent's by file identity.
+- **`buildWindowsImage` checks its reply.** The reply must name the requested
   image (path and ISO path compared as the ID compares them, edition and size
-  exactly), or nothing is written (`buildWindowsImage target
-  mismatch`), as
-  `deleteDisk` already checked its reply.
+  exactly), or nothing is written (`buildWindowsImage
+  target mismatch`), as
+  `deleteDisk` already checked its reply. The edition is matched exactly, code
+  unit by code unit.
 - **A failed read no longer passes as "absent".** `Test-Path` answers false when
   it cannot read a path, so "is the disk gone?", "is a restart pending?" and
   "does this folder exist?" could take a failed read for the good answer. Those
@@ -394,12 +402,16 @@ holding host inventory, like the resources this model writes.
   restart marker of the update methods, the output and folder checks of
   `buildWindowsImage`, `createVm` and `updatesInstall`, and the end-of-setup
   check of `provisionWindows`.
-- **Names that pick a target compare ordinally.** PowerShell's `-eq` compares
-  text linguistically, so it matched spellings Windows keeps apart and ignored
-  characters such as a soft hyphen. The VM, checkpoint and switch lookups,
-  `restartHost`'s VM list and the check for Hyper-V's own `.avhdx` disks now
-  compare ordinally, ignoring case as Hyper-V does. Each still refuses unless
-  exactly one object matches.
+- **Text is compared ordinally, by one rule.** PowerShell's `-eq`, `-ceq`,
+  `-in`, `-like`, `switch` and hashtable keys compare text linguistically: on a
+  real host, `'cafe' -eq` the same word with a soft hyphen inside is true. Every
+  comparison of text from the host or the caller now goes through two helpers,
+  exact (`Test-SameText`) or ignoring case as Hyper-V does (`Test-SameName`),
+  and the approved update IDs sit in an ordinal dictionary. VM lookups list
+  every VM and stop on an error instead of asking `Get-VM -Name` with errors
+  suppressed. A unit test reads every generated script and fails on any other
+  text comparison, and on suppressed errors and empty catches, unless an
+  allowlist entry gives the reason it is safe.
 - **A sweep refuses same-named objects instead of keeping one.** Hyper-V allows
   two VMs, two virtual switches, or two checkpoints of one VM with the same
   name. They got one resource ID, so `discover` (or a checkpoint method's record
@@ -730,7 +742,8 @@ prefer this sequence:
 with a fixed verdict: `vm-not-unique`, `vm-running-unconfirmed`,
 `power-off-failed`, `disk-chain-too-deep`, `disk-chain-unreadable`,
 `disk-chain-cyclic`, `base-disk-in-chain`, `shared-disk`, `disk-attached-twice`,
-`disk-identity-unreadable`, or `pre-check-failed` for anything else.
+`disk-identity-unreadable`, `disk-path-case-sensitive`,
+`case-sensitivity-unreadable`, or `pre-check-failed` for anything else.
 `remove-vm-failed` means `Remove-VM` itself failed. Only the verdict leaves the
 host.
 

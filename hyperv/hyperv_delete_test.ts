@@ -11,6 +11,7 @@
  */
 import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
 import {
+  CasePath,
   classifyRemote,
   DELETE_REFUSALS,
   DeleteArgsSchema,
@@ -18,6 +19,7 @@ import {
   DiskDeleteSchema,
   encodeCommand,
   FileIdentity,
+  FolderCase,
   MAX_ARGV_COMMAND,
   renderDeleteScript,
   runPowerShell,
@@ -90,11 +92,14 @@ Deno.test("a parent is the VM's own only behind a checkpoint disk in the same fo
   // only Hyper-V's own .avhdx checkpoint disks point at the VM's own disk.
   assertStringIncludes(
     fn,
-    "if (-not [string]::Equals([System.IO.Path]::GetExtension($child), '.avhdx', [StringComparison]::OrdinalIgnoreCase)) { return $false }",
+    "if (-not (Test-SameName ([System.IO.Path]::GetExtension($child)) '.avhdx')) { return $false }",
   );
   assertStringIncludes(fn, "GetDirectoryName((Normalise-Path $child))");
   assertStringIncludes(fn, "GetDirectoryName((Normalise-Path $parent))");
-  assertStringIncludes(fn, "[StringComparison]::OrdinalIgnoreCase");
+  assertStringIncludes(
+    fn,
+    "return (Test-SameText (Get-DiskIdentity $childDir) (Get-DiskIdentity $parentDir))",
+  );
   // Normalise-Path is defined before the walk that needs it, exactly once.
   assertEquals(withDisks.split("function Normalise-Path").length, 2);
   assert(
@@ -121,9 +126,18 @@ Deno.test("every throw in the delete script is a known verdict", () => {
   // Outside the helpers, only Get-DiskIdentity calls Get-FileIdentity, and
   // Get-DiskChain is reached only through Get-DeleteChain, which maps its
   // fixed errors (Get-FileIdentity's included) to verdicts.
-  const outside = withDisks.replace(FileIdentity.trim(), "").replace(
-    DiskChain.trim(),
-    "",
+  const helpers = [FileIdentity, DiskChain, FolderCase, CasePath];
+  const strip = (t: string) =>
+    helpers.reduce((acc, h) => acc.replace(h.trim(), ""), t);
+  const outside = strip(withDisks);
+  // Assert-CaseInsensitivePath is called only inside a try that maps it.
+  assertEquals(
+    [...outside.matchAll(/Assert-CaseInsensitivePath \$/g)].length,
+    1,
+  );
+  assertStringIncludes(
+    outside,
+    'throw "hyperv-delete:disk-path-case-sensitive"',
   );
   assertEquals([...outside.matchAll(/Get-FileIdentity \$/g)].length, 1);
   assertEquals([...outside.matchAll(/Get-DiskChain \$/g)].length, 1);
@@ -133,10 +147,7 @@ Deno.test("every throw in the delete script is a known verdict", () => {
     'try { return Get-FileIdentity $p } catch { throw "hyperv-delete:disk-identity-unreadable" }',
   );
   for (const full of [withDisks, withoutDisks]) {
-    const script = full.replace(FileIdentity.trim(), "").replace(
-      DiskChain.trim(),
-      "",
-    );
+    const script = strip(full);
     for (const message of thrown(script)) {
       if (message.startsWith("expected exactly one VM")) continue; // mapped below
       const code = message.replace(/^hyperv-delete:/, "");
@@ -157,7 +168,7 @@ Deno.test("every throw in the delete script is a known verdict", () => {
     );
     assertStringIncludes(
       script,
-      "if ($why -like 'expected exactly one VM*') { throw \"hyperv-delete:vm-not-unique\" }",
+      "if ($why.StartsWith('expected exactly one VM', [StringComparison]::Ordinal)) { throw \"hyperv-delete:vm-not-unique\" }",
     );
     assertStringIncludes(script, 'throw "hyperv-delete:pre-check-failed"');
   }
@@ -168,7 +179,7 @@ Deno.test("everything before Remove-VM is inside the classifying try", () => {
     const open = script.indexOf("try {\n");
     const close = script.indexOf("} catch {\n  $why");
     const remove = script.indexOf("try { Remove-VM -VM $vm -Force }");
-    assert(open >= 0 && open < script.indexOf("Get-VM -Name"));
+    assert(open >= 0 && open < script.indexOf("$hits = @(Get-VM"));
     assert(close > script.indexOf("Stop-VM -VM $vm"));
     assert(close < remove);
     assertStringIncludes(
@@ -365,7 +376,7 @@ Deno.test("one chain walk: ends only on no parent, refuses cycles, keeps the dep
   ) {
     assertStringIncludes(
       withDisks,
-      `if ($why -ceq '${text}') { throw "hyperv-delete:${code}" }`,
+      `if (Test-SameText $why '${text}') { throw "hyperv-delete:${code}" }`,
     );
   }
 });

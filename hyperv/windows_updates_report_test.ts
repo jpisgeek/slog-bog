@@ -450,6 +450,7 @@ const NO_RESTART: CleanInput = {
   waitOk: false,
   waitAfterRestart: false,
   restartAfterInstall: false,
+  unreadableRecords: 0,
   install: GOOD_INSTALL,
   after: GOOD_AFTER,
   restart: null,
@@ -511,6 +512,10 @@ Deno.test("clean: only the full good state is clean, every other input is not", 
     ["no install", { ...NO_RESTART, installs: 0, install: null }],
     ["two installs", { ...NO_RESTART, installs: 2 }],
     ["install step failed", { ...NO_RESTART, installOk: false }],
+    ["an earlier restart or wait record unreadable", {
+      ...WITH_RESTART,
+      unreadableRecords: 1,
+    }],
     ["install record unreadable", { ...NO_RESTART, install: null }],
     ["nothing approved", inst(NO_RESTART, { approved: [], installed: [] })],
     ["approved not installed", inst(NO_RESTART, { installed: [] })],
@@ -692,4 +697,38 @@ Deno.test("a failed install step is never clean, even with a good-looking record
   const j = out.json as any;
   assertEquals(j.clean, false);
   assert(j.reasons.includes("the install step failed"));
+});
+
+Deno.test("an unreadable earlier restart record is never clean", async () => {
+  const restart = {
+    requestedAt: "t",
+    restartIssued: true,
+    vmStateKnown: true,
+    failure: null,
+    lastBootTimeBefore: "2026-12-23T09:00:00Z",
+    bootOrder: "windowsFirst",
+    vmsStopped: [],
+  };
+  const boot = {
+    checkedAt: "t",
+    sinceBootTime: "2026-12-23T09:00:00Z",
+    lastBootTime: "2026-12-23T10:32:00Z",
+    bootsSeen: 1,
+    osBuild: "26100.2",
+    stableSec: 180,
+  };
+  const out = await run([
+    step("updatesInstall", "updateInstall", { ...ONE, rebootRequired: true }),
+    step("restartHost", "hostRestart", { nope: 1 }),
+    step("waitHost", "hostBoot", boot),
+    step("restartHost", "hostRestart", restart),
+    step("waitHost", "hostBoot", boot),
+    step("updatesScan", "updateScan", scan([], "26100.2")),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.clean, false);
+  assert(
+    j.reasons.includes("a restart or wait record is missing or unreadable"),
+  );
 });
