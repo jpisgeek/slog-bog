@@ -91,6 +91,15 @@ caveats: |
     PowerShell on the host. All five are now doubled, as PowerShell's own
     escaping does; the host's PowerShell parser reads each case as one
     string with the same value.
+  - **`delete` with `deleteDisks` protects other VMs' checkpoint disks.**
+    Its ownership check listed only the disks other VMs had attached now,
+    so a disk that another VM kept only through a checkpoint (and needs to
+    restore it) could be deleted. Both ownership checks now use the rule
+    the disk methods use: every other VM's current and checkpoint drives,
+    and their parent chains. Other VMs are chosen by ID, so a second VM with
+    the same name is no longer skipped. Any enumeration error refuses the
+    delete. The earlier live VM tests did not cover this changed code; it
+    has unit tests and a host parse check only.
 
   **Change notes (2026.12.04.1, breaking).**
 

@@ -11,6 +11,7 @@
 import {
   assert,
   assertEquals,
+  assertFalse,
   assertStringIncludes,
   assertThrows,
 } from "jsr:@std/assert@1";
@@ -54,6 +55,7 @@ import {
   StopArgsSchema,
   SWITCH_TYPES,
   targetKey,
+  VmDrivePaths,
   VmNameArgs,
 } from "./hyperv.ts";
 
@@ -1368,6 +1370,30 @@ Deno.test("VM-only delete has no disk ownership or duplicate checks", () => {
   assertStringIncludes(script, "diskCount = 0");
 });
 
+Deno.test("delete protects every other VM's checkpoint disks, chosen by VM ID", () => {
+  const script = renderDeleteScript({
+    vmName: "fixture-win01",
+    confirmName: "fixture-win01",
+    deleteDisks: true,
+    confirmForcePowerOff: true,
+  });
+  const other = script.split("function Get-OtherDiskSet {")[1].split(
+    "return ,$set",
+  )[0];
+  // The same rule Find-AttachedDisk uses, defined in the script itself.
+  assertStringIncludes(script, VmDrivePaths.trim());
+  assertStringIncludes(
+    other,
+    "foreach ($other in @(Get-VM -ErrorAction Stop | Where-Object { $_.Id -ne $vm.Id }))",
+  );
+  assertStringIncludes(other, "Get-VmDrivePaths $other");
+  // Not by name: a second VM with the same name would be skipped.
+  assertFalse(other.includes("$_.Name -ne"));
+  assertFalse(script.includes("$name = $vm.Name"));
+  // Both ownership checks use it: before Remove-VM and per disk after.
+  assertEquals(script.split("= Get-OtherDiskSet").length - 1, 2);
+});
+
 Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)", async () => {
   const script = renderDeleteScript({
     vmName: "fixture-win01",
@@ -1377,7 +1403,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
   });
   assertEquals(
     await sha256Hex(script),
-    "b13e2332f6a73dbc32be097d4882a489f088e76fccacaa638ac9265490ad9a83",
+    "6f57dd5855d3c30af10f355024b521e0b18f2f07e4198441a0d4c9ad33186ae5",
   );
 });
 
@@ -1389,16 +1415,20 @@ Deno.test("provisioning disk ownership checks walk current and checkpoint chains
     "async function deleteDisk(",
   )[0];
   assertStringIncludes(walk, "Get-VM -ErrorAction Stop");
-  assertStringIncludes(walk, "Get-VMHardDiskDrive -VM $vm -ErrorAction Stop");
+  // The drive rule is the shared Get-VmDrivePaths: current and checkpoint.
+  assertStringIncludes(walk, "foreach ($drivePath in @(Get-VmDrivePaths $vm))");
   assertStringIncludes(
-    walk,
+    VmDrivePaths,
+    "Get-VMHardDiskDrive -VM $vm -ErrorAction Stop",
+  );
+  assertStringIncludes(
+    VmDrivePaths,
     "foreach ($snapshot in @(Get-VMSnapshot -VM $vm -ErrorAction Stop))",
   );
   assertStringIncludes(
-    walk,
+    VmDrivePaths,
     "Get-VMHardDiskDrive -VMSnapshot $snapshot -ErrorAction Stop",
   );
-  assertStringIncludes(walk, "foreach ($disk in $drives)");
   assertStringIncludes(
     walk,
     "if ($depth -ge 32) { throw 'disk chain too deep' }",

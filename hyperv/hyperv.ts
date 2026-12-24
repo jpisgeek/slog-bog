@@ -2231,19 +2231,32 @@ export const ExecSchema = z.object({
   truncated: z.boolean(),
 }).strict();
 
-// This walk uses the same depth bound and fail-closed semantics as delete.
-const FindAttachedDisk = String.raw`
+/**
+ * The one rule for which disks a VM uses: its current drives and the drives
+ * of every checkpoint it has. A disk that only a checkpoint keeps is storage
+ * that VM needs to restore the checkpoint. Any enumeration error stops the
+ * caller; nothing is skipped. A pass-through disk has no Path and is left to
+ * the caller to skip, as it has no file.
+ */
+export const VmDrivePaths = String.raw`
+function Get-VmDrivePaths($vm) {
+  @(
+    Get-VMHardDiskDrive -VM $vm -ErrorAction Stop
+    foreach ($snapshot in @(Get-VMSnapshot -VM $vm -ErrorAction Stop)) {
+      Get-VMHardDiskDrive -VMSnapshot $snapshot -ErrorAction Stop
+    }
+  ) | ForEach-Object { $_.Path }
+}
+`;
+
+// This walk uses the same drive rule, depth bound and fail-closed semantics
+// as delete.
+const FindAttachedDisk = VmDrivePaths + String.raw`
 function Find-AttachedDisk([string]$path) {
   $target = [IO.Path]::GetFullPath($path)
   foreach ($vm in @(Get-VM -ErrorAction Stop)) {
-    $drives = @(
-      Get-VMHardDiskDrive -VM $vm -ErrorAction Stop
-      foreach ($snapshot in @(Get-VMSnapshot -VM $vm -ErrorAction Stop)) {
-        Get-VMHardDiskDrive -VMSnapshot $snapshot -ErrorAction Stop
-      }
-    )
-    foreach ($disk in $drives) {
-      $cur = $disk.Path
+    foreach ($drivePath in @(Get-VmDrivePaths $vm)) {
+      $cur = $drivePath
       $depth = 0
       while ($cur) {
         if ([IO.Path]::GetFullPath($cur) -eq $target) { return $vm.Name }
@@ -3134,12 +3147,12 @@ export function renderDeleteScript(input: unknown): string {
 # caller as "unclassified".
 try {
 ${resolveOneVm(args.vmName)}
-$name = $vm.Name
 $allowForce = ${args.confirmForcePowerOff ? "$true" : "$false"}
 $allowBase = ${args.allowBaseDisk ? "$true" : "$false"}
 ${
     args.deleteDisks
-      ? `# Get-VMHardDiskDrive reports the file the drive is CURRENTLY attached to.
+      ? `${VmDrivePaths}
+# Get-VMHardDiskDrive reports the file the drive is CURRENTLY attached to.
 # The moment a VM has a checkpoint, Hyper-V repoints that drive at an
 # automatic differencing disk (.avhdx) and the base .vhdx -- the file holding
 # the data anyone cares about -- becomes a read-only parent further up the
@@ -3210,8 +3223,16 @@ function Get-OtherDiskSet {
   # PARENT, and that parent is storage another VM depends on just as directly
   # -- deleting it destroys the child. Walk each chain to its root, with a
   # depth bound so a corrupt or circular chain cannot spin here forever.
-  foreach ($p in @(Get-VM | Where-Object { $_.Name -ne $name } |
-      Get-VMHardDiskDrive | Select-Object -ExpandProperty Path)) {
+  # Each other VM's disks follow Get-VmDrivePaths, the rule Find-AttachedDisk
+  # uses: current drives AND every checkpoint's drives, since a disk only a
+  # checkpoint keeps is what that VM needs to restore it. Other VMs are
+  # selected by ID, not name: Hyper-V allows two VMs with one name, and a
+  # name compare would skip the second one's disks. Any enumeration error
+  # throws (fail closed); nothing is skipped silently.
+  $paths = @(foreach ($other in @(Get-VM -ErrorAction Stop | Where-Object { $_.Id -ne $vm.Id })) {
+    Get-VmDrivePaths $other
+  })
+  foreach ($p in $paths) {
     # A pass-through (physical) disk has no Path -- it is addressed by disk
     # number -- so there is no file to protect and nothing to walk. Skipping
     # it is correct; feeding $null to Get-VHD is a parameter-binding failure
