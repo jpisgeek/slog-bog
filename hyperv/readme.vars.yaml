@@ -81,6 +81,17 @@ caveats: |
   `restartHost` stopped. Treat that store as holding host inventory, like
   the resources this model writes.
 
+  **Change notes (2026.12.23.1).** Fixes to methods that 2026.12.12.1
+  already had:
+
+  - **Names with curly single quotes are escaped.** PowerShell ends a
+    single-quoted string on U+2018, U+2019, U+201A and U+201B as well as on
+    the ASCII apostrophe. Earlier versions escaped only the apostrophe, so a
+    VM or checkpoint name from workflow input could end the string and run
+    PowerShell on the host. All five are now doubled, as PowerShell's own
+    escaping does; the host's PowerShell parser reads each case as one
+    string with the same value.
+
   **Change notes (2026.12.04.1, breaking).**
 
   - **`createVm` no longer takes `guest`**, and refuses it rather than

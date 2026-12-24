@@ -1818,12 +1818,23 @@ export function assertDeleteConfirmed(
 }
 
 /**
- * Single-quote a value for PowerShell. Doubling the quote is the documented
- * escape inside a single-quoted string, and single-quoted strings do not
- * interpolate -- so a VM name containing $( ) cannot become code.
+ * Every character PowerShell's tokenizer treats as a single quote: the ASCII
+ * apostrophe and U+2018, U+2019, U+201A and U+201B. Any of them ends a
+ * single-quoted string, so each must be escaped, not only the apostrophe.
+ */
+export const PS_SINGLE_QUOTES = /['\u2018\u2019\u201a\u201b]/g;
+
+/**
+ * Single-quote a value for PowerShell. Doubling a quote character is the
+ * escape inside a single-quoted string, as PowerShell's own
+ * EscapeSingleQuotedStringContent does for all five: the tokenizer keeps the
+ * second of a pair, so doubling the same character keeps the value. Single-
+ * quoted strings do not interpolate, so a VM name containing $( ) cannot
+ * become code. SafeName allows these characters in names, so the escape is
+ * what keeps a name from ending the string early.
  */
 export function psQuote(v: string): string {
-  return "'" + v.replace(/'/g, "''") + "'";
+  return "'" + v.replace(PS_SINGLE_QUOTES, "$&$&") + "'";
 }
 
 /**

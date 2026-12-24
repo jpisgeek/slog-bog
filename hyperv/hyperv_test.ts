@@ -200,6 +200,50 @@ Deno.test("psQuote closes the quote it opens even for adversarial input", () => 
   }
 });
 
+/**
+ * PowerShell's rule for a single-quoted string, as its tokenizer applies it:
+ * any of the five quote characters ends the string unless the next character
+ * is also one, and then the second is kept. Returns the value and the rest.
+ */
+function psSingleQuoted(text: string): { value: string; rest: string } {
+  const q = (c: string | undefined) =>
+    c !== undefined && /['\u2018\u2019\u201a\u201b]/.test(c);
+  if (!q(text[0])) throw new Error("not a single-quoted string");
+  let value = "";
+  for (let i = 1; i < text.length; i++) {
+    if (q(text[i])) {
+      if (!q(text[i + 1])) return { value, rest: text.slice(i + 1) };
+      i++;
+    }
+    value += text[i];
+  }
+  throw new Error("unterminated string");
+}
+
+Deno.test("psQuote escapes every quote character PowerShell recognises", () => {
+  for (const quote of ["'", "\u2018", "\u2019", "\u201a", "\u201b"]) {
+    for (
+      const v of [
+        `x${quote}`,
+        `${quote}; Remove-VM -Name x #`,
+        `a${quote}${quote}b`,
+        `web${quote}); Stop-Computer -Force; (${quote}`,
+      ]
+    ) {
+      const q = psQuote(v);
+      // One literal, the whole text, with the same value.
+      assertEquals(
+        psSingleQuoted(q),
+        { value: v, rest: "" },
+        JSON.stringify(v),
+      );
+    }
+  }
+  // Before the fix a curly quote ended the literal and the rest was code.
+  const broken = "'" + "web\u2019; Stop-Computer; \u2019x" + "'";
+  assert(psSingleQuoted(broken).rest.length > 0);
+});
+
 Deno.test("assertRestoreConfirmed permits an exact acknowledgement", () => {
   assertRestoreConfirmed("nightly", "nightly");
 });
