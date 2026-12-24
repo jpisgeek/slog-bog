@@ -3393,14 +3393,18 @@ Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $Data.script, $secur
   # removed from each output line BEFORE the cap, so the cap cannot cut a
   # form in half and leave its start. They are made here from the
   # SecureString, so the password is never a plain cmdlet argument.
+  # Built with .NET and a foreach statement only: a cmdlet such as
+  # Where-Object would show the forms to module logging as pipeline input.
   $plain = [Net.NetworkCredential]::new('', $secret).Password
-  $forms = @(
-    $plain,
-    [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($plain)),
-    [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($plain)),
-    [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($plain + 'AdministratorPassword')),
-    [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($plain + 'Password'))
-  ) | Where-Object { $_.Length -gt 0 }
+  $forms = [Collections.Generic.List[string]]::new()
+  foreach ($f in @(
+      $plain,
+      [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($plain)),
+      [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($plain)),
+      [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($plain + 'AdministratorPassword')),
+      [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($plain + 'Password')))) {
+    if ($f.Length -gt 0) { $forms.Add($f) }
+  }
   function Remove-Secret([string]$s) {
     foreach ($f in $forms) { $s = $s.Replace($f, '[redacted]') }
     return $s

@@ -735,10 +735,11 @@ root so that deleting a base disk out from under a child is refused too —
 because deleting one VM would otherwise destroy storage another machine is still
 using. Ownership is checked before `Remove-VM` runs (afterwards the attachment
 information no longer exists) and re-checked immediately before each file is
-removed, with paths normalised so two spellings of one file are not treated as
-two files. A residual window remains: another VM can attach a disk between the
-last check and the delete. Over SSH that window can be narrowed, not closed, and
-it is stated here rather than papered over.
+removed. Disks are compared by file identity (volume serial and file ID), so two
+spellings of one file, or one file reached through a junction or link, are one
+disk. A residual window remains: another VM can attach a disk between the last
+check and the delete. Over SSH that window can be narrowed, not closed, and it
+is stated here rather than papered over.
 
 **Base images are refused.** A chain does not only lead to storage the VM owns.
 With `deleteDisks`, a parent counts as the VM's own only when the child is a

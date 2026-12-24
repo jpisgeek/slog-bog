@@ -1784,3 +1784,28 @@ Deno.test("TypeScript names compare by the host's rule, not toLowerCase", () => 
     0,
   );
 });
+
+Deno.test("claims: discover is read-only, and deleteDisks is off by default", async () => {
+  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const discover = src.split("async function discover(")[1].split(
+    "const raw = await runPowerShell(g, ps, ctx.signal);",
+  )[0];
+  for (
+    const verb of [
+      "New-",
+      "Set-",
+      "Remove-",
+      "Start-",
+      "Stop-",
+      "Checkpoint-",
+      "Restore-",
+      "Add-",
+      "Enable-",
+      "Disable-",
+    ]
+  ) assertFalse(discover.includes(verb), verb);
+  assertEquals(
+    DeleteArgsSchema.parse({ vmName: "a", confirmName: "a" }).deleteDisks,
+    false,
+  );
+});

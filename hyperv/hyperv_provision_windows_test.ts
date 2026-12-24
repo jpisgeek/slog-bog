@@ -664,3 +664,22 @@ Deno.test("the guest scrubs every form before its cap and trims a cut", () => {
     encodeUnattendPassword(ADMIN_FIXTURE, "AdministratorPassword"),
   );
 });
+
+Deno.test("claims: the guest builds the password forms without any cmdlet", () => {
+  const script = guestExecRequest({
+    vmName: "e2e-win01",
+    user: "Administrator",
+    password: ADMIN_FIXTURE,
+    script: "hostname",
+  }).script;
+  const block = script.split("$plain = [Net.NetworkCredential]")[1].split(
+    "function Remove-Secret",
+  )[0];
+  // No pipeline: a cmdlet would show the forms to module logging.
+  assertFalse(block.includes("|"), "a pipeline in the forms block");
+  assertFalse(block.includes("Where-Object"));
+  assertStringIncludes(
+    block,
+    "$forms = [Collections.Generic.List[string]]::new()",
+  );
+});
