@@ -3268,7 +3268,7 @@ const STAGE_TEXT: Record<z.infer<typeof ProvisionStage>, string> = {
 };
 
 const REMEDY = "Delete that VM and its system.vhdx: the one-time password " +
-  "set during setup is valid on that disk.";
+  "set during setup may still be valid on that disk.";
 
 /** The fixed error text for a failed provisionWindows result. */
 export function provisionFailureMessage(
@@ -3289,8 +3289,8 @@ export function provisionFailureMessage(
     return `provisionWindows failed while ${at}, before the administrator ` +
       `password was rotated. The VM was removed, but a virtual disk in its ` +
       `folder could not be. Delete that VM's system.vhdx and any .avhdx ` +
-      `beside it: the one-time password set during setup is valid on that ` +
-      `disk.`;
+      `beside it: the one-time password set during setup may still be ` +
+      `valid on that disk.`;
   }
   const state = cleanup === "turned-off"
     ? "The VM was turned off but could not be removed."
@@ -4963,6 +4963,14 @@ export function installResultContradiction(
   // Install() began and some result was not read: those items are unknown.
   const unread = r.error !== null &&
     r.items.some((i) => i.outcome === "unknown");
+  // Once Install() began, every selected item became unknown: the two never
+  // appear together.
+  if (
+    r.items.some((i) => i.outcome === "unknown") &&
+    r.items.some((i) => i.outcome === "selected")
+  ) {
+    return "selected and unknown items together";
+  }
   // The restart need is unread (null) only with such an unread install, and
   // never once a per-update result was read: the script reads the overall
   // need before any per-update result.
@@ -5049,7 +5057,24 @@ export const UpdateInstallSchema = z.object({
   lastBootTime: z.string(),
   cleaned: z.array(RemoteText(120)),
   cleanupComplete: z.boolean(),
-}).strict();
+}).strict().refine(
+  // The lists are made from the items (summariseInstall) and the items
+  // cover exactly the approved pairs: a record where they disagree is not
+  // trusted, so the report treats it as unreadable, never clean.
+  (r) => {
+    const keys = (l: { updateId: string; revision: number }[]) =>
+      l.map((u) => `${u.updateId}#${u.revision}`).sort().join(",");
+    const sum = summariseInstall(r.items);
+    return keys(r.items) === keys(r.approved) &&
+      keys(sum.installed) === keys(r.installed) &&
+      keys(sum.installedWithErrors) === keys(r.installedWithErrors) &&
+      keys(sum.failed) === keys(r.failed) &&
+      keys(sum.notOffered) === keys(r.notOffered) &&
+      keys(sum.unchecked) === keys(r.unchecked) &&
+      keys(sum.unknown) === keys(r.unknown);
+  },
+  { message: "install record lists disagree with its items" },
+);
 
 async function updatesInstall(
   input: z.infer<typeof UpdatesInstallArgsSchema>,
@@ -5951,7 +5976,7 @@ export const model = {
     },
     provisionWindows: {
       description:
-        "Create, boot and configure a Windows guest in one run. Setup uses a random one-time administrator password, rotated to adminPassword and proven rejected before success; adminPassword is never written to a guest file or passed to a cmdlet in plain text. A failure before rotation removes the VM and its disk; if that cleanup fails, the disk holds a working one-time password and must be deleted.",
+        "Create, boot and configure a Windows guest in one run. Setup uses a random one-time administrator password, rotated to adminPassword and proven rejected before success; adminPassword is never written to a guest file or passed to a cmdlet in plain text. A failure before rotation removes the VM and its disk; if that cleanup fails, the one-time password may still work on that disk, so the disk must be deleted.",
       arguments: ProvisionWindowsArgsSchema,
       execute: logged("provisionWindows", provisionWindows),
     },

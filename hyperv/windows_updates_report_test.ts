@@ -68,6 +68,38 @@ const install = {
   cleanupComplete: true,
 };
 
+type RefLike = { updateId: string; revision: number };
+/**
+ * An install fixture's per-update items, made from its lists the way the
+ * task makes them, so a fixture states only its lists. A fixture that gives
+ * its own items keeps them.
+ */
+function withItems(a: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(a.items) || a.items.length > 0) return a;
+  const outcome: [string, string, number | null, number | null][] = [
+    ["installed", "installed", 2, 0],
+    ["installedWithErrors", "installedWithErrors", 3, -1],
+    ["failed", "failed", 4, -1],
+    ["notOffered", "notOffered", null, null],
+    ["unchecked", "unchecked", null, null],
+    ["unknown", "unknown", null, null],
+  ];
+  const items = outcome.flatMap(([list, name, code, hr]) =>
+    ((a[list] as RefLike[] | undefined) ?? []).map((r) => ({
+      updateId: r.updateId,
+      revision: r.revision,
+      outcome: name,
+      offeredRevision: name === "notOffered" || name === "unchecked"
+        ? null
+        : r.revision,
+      resultCode: code,
+      hresult: hr,
+      rebootRequired: name === "unknown" ? null : false,
+    }))
+  );
+  return { ...a, items };
+}
+
 const step = (
   methodName: string,
   specName: string,
@@ -79,7 +111,14 @@ const step = (
   modelId,
   methodName,
   status: "succeeded",
-  dataHandles: [{ name: specName, specName, version: 1, attributes }],
+  dataHandles: [{
+    name: specName,
+    specName,
+    version: 1,
+    attributes: specName === "updateInstall"
+      ? withItems(attributes)
+      : attributes,
+  }],
 });
 
 Deno.test("the report lists pending, installed, failed, not offered and left", async () => {
@@ -911,4 +950,32 @@ Deno.test("a record that cannot be read from the store counts against clean", as
   const j = out.json as any;
   assertEquals(j.clean, false);
   assert(j.reasons.includes("the install record is missing or unreadable"));
+});
+
+Deno.test("an install record whose lists disagree with its items is unreadable, never clean", async () => {
+  // Installed by its list, unknown by its item: refused, so not clean.
+  const contradicting = {
+    ...ONE,
+    items: [{
+      updateId: A,
+      revision: 1,
+      outcome: "unknown",
+      offeredRevision: 1,
+      resultCode: null,
+      hresult: null,
+      rebootRequired: null,
+    }],
+  };
+  // Items that do not cover the approved pairs: refused too.
+  const missing = { ...ONE, approved: [REF, { updateId: B, revision: 1 }] };
+  for (const install of [contradicting, missing]) {
+    const out = await run([
+      step("updatesInstall", "updateInstall", install),
+      step("updatesScan", "updateScan", scan([], "26100.1")),
+    ]);
+    // deno-lint-ignore no-explicit-any
+    const j = out.json as any;
+    assertEquals(j.clean, false);
+    assert(j.reasons.includes("the install record is missing or unreadable"));
+  }
 });

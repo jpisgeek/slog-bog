@@ -1768,3 +1768,14 @@ Deno.test("an unknown item's restart need is unread, and a read result forbids a
     } as never) !== null,
   );
 });
+
+Deno.test("selected and unknown never appear together in an install result", () => {
+  assert(
+    installResultContradiction({
+      error: "install-failed",
+      hresult: -1,
+      rebootRequired: null,
+      items: [item(ID_A, "selected"), item(ID_B, "unknown")],
+    } as never) !== null,
+  );
+});

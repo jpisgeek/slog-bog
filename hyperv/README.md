@@ -120,8 +120,8 @@ Create, boot and configure a Windows guest in one run. Setup uses a random
 one-time administrator password, rotated to adminPassword and proven rejected
 before success; adminPassword is never written to a guest file or passed to a
 cmdlet in plain text. A failure before rotation removes the VM and its disk; if
-that cleanup fails, the disk holds a working one-time password and must be
-deleted.
+that cleanup fails, the one-time password may still work on that disk, so the
+disk must be deleted.
 
 | argument     | type                     | required | default          | description                                                                                                                                                                                                                                                                                                                                          |
 | ------------ | ------------------------ | -------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -570,8 +570,8 @@ answer file carries a random one-time password instead. The run then:
 5. waits for first-boot setup to report it finished.
 
 If anything fails before step 4 succeeds, the VM and its disk are removed,
-because the one-time password is still valid on that disk. If removal fails, the
-error says so and tells you to delete the VM and its `system.vhdx`. Don't
+because the one-time password may still be valid on that disk. If removal fails,
+the error says so and tells you to delete the VM and its `system.vhdx`. Don't
 checkpoint or copy a guest before `provisionWindows` returns. The run holds this
 behavior's lock for up to `timeoutSec` (default 1200 seconds) plus about five
 minutes for VM creation and cleanup.
@@ -686,7 +686,7 @@ logs as able to hold any script you run.
   `provisionWindows` succeeds it is useless: rotated away and proven rejected.
   If setup fails before rotation, the method removes the VM and its disk. **If
   that cleanup also fails**, the failure message says the disk was left, or the
-  VM was turned off or left running, and that disk still holds a working
+  VM was turned off or left running, and that disk may still hold a working
   administrator password. Delete the VM and its `system.vhdx` before anything
   else can read the disk.
 - Output stored with `guestExec`'s opt-in `storeOutput` can hold secrets or

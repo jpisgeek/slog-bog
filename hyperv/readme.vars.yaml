@@ -339,7 +339,7 @@ caveats: |
   5. waits for first-boot setup to report it finished.
 
   If anything fails before step 4 succeeds, the VM and its disk are removed,
-  because the one-time password is still valid on that disk. If removal
+  because the one-time password may still be valid on that disk. If removal
   fails, the error says so and tells you to delete the VM and its
   `system.vhdx`. Don't checkpoint or copy a guest before `provisionWindows`
   returns. The run holds this behavior's lock for up to `timeoutSec`
@@ -461,7 +461,7 @@ security: |
     proven rejected. If setup fails before rotation, the method removes the
     VM and its disk. **If that cleanup also fails**, the failure message says
     the disk was left, or the VM was turned off or left running, and that
-    disk still holds a working administrator password. Delete the VM and its
+    disk may still hold a working administrator password. Delete the VM and its
     `system.vhdx` before anything else can read the disk.
   - Output stored with `guestExec`'s opt-in `storeOutput` can hold secrets or
     personal data the script read.

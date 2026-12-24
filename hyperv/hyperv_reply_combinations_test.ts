@@ -51,7 +51,7 @@ Deno.test("provisionWindows failure replies: only the combinations the script ma
 
 Deno.test("only a reply that proves rotation or removal avoids the password warning", () => {
   const warning =
-    "the one-time password set during setup is valid on that disk";
+    "the one-time password set during setup may still be valid on that disk";
   // Proven rotated, or proven removed: no warning about the password.
   assertFalse(
     provisionFailureMessage("setup-complete", "none", true).includes(warning),
@@ -68,7 +68,7 @@ Deno.test("only a reply that proves rotation or removal avoids the password warn
   }
   assertStringIncludes(
     provisionFailureMessage("start", "disk-left", false),
-    "the one-time password set during setup is valid on that disk",
+    "the one-time password set during setup may still be valid on that disk",
   );
   assertStringIncludes(
     provisionUnresolvedMessage(new Error("provisionWindows reply: bad")),

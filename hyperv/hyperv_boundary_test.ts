@@ -669,7 +669,7 @@ Deno.test("a delete that keeps disks refuses a reply that reports disks", async 
 Deno.test("provisionWindows: a reply that proves nothing warns and writes nothing", async () => {
   const c = ALT("provisionWindows");
   const warning =
-    "the one-time password set during setup is valid on that disk";
+    "the one-time password set during setup may still be valid on that disk";
   for (
     const reply of [
       { ...VM_CREATED, name: "other", state: "Running" }, // another VM
