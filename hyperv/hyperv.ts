@@ -5477,6 +5477,8 @@ export const model = {
     updatesInstall: {
       description: "Install exactly the named updates, by updateId and " +
         "revision, as SYSTEM in a one-time task, in one SSH connection. " +
+        "Approving an update accepts its license terms: the task accepts " +
+        "the EULA of each approved update that has one, and of no other. " +
         "Never restarts. An update no longer offered, or offered at a new " +
         "revision, is recorded and skipped. Removes the task and its folder " +
         "afterwards, also after a failure, unless the task still runs.",

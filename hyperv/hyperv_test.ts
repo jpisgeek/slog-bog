@@ -25,6 +25,7 @@ import {
   CheckpointArgsSchema,
   classifyRemote,
   createVmRequest,
+  DELETE_REFUSALS,
   DeleteArgsSchema,
   DiscoverEnvelope,
   DiskChain,
@@ -1671,5 +1672,30 @@ Deno.test("buildWindowsImage refuses a case-sensitive output folder before anyth
   assertEquals(
     classifyRemote("case sensitivity unreadable"),
     "case-sensitivity-unreadable",
+  );
+});
+
+Deno.test("the README names every delete refusal", async () => {
+  const readme = await Deno.readTextFile(
+    new URL("./README.md", import.meta.url),
+  );
+  const list = readme.split("**Every refusal is named.**")[1].split("**")[0];
+  for (const code of DELETE_REFUSALS) {
+    if (code === "remove-vm-failed") continue; // described in the next sentence
+    assertStringIncludes(list, "`" + code + "`");
+  }
+});
+
+Deno.test("approving an update is said to accept its license", async () => {
+  const readme = await Deno.readTextFile(
+    new URL("./README.md", import.meta.url),
+  );
+  assertStringIncludes(
+    readme,
+    "**Approving an update accepts its license terms:**",
+  );
+  assertStringIncludes(
+    String(model.methods.updatesInstall.description),
+    "Approving an update accepts its license terms",
   );
 });

@@ -45,9 +45,11 @@ leftover install tasks, and whether a restart would be refused. Changes nothing.
 #### `updatesInstall`
 
 Install exactly the named updates, by updateId and revision, as SYSTEM in a
-one-time task, in one SSH connection. Never restarts. An update no longer
-offered, or offered at a new revision, is recorded and skipped. Removes the task
-and its folder afterwards, also after a failure, unless the task still runs.
+one-time task, in one SSH connection. Approving an update accepts its license
+terms: the task accepts the EULA of each approved update that has one, and of no
+other. Never restarts. An update no longer offered, or offered at a new
+revision, is recorded and skipped. Removes the task and its folder afterwards,
+also after a failure, unless the task still runs.
 
 | argument             | type            | required | default | description                                                                                           |
 | -------------------- | --------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------- |
@@ -266,7 +268,10 @@ globalArguments:
 
 ## Caveats
 
-**Windows updates (2026.12.23.1).** Four methods patch the Hyper-V host:
+**Windows updates (2026.12.23.1).** Four methods patch the Hyper-V host.
+**Approving an update accepts its license terms:** `updatesInstall` accepts the
+Microsoft license (EULA) of each update you approve that has one, and of no
+other update. Read `eulaAccepted` in the scan before you approve.
 
 1. `updatesScan` is read-only. It lists pending software updates (no drivers)
    with their `updateId`, `revision`, KB, title, severity and reboot behaviour,
@@ -277,18 +282,19 @@ globalArguments:
    Windows refuses that COM object to a remote session; the two registry flags
    still apply.
 2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it is
-   given, as SYSTEM in a one-time scheduled task. The task's script is in its
-   own arguments, so SYSTEM runs no file. Its result goes to a new folder that
-   only SYSTEM and Administrators can use. It never restarts. An update that is
-   no longer offered, or offered at another revision, is recorded (`notOffered`)
-   and skipped. It uses one SSH connection for the whole install, so a
-   short-lived agent key is enough. The task and folder are removed afterwards,
-   also after a failure; a task that still runs at the time limit is left alone,
-   and the next install removes it once it is idle. One host-wide lock lets only
-   one install, or one restart, act at a time. A task result whose outcome
-   disagrees with its result code, HRESULT or restart flag is refused and not
-   stored. If the install fails after its task could have started, the error
-   says so: run `updatesScan` before you try again.
+   given, as SYSTEM in a one-time scheduled task, and accepts the license terms
+   of those updates only. The task's script is in its own arguments, so SYSTEM
+   runs no file. Its result goes to a new folder that only SYSTEM and
+   Administrators can use. It never restarts. An update that is no longer
+   offered, or offered at another revision, is recorded (`notOffered`) and
+   skipped. It uses one SSH connection for the whole install, so a short-lived
+   agent key is enough. The task and folder are removed afterwards, also after a
+   failure; a task that still runs at the time limit is left alone, and the next
+   install removes it once it is idle. One host-wide lock lets only one install,
+   or one restart, act at a time. A task result whose outcome disagrees with its
+   result code, HRESULT or restart flag is refused and not stored. If the
+   install fails after its task could have started, the error says so: run
+   `updatesScan` before you try again.
 3. `restartHost` refuses, with nothing changed, unless Windows Boot Manager is
    first in the UEFI boot order with no one-time boot sequence (not checked on a
    BIOS host), no install task runs, and every VM is Off or Saved or named in
@@ -708,9 +714,10 @@ prefer this sequence:
 **Every refusal is named.** Before `Remove-VM`, each guard in `delete` fails
 with a fixed verdict: `vm-not-unique`, `vm-running-unconfirmed`,
 `power-off-failed`, `disk-chain-too-deep`, `disk-chain-unreadable`,
-`base-disk-in-chain`, `shared-disk`, `disk-attached-twice`, or
-`pre-check-failed` for anything else. `remove-vm-failed` means `Remove-VM`
-itself failed. Only the verdict leaves the host.
+`disk-chain-cyclic`, `base-disk-in-chain`, `shared-disk`, `disk-attached-twice`,
+`disk-identity-unreadable`, or `pre-check-failed` for anything else.
+`remove-vm-failed` means `Remove-VM` itself failed. Only the verdict leaves the
+host.
 
 **After `delete`, run `discover` before trusting other records.** Swamp treats a
 method named `delete` as deleting the whole behavior's resources, so a
