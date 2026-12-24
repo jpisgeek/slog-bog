@@ -40,7 +40,8 @@ const item = (id: string, outcome: Outcome, rebootRequired = false) => ({
     : 1,
   resultCode: outcome === "installed" ? 2 : outcome === "failed" ? 4 : null,
   hresult: outcome === "installed" ? 0 : outcome === "failed" ? -1 : null,
-  rebootRequired,
+  // An unknown item's restart need was never read.
+  rebootRequired: outcome === "unknown" ? null : rebootRequired,
 });
 const result = (
   items: ReturnType<typeof item>[],
@@ -403,6 +404,12 @@ Deno.test("updatesInstall: every state gives the stored record and text the tabl
     assertEquals(rec.rebootRequired, e.rebootRequired, `${row.state}: reboot`);
     assertEquals(rec.restartPending, e.restartPending, `${row.state}: pending`);
     assertEquals(rec.error, e.error, `${row.state}: error`);
+    // Each unknown item's own restart need is unread, never a placeholder.
+    for (const it of rec.items) {
+      if (it.outcome === "unknown") {
+        assertEquals(it.rebootRequired, null, `${row.state}: item reboot`);
+      }
+    }
     // The clean verdict, with a clean final scan and no restart.
     const verdict = judgeClean({
       installs: 1,

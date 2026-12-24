@@ -465,7 +465,7 @@ const item = (
   hresult: outcome in RESULT_CODES
     ? (outcome === "installed" ? 0 : -2145124318)
     : null,
-  rebootRequired,
+  rebootRequired: outcome === "unknown" ? null : rebootRequired,
 });
 
 Deno.test("results must list exactly the approved pairs", () => {
@@ -1648,7 +1648,7 @@ Deno.test("an update whose result was not read after Install() began is unknown,
   );
   assertStringIncludes(
     task,
-    "if (Test-SameText $entry.outcome 'selected') { $entry.outcome = 'unknown' }",
+    "if (Test-SameText $entry.outcome 'selected') { $entry.outcome = 'unknown'; $entry.rebootRequired = $null }",
   );
   // Unknown only with an install error.
   const base = { rebootRequired: false };
@@ -1728,4 +1728,43 @@ Deno.test("an item is selected before the calls that can throw", () => {
   const unknown = task.indexOf("$reply.rebootRequired = $null");
   assert(unknown > task.indexOf("$installStarted = $true"));
   assert(unknown < task.indexOf("$result = $installer.Install()"));
+});
+
+Deno.test("an unknown item's restart need is unread, and a read result forbids an unread overall need", () => {
+  const base = { error: "install-failed", hresult: -1 };
+  // Unknown with an unread need: valid.
+  assertEquals(
+    installResultContradiction({
+      ...base,
+      rebootRequired: null,
+      items: [item(ID_A, "unknown")],
+    } as never),
+    null,
+  );
+  // Unknown with a placeholder false: refused.
+  assert(
+    installResultContradiction({
+      ...base,
+      rebootRequired: null,
+      items: [{ ...item(ID_A, "unknown"), rebootRequired: false }],
+    } as never) !== null,
+  );
+  // A per-update result was read, so the overall need was read first: an
+  // unread overall need is refused.
+  assert(
+    installResultContradiction({
+      ...base,
+      rebootRequired: null,
+      items: [item(ID_A, "installed"), item(ID_B, "unknown")],
+    } as never) !== null,
+  );
+  // An installed item needs a read restart flag.
+  assert(
+    installResultContradiction({
+      error: null,
+      hresult: null,
+      rebootRequired: false,
+      items: [{ ...item(ID_A, "installed"), rebootRequired: null }],
+    } as never) !== null,
+  );
 });

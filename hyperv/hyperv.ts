@@ -4524,7 +4524,10 @@ export const InstallItem = z.object({
   offeredRevision: z.number().int().min(0).nullable(),
   resultCode: z.number().int().nullable(),
   hresult: z.number().int().nullable(),
-  rebootRequired: z.boolean(),
+  // Null only for an unknown item: its result, restart need included, was
+  // never read. Every other item has a read value or the false it starts
+  // with before the install.
+  rebootRequired: z.boolean().nullable(),
 }).strict();
 
 /**
@@ -4654,7 +4657,7 @@ try {
   $reply.hresult = [int]$_.Exception.HResult
   if ($installStarted) {
     foreach ($entry in @($items.Values)) {
-      if (Test-SameText $entry.outcome 'selected') { $entry.outcome = 'unknown' }
+      if (Test-SameText $entry.outcome 'selected') { $entry.outcome = 'unknown'; $entry.rebootRequired = $null }
     }
   }
 }
@@ -4900,9 +4903,14 @@ export function installResultContradiction(
   for (const [n, i] of r.items.entries()) {
     const at = `item ${n + 1}`;
     const offeredSame = i.offeredRevision === i.revision;
+    // Nothing ran: no result, and the restart need still the false it
+    // starts with. An unknown item's need is unread (null) instead.
     const notRun = i.resultCode === null && i.hresult === null &&
-      !i.rebootRequired;
-    const ran = i.resultCode !== null && i.hresult !== null;
+      i.rebootRequired === false;
+    const unreadItem = i.resultCode === null && i.hresult === null &&
+      i.rebootRequired === null;
+    const ran = i.resultCode !== null && i.hresult !== null &&
+      i.rebootRequired !== null;
     switch (i.outcome) {
       case "unchecked":
         // Not looked for: only when the search failed.
@@ -4912,7 +4920,7 @@ export function installResultContradiction(
         break;
       case "unknown":
         // Selected, install began, result not read: only with an error.
-        if (!offeredSame || !notRun || r.error === null) {
+        if (!offeredSame || !unreadItem || r.error === null) {
           return `${at} is unknown`;
         }
         break;
@@ -4955,11 +4963,19 @@ export function installResultContradiction(
   // Install() began and some result was not read: those items are unknown.
   const unread = r.error !== null &&
     r.items.some((i) => i.outcome === "unknown");
-  // The restart need is unread (null) only with such an unread install.
+  // The restart need is unread (null) only with such an unread install, and
+  // never once a per-update result was read: the script reads the overall
+  // need before any per-update result.
   if (r.rebootRequired === null && !unread) {
     return "the restart need is unread without an unread install";
   }
-  if (r.items.some((i) => i.rebootRequired) && r.rebootRequired === false) {
+  if (r.rebootRequired === null && r.items.some((i) => i.resultCode !== null)) {
+    return "the restart need is unread although a result was read";
+  }
+  if (
+    r.items.some((i) => i.rebootRequired === true) &&
+    r.rebootRequired === false
+  ) {
     return "an item needs a restart and the result does not";
   }
   // The installer can report the restart need and then fail to give any
