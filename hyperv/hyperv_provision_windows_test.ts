@@ -649,12 +649,14 @@ Deno.test("the guest scrubs every form before its cap and trims a cut", () => {
     ]
   ) assertStringIncludes(script, form);
   // Scrubbed before the cap, and trimmed after a cut.
-  const scrub = script.indexOf("$line = Remove-Secret ([string]$_)");
+  const scrub = script.indexOf(
+    "foreach ($f in $forms) { $line = $line.Replace($f, '[redacted]') }",
+  );
   const cap = script.indexOf("$remaining = $limit - $buffer.Length");
   assert(scrub > 0 && scrub < cap);
   assertStringIncludes(
     script,
-    "if ($truncated) { $output = Remove-TrailingPrefix $output }",
+    "if ($output.EndsWith($f.Substring(0, $k), [StringComparison]::Ordinal)) {",
   );
   // TypeScript's forms match the guest's encodings.
   const forms = passwordForms(ADMIN_FIXTURE);
@@ -673,7 +675,7 @@ Deno.test("claims: the guest builds the password forms without any cmdlet", () =
     script: "hostname",
   }).script;
   const block = script.split("$plain = [Net.NetworkCredential]")[1].split(
-    "function Remove-Secret",
+    "$status = 0",
   )[0];
   // No pipeline: a cmdlet would show the forms to module logging.
   assertFalse(block.includes("|"), "a pipeline in the forms block");
@@ -682,4 +684,42 @@ Deno.test("claims: the guest builds the password forms without any cmdlet", () =
     block,
     "$forms = [Collections.Generic.List[string]]::new()",
   );
+});
+
+Deno.test("no cmdlet or function gets the raw output before the scrub", () => {
+  const script = guestExecRequest({
+    vmName: "e2e-win01",
+    user: "Administrator",
+    password: ADMIN_FIXTURE,
+    script: "hostname",
+  }).script;
+  const call = script.indexOf("$items = & ([scriptblock]::Create($text)) 2>&1");
+  const scrub = script.indexOf(
+    "foreach ($f in $forms) { $line = $line.Replace($f, '[redacted]') }",
+  );
+  assert(call > 0 && call < scrub);
+  // Between the call and the scrub: no pipeline, no cmdlet, no function call.
+  const between = script.slice(call, scrub).split("\n").filter((l) =>
+    !/^\s*#/.test(l)
+  ).join("\n");
+  assertFalse(/\|/.test(between), "a pipeline before the scrub");
+  for (
+    const cmd of [
+      "ForEach-Object",
+      "Out-String",
+      "ConvertTo-Json",
+      "Write-",
+      "Where-Object",
+      "Select-Object",
+    ]
+  ) assertFalse(between.includes(cmd), cmd);
+  const rest = (script.split("$status = 0")[1] ?? "").split("\n").filter((l) =>
+    !/^\s*#/.test(l)
+  ).join("\n");
+  assertFalse(/\bfunction\b/.test(rest), "a function in the capture path");
+  // The only cmdlet after it gets the scrubbed, capped output.
+  const json = script.indexOf(
+    "@{ output = $output; exitStatus = $status; truncated = $truncated } | ConvertTo-Json -Compress",
+  );
+  assert(json > scrub);
 });

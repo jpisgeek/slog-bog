@@ -722,7 +722,10 @@ $sshd = Join-Path $env:WINDIR 'System32\\OpenSSH\\sshd.exe'
 if ($LASTEXITCODE -ne 0) { throw 'sshd configuration test failed' }
 Set-Service -Name sshd -StartupType Automatic
 Restart-Service -Name sshd -Force
-$effective = @(& $sshd -T -C 'user=Administrator,host=localhost,addr=127.0.0.1')
+# The connection spec applies Match blocks for an administrator; the address
+# is the loopback address, built here rather than written out.
+$spec = 'user=Administrator,host=localhost,addr=' + [Net.IPAddress]::Loopback.ToString()
+$effective = @(& $sshd -T -C $spec)
 if ($LASTEXITCODE -ne 0) { throw 'sshd effective settings unreadable' }
 foreach ($want in @('passwordauthentication no', 'kbdinteractiveauthentication no')) {
   $found = $false
@@ -3405,51 +3408,53 @@ Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $Data.script, $secur
       [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($plain + 'Password')))) {
     if ($f.Length -gt 0) { $forms.Add($f) }
   }
-  function Remove-Secret([string]$s) {
-    foreach ($f in $forms) { $s = $s.Replace($f, '[redacted]') }
-    return $s
+  $status = 0
+  $global:LASTEXITCODE = 0
+  $limit = 524288
+  $items = @()
+  try {
+    # No cmdlet and no function gets the raw output: an assignment collects
+    # it (2>&1, so error records too) and a foreach statement walks it. A
+    # pipeline into ForEach-Object would show each raw line to module
+    # logging before the scrub. The whole output is in guest memory until
+    # the script ends. A script that stops with a terminating error keeps
+    # none of its output.
+    $items = & ([scriptblock]::Create($text)) 2>&1
+    if ($LASTEXITCODE) { $status = $LASTEXITCODE }
+  } catch { $status = 1; $items = @() }
+  $buffer = [Text.StringBuilder]::new()
+  $truncated = $false
+  foreach ($item in @($items)) {
+    if ($item -is [Management.Automation.ErrorRecord]) { $status = 1 }
+    # The scrub, with .NET only, BEFORE the cap.
+    $line = [string]$item
+    foreach ($f in $forms) { $line = $line.Replace($f, '[redacted]') }
+    $remaining = $limit - $buffer.Length
+    if ($line.Length + 1 -gt $remaining) { $truncated = $true }
+    if ($remaining -gt 0) {
+      $value = $line + [char]10
+      [void]$buffer.Append($value, 0, [Math]::Min($remaining, $value.Length))
+    }
   }
-  function Remove-TrailingPrefix([string]$s) {
-    # After a cut: drop any tail that is the start of a form, of any length.
-    # This drops more than needed rather than less.
+  # The cap keeps the head, never the tail, so only the end can hold a cut
+  # form: after a cut, drop any tail that is the start of a form, of any
+  # length (more than needed, never less).
+  $output = $buffer.ToString()
+  if ($truncated) {
     $changed = $true
     while ($changed) {
       $changed = $false
       foreach ($f in $forms) {
-        for ($k = [Math]::Min($f.Length - 1, $s.Length); $k -ge 1; $k--) {
-          if ($s.EndsWith($f.Substring(0, $k), [StringComparison]::Ordinal)) {
-            $s = $s.Substring(0, $s.Length - $k)
+        for ($k = [Math]::Min($f.Length - 1, $output.Length); $k -ge 1; $k--) {
+          if ($output.EndsWith($f.Substring(0, $k), [StringComparison]::Ordinal)) {
+            $output = $output.Substring(0, $output.Length - $k)
             $changed = $true
             break
           }
         }
       }
     }
-    return $s
   }
-  $status = 0
-  $global:LASTEXITCODE = 0
-  $limit = 524288
-  $buffer = [Text.StringBuilder]::new()
-  $truncated = $false
-  try {
-    # 2>&1: error records (stderr) come through this same scrub.
-    & ([scriptblock]::Create($text)) 2>&1 | ForEach-Object {
-      $line = Remove-Secret ([string]$_)
-      $remaining = $limit - $buffer.Length
-      if ($line.Length + 1 -gt $remaining) { $truncated = $true }
-      if ($remaining -gt 0) {
-        $value = $line + [char]10
-        [void]$buffer.Append($value, 0, [Math]::Min($remaining, $value.Length))
-      }
-      if ($_ -is [Management.Automation.ErrorRecord]) { $status = 1 }
-    }
-    if ($LASTEXITCODE) { $status = $LASTEXITCODE }
-  } catch { $status = 1 }
-  # The cap keeps the head, never the tail, so only the end can hold a cut
-  # form. The exception text above is not kept.
-  $output = $buffer.ToString()
-  if ($truncated) { $output = Remove-TrailingPrefix $output }
   @{ output = $output; exitStatus = $status; truncated = $truncated } | ConvertTo-Json -Compress
 }
 `,
@@ -5709,8 +5714,9 @@ export const model = {
         "Approving an update accepts its license terms: the task accepts " +
         "the EULA of each approved update that has one, and of no other. " +
         "Never restarts. An update no longer offered, or offered at a new " +
-        "revision, is recorded and skipped. Removes the task and its folder " +
-        "afterwards, also after a failure, unless the task still runs.",
+        "revision, is recorded and skipped. Tries to remove the task and its " +
+        "folder afterwards, also after a failure, unless the task still " +
+        "runs; cleanupComplete false reports a removal that failed.",
       arguments: UpdatesInstallArgsSchema,
       execute: logged("updatesInstall", updatesInstall),
     },
@@ -5719,7 +5725,8 @@ export const model = {
         "Windows Boot Manager is first in the UEFI boot order (not checked " +
         "on BIOS), no install task runs, and every VM is Off or Saved or " +
         "named in shutdownVms. Named VMs are shut down gracefully first; " +
-        "if a later step fails, they stay off and the record names them. " +
+        "if a later step fails, they stay off, and the record names them " +
+        "when the host replies (with no reply, the error says to check them). " +
         "Returns once the restart is requested; follow with waitHost.",
       arguments: RestartHostArgsSchema,
       execute: logged("restartHost", restartHost),

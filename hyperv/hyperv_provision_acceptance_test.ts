@@ -844,9 +844,9 @@ Deno.test("renderSetupComplete proves password sign-in is off before the done ma
   );
   const test = ps.indexOf("& $sshd -t");
   const restart = ps.indexOf("Restart-Service -Name sshd -Force");
-  const effective = ps.indexOf(
-    "$effective = @(& $sshd -T -C 'user=Administrator,host=localhost,addr=127.0.0.1')",
-  );
+  const effective = ps.indexOf("$effective = @(& $sshd -T -C $spec)");
+  assertStringIncludes(ps, "[Net.IPAddress]::Loopback.ToString()");
+  assertFalse(ps.includes("127.0.0.1"), "a loopback literal");
   const done = ps.indexOf("swamp-provision-done.txt");
   assert(test > 0 && test < restart && restart < effective && effective < done);
   assertStringIncludes(

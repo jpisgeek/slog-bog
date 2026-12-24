@@ -41,8 +41,9 @@ caveats: |
      folder that only SYSTEM and Administrators can use. It never restarts.
      An update that is no longer offered, or offered at another revision, is
      recorded (`notOffered`) and skipped. It uses one SSH connection for the
-     whole install, so a short-lived agent key is enough. The task and folder
-     are removed afterwards, also after a failure; a task that still runs at
+     whole install, so a short-lived agent key is enough. It tries to remove
+     the task and folder afterwards, also after a failure, and reports
+     `cleanupComplete: false` when a removal fails; a task that still runs at
      the time limit is left alone, and the next install removes it once it
      is idle. One host-wide lock lets only one install, or one restart, act
      at a time. A task result whose outcome disagrees with its result code,
@@ -57,9 +58,11 @@ caveats: |
      restart it sets a volatile registry key, which Windows removes at the
      next boot; `updatesInstall` refuses while that key exists. If a step
      fails after it has begun to stop VMs, the host does not restart, the
-     stopped VMs stay off, and the method writes its record with
-     `restartIssued: false`, the failure, and the names of the VMs that are
-     off, before it fails. If the VM states cannot be read at that point,
+     stopped VMs stay off, and, when the host replies, the method writes
+     its record with `restartIssued: false`, the failure, and the names of
+     the VMs that are off, before it fails. If the reply is lost (the
+     connection drops), no record is written, and the error says that VMs
+     named in `shutdownVms` may be off and to check them. If the VM states cannot be read at that point,
      the record says so (`vmStateKnown: false`) and the error tells you to
      check every VM in `shutdownVms`. The key is removed again in that case.
   4. `waitHost` is read-only. After a restart, Windows can restart a second
@@ -73,8 +76,11 @@ caveats: |
   every change succeeded and lists no pending update at all (approved or
   not), no restart signal and no leftover; and when a restart ran or the
   install needed one, both the restart and the wait succeeded, and the wait
-  ran after the restart from the boot time it recorded. Anything
-  missing or unreadable counts against clean, and the report lists each
+  ran after the restart from the boot time it recorded. These records
+  decide it, and each one missing or unreadable counts against clean: the
+  install record, the final scan, every restart record and every
+  successful wait's record. The first scan only fills the "before" part
+  of the report. The report lists each
   reason. When the approved updates are installed but other updates are
   still pending, it says so and is not clean. The update agent's restart
   signal is unknown over SSH; the report shows a line when it is. Host text
@@ -159,7 +165,8 @@ caveats: |
     target mismatch`), as `deleteDisk` already checked its reply. The
     edition is matched exactly, code unit by code unit.
   - **Stored `guestExec` output keeps no part of the password.** With
-    `storeOutput`, output cut at the 512 KiB cap could end in the first
+    `storeOutput`, output cut at the cap (524,288 characters, counted as
+    UTF-16 code units, not bytes) could end in the first
     characters of the password, which the scrub (whole forms only) missed.
     The guest now removes every form of the password the scrub knows
     (plain, base64 UTF-8, base64 UTF-16LE and the two answer-file forms)
@@ -383,8 +390,9 @@ security: |
   `password`, travel only as request data on SSH stdin, never in script text,
   so script-block logging cannot capture them.
 
-  They are also kept out of every cmdlet's parameters in plain text, which
-  is what host module logging (event 4103) records; a cmdlet that takes a
+  This model's own code also keeps them out of every cmdlet's parameters
+  and pipeline input in plain text, which is what module logging (event
+  4103) records; a cmdlet that takes a
   credential gets a SecureString, which the log shows only as its type. The launcher parses each request with
   .NET and removes the password-bearing fields (`password`, `adminPassword`,
   `otp` and `unattend`, whose answer file holds the one-time password) before
@@ -439,7 +447,15 @@ security: |
     logging (event 4104) can record its full text, and Windows logs
     suspicious script blocks even when script-block logging is off. Keep
     secrets out of scripts, and treat both machines' PowerShell logs as able
-    to hold any script you run (see "Guest passwords").
+    to hold any script you run (see "Guest passwords"). The same holds for
+    the script's output: this model's wrapper collects it with an
+    assignment and scrubs it with .NET, so it gives no raw output to any
+    cmdlet, but the script itself can (`Write-Output`, `Out-String` and
+    the like), and guest module logging can record what those cmdlets
+    receive, a password the script prints included. The whole output is in
+    guest memory until the script ends. A script that stops with a
+    terminating error keeps none of its output, and a run that reaches its
+    time limit returns no reply, so nothing is stored.
 
   **What the identifiers themselves reveal.** Inventory resource IDs are not
   opaque. (The four update resources are the exception: they have fixed

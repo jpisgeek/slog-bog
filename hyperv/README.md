@@ -48,8 +48,9 @@ Install exactly the named updates, by updateId and revision, as SYSTEM in a
 one-time task, in one SSH connection. Approving an update accepts its license
 terms: the task accepts the EULA of each approved update that has one, and of no
 other. Never restarts. An update no longer offered, or offered at a new
-revision, is recorded and skipped. Removes the task and its folder afterwards,
-also after a failure, unless the task still runs.
+revision, is recorded and skipped. Tries to remove the task and its folder
+afterwards, also after a failure, unless the task still runs; cleanupComplete
+false reports a removal that failed.
 
 | argument             | type            | required | default | description                                                                                           |
 | -------------------- | --------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------- |
@@ -63,8 +64,9 @@ also after a failure, unless the task still runs.
 Restart the host. Refuses, with nothing changed, unless Windows Boot Manager is
 first in the UEFI boot order (not checked on BIOS), no install task runs, and
 every VM is Off or Saved or named in shutdownVms. Named VMs are shut down
-gracefully first; if a later step fails, they stay off and the record names
-them. Returns once the restart is requested; follow with waitHost.
+gracefully first; if a later step fails, they stay off, and the record names
+them when the host replies (with no reply, the error says to check them).
+Returns once the restart is requested; follow with waitHost.
 
 | argument      | type            | required | default | description                                                                                                    |
 | ------------- | --------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------- |
@@ -288,13 +290,14 @@ other update. Read `eulaAccepted` in the scan before you approve.
    Administrators can use. It never restarts. An update that is no longer
    offered, or offered at another revision, is recorded (`notOffered`) and
    skipped. It uses one SSH connection for the whole install, so a short-lived
-   agent key is enough. The task and folder are removed afterwards, also after a
-   failure; a task that still runs at the time limit is left alone, and the next
-   install removes it once it is idle. One host-wide lock lets only one install,
-   or one restart, act at a time. A task result whose outcome disagrees with its
-   result code, HRESULT or restart flag is refused and not stored. If the
-   install fails after its task could have started, the error says so: run
-   `updatesScan` before you try again.
+   agent key is enough. It tries to remove the task and folder afterwards, also
+   after a failure, and reports `cleanupComplete: false` when a removal fails; a
+   task that still runs at the time limit is left alone, and the next install
+   removes it once it is idle. One host-wide lock lets only one install, or one
+   restart, act at a time. A task result whose outcome disagrees with its result
+   code, HRESULT or restart flag is refused and not stored. If the install fails
+   after its task could have started, the error says so: run `updatesScan`
+   before you try again.
 3. `restartHost` refuses, with nothing changed, unless Windows Boot Manager is
    first in the UEFI boot order with no one-time boot sequence (not checked on a
    BIOS host), no install task runs, and every VM is Off or Saved or named in
@@ -302,11 +305,14 @@ other update. Read `eulaAccepted` in the scan before you approve.
    again. Before it requests the restart it sets a volatile registry key, which
    Windows removes at the next boot; `updatesInstall` refuses while that key
    exists. If a step fails after it has begun to stop VMs, the host does not
-   restart, the stopped VMs stay off, and the method writes its record with
-   `restartIssued: false`, the failure, and the names of the VMs that are off,
-   before it fails. If the VM states cannot be read at that point, the record
-   says so (`vmStateKnown: false`) and the error tells you to check every VM in
-   `shutdownVms`. The key is removed again in that case.
+   restart, the stopped VMs stay off, and, when the host replies, the method
+   writes its record with `restartIssued: false`, the failure, and the names of
+   the VMs that are off, before it fails. If the reply is lost (the connection
+   drops), no record is written, and the error says that VMs named in
+   `shutdownVms` may be off and to check them. If the VM states cannot be read
+   at that point, the record says so (`vmStateKnown: false`) and the error tells
+   you to check every VM in `shutdownVms`. The key is removed again in that
+   case.
 4. `waitHost` is read-only. After a restart, Windows can restart a second time,
    so it waits until the boot time is newer than `sinceBootTime`, stays the same
    for `stableSec`, and no restart is pending.
@@ -318,11 +324,13 @@ the install task and folder were removed; a final scan after every change
 succeeded and lists no pending update at all (approved or not), no restart
 signal and no leftover; and when a restart ran or the install needed one, both
 the restart and the wait succeeded, and the wait ran after the restart from the
-boot time it recorded. Anything missing or unreadable counts against clean, and
-the report lists each reason. When the approved updates are installed but other
-updates are still pending, it says so and is not clean. The update agent's
-restart signal is unknown over SSH; the report shows a line when it is. Host
-text in its Markdown is escaped.
+boot time it recorded. These records decide it, and each one missing or
+unreadable counts against clean: the install record, the final scan, every
+restart record and every successful wait's record. The first scan only fills the
+"before" part of the report. The report lists each reason. When the approved
+updates are installed but other updates are still pending, it says so and is not
+clean. The update agent's restart signal is unknown over SSH; the report shows a
+line when it is. Host text in its Markdown is escaped.
 
 **What the report stores.** Swamp keeps the report's Markdown and JSON with the
 workflow run, in the repository's Swamp datastore, where `swamp report get`
@@ -395,13 +403,13 @@ holding host inventory, like the resources this model writes.
   `deleteDisk` already checked its reply. The edition is matched exactly, code
   unit by code unit.
 - **Stored `guestExec` output keeps no part of the password.** With
-  `storeOutput`, output cut at the 512 KiB cap could end in the first characters
-  of the password, which the scrub (whole forms only) missed. The guest now
-  removes every form of the password the scrub knows (plain, base64 UTF-8,
-  base64 UTF-16LE and the two answer-file forms) from each output line, error
-  lines included, before the cap, and after a cut drops any tail that is the
-  start of a form. The host repeats both. The cap keeps the head of the output,
-  never the tail.
+  `storeOutput`, output cut at the cap (524,288 characters, counted as UTF-16
+  code units, not bytes) could end in the first characters of the password,
+  which the scrub (whole forms only) missed. The guest now removes every form of
+  the password the scrub knows (plain, base64 UTF-8, base64 UTF-16LE and the two
+  answer-file forms) from each output line, error lines included, before the
+  cap, and after a cut drops any tail that is the start of a form. The host
+  repeats both. The cap keeps the head of the output, never the tail.
 - **Guest SSH setup proves its result.** On an image that already had the key
   file or a running sshd, setup kept the file's other access grants and left
   sshd on its old settings. It now sets the key file's whole access list and
@@ -609,15 +617,16 @@ cleanup fails). Both passwords, and `guestExec`'s `password`, travel only as
 request data on SSH stdin, never in script text, so script-block logging cannot
 capture them.
 
-They are also kept out of every cmdlet's parameters in plain text, which is what
-host module logging (event 4103) records; a cmdlet that takes a credential gets
-a SecureString, which the log shows only as its type. The launcher parses each
-request with .NET and removes the password-bearing fields (`password`,
-`adminPassword`, `otp` and `unattend`, whose answer file holds the one-time
-password) before the one cmdlet that reads the request, `ConvertFrom-Json`, sees
-it. It then re-attaches them through .NET. Credentials are built with .NET, the
-answer file is written with .NET, and only a SecureString crosses to the guest.
-Unit tests prove this against the code; it has not yet been observed on a host.
+This model's own code also keeps them out of every cmdlet's parameters and
+pipeline input in plain text, which is what module logging (event 4103) records;
+a cmdlet that takes a credential gets a SecureString, which the log shows only
+as its type. The launcher parses each request with .NET and removes the
+password-bearing fields (`password`, `adminPassword`, `otp` and `unattend`,
+whose answer file holds the one-time password) before the one cmdlet that reads
+the request, `ConvertFrom-Json`, sees it. It then re-attaches them through .NET.
+Credentials are built with .NET, the answer file is written with .NET, and only
+a SecureString crosses to the guest. Unit tests prove this against the code; it
+has not yet been observed on a host.
 
 A `guestExec` script is exposed more widely than the passwords. On the host, the
 launcher's `ConvertFrom-Json` and `Invoke-Command -ArgumentList` both carry its
@@ -661,7 +670,14 @@ logs as able to hold any script you run.
   (event 4104) can record its full text, and Windows logs suspicious script
   blocks even when script-block logging is off. Keep secrets out of scripts, and
   treat both machines' PowerShell logs as able to hold any script you run (see
-  "Guest passwords").
+  "Guest passwords"). The same holds for the script's output: this model's
+  wrapper collects it with an assignment and scrubs it with .NET, so it gives no
+  raw output to any cmdlet, but the script itself can (`Write-Output`,
+  `Out-String` and the like), and guest module logging can record what those
+  cmdlets receive, a password the script prints included. The whole output is in
+  guest memory until the script ends. A script that stops with a terminating
+  error keeps none of its output, and a run that reaches its time limit returns
+  no reply, so nothing is stored.
 
 **What the identifiers themselves reveal.** Inventory resource IDs are not
 opaque. (The four update resources are the exception: they have fixed names
