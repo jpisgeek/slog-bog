@@ -375,7 +375,11 @@ holding host inventory, like the resources this model writes.
   could both exist (`output-folder-case-sensitive`). A folder not yet made is
   judged by the nearest folder above it. Where Windows or the file system has no
   such setting, the folder is not case-sensitive; any other failure to read it
-  refuses (`case-sensitivity-unreadable`).
+  refuses (`case-sensitivity-unreadable`). Its reply must name the requested
+  image (path and ISO path compared as the ID compares them, edition and size
+  exactly), or nothing is written (`buildWindowsImage target
+  mismatch`), as
+  `deleteDisk` already checked its reply.
 - **A sweep refuses same-named objects instead of keeping one.** Hyper-V allows
   two VMs, two virtual switches, or two checkpoints of one VM with the same
   name. They got one resource ID, so `discover` (or a checkpoint method's record

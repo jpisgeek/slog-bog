@@ -541,3 +541,31 @@ Deno.test("nested rows are closed: an unknown key at any depth is refused", asyn
     assertFalse(message.includes(MARK));
   }
 });
+
+Deno.test("buildWindowsImage refuses a reply about another image", async () => {
+  const c = ALT("buildWindowsImage");
+  // The good reply is written.
+  const ok: unknown[] = [];
+  await run(c, [IMAGE], ok);
+  assertEquals(ok.length, 1);
+  // Same image in another case: one file on Windows, still accepted.
+  const upper: unknown[] = [];
+  await run(c, [{ ...IMAGE, path: "C:\\IMAGES\\WS.VHDX" }], upper);
+  assertEquals(upper.length, 1);
+  for (
+    const reply of [
+      { ...IMAGE, path: "C:\\images\\other.vhdx" },
+      { ...IMAGE, isoPath: "C:\\iso\\other.iso" },
+      { ...IMAGE, edition: "Windows Server 2025 Datacenter" },
+      { ...IMAGE, sizeGb: 65 },
+    ]
+  ) {
+    const written: unknown[] = [];
+    await assertRejects(
+      () => run(c, [reply], written),
+      Error,
+      "target mismatch",
+    );
+    assertEquals(written.length, 0);
+  }
+});

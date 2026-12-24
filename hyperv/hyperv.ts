@@ -2520,7 +2520,10 @@ $stamp = $iso.LastWriteTimeUtc.ToString('o')
 $exists = Test-Path -LiteralPath $output
 $prior = $Data.prior
 if ($exists -and -not $Data.rebuild) {
-  if ($prior -and $prior.path -eq $output -and $prior.isoPath -eq $Data.isoPath -and
+  # Ordinal, case-insensitive: the prior record was found by the image ID,
+  # which folds case; a linguistic -eq could match a different spelling.
+  if ($prior -and [string]::Equals([string]$prior.path, $output, [StringComparison]::OrdinalIgnoreCase) -and
+      [string]::Equals([string]$prior.isoPath, [string]$Data.isoPath, [StringComparison]::OrdinalIgnoreCase) -and
       $prior.isoLength -eq $iso.Length -and $prior.isoLastWriteTime -ceq $stamp -and
       $prior.edition -ceq $Data.edition -and $prior.sizeGb -eq $Data.sizeGb -and
       (Get-VHD -Path $output).Size -eq ($Data.sizeGb * 1GB)) {
@@ -2634,6 +2637,16 @@ $record | ConvertTo-Json -Compress
       "edition must match exactly one edition in the ISO; list them on the " +
         "host with Get-WindowsImage",
     );
+  }
+  // Held to the request before it is written under the request's ID, as
+  // deleteDisk does: a reply about another image is refused. Paths compare as
+  // the ID does (case folded per code unit); the rest exactly.
+  if (
+    foldWindowsPath(result.path) !== foldWindowsPath(args.outputPath) ||
+    foldWindowsPath(result.isoPath) !== foldWindowsPath(args.isoPath) ||
+    result.edition !== args.edition || result.sizeGb !== args.sizeGb
+  ) {
+    throw new Error("buildWindowsImage target mismatch");
   }
   return [await ctx.writeResource("image", id, result)];
 }
