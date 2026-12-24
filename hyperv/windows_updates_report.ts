@@ -181,6 +181,9 @@ export function judgeClean(
     if (inst.unchecked.length) {
       why.push("the search failed before an approved update was looked for");
     }
+    if (inst.unknown.length) {
+      why.push("an approved update's result is unknown (it may be installed)");
+    }
     if (inst.error !== null) why.push("the install reported an error");
     if (!inst.cleanupComplete) {
       why.push("the install task or work folder was not removed");
@@ -284,6 +287,7 @@ export function summarise(
     failed: (install?.failed ?? []).map(label),
     notOffered: (install?.notOffered ?? []).map(label),
     unchecked: (install?.unchecked ?? []).map(label),
+    unknown: (install?.unknown ?? []).map(label),
     installError: install?.error ?? null,
     restart: restart
       ? {
@@ -349,6 +353,7 @@ export function render(s: ReturnType<typeof summarise>): string {
   out.push(lines("Failed", s.failed));
   out.push(lines("No longer offered", s.notOffered));
   out.push(lines("Not looked for (the search failed)", s.unchecked));
+  out.push(lines("Result unknown (may be installed)", s.unknown));
   if (s.installError) out.push(`Install error: ${s.installError}.\n`);
   if (s.restart) {
     out.push(

@@ -29,7 +29,9 @@ caveats: |
      drivers) with their `updateId`, `revision`, KB, title, severity and
      reboot behaviour, and the OS build, last boot time and any pending
      restart. It also reports leftover install tasks and whether
-     `restartHost` would refuse. Its `approvable` list is the input for
+     `restartHost` would refuse on boot order or VM states; it takes no
+     lock, so it cannot see an install that starts at the same moment, and
+     `restartHost` checks that itself. Its `approvable` list is the input for
      `updatesInstall`, which takes at most 40 updates, each ID once: when
      a scan lists more, choose up to 40 to approve. A search just after boot can take minutes. Its
      `updateAgent` restart flag is null over SSH, because Windows refuses
@@ -43,7 +45,9 @@ caveats: |
      An update that is no longer offered, or offered at another revision, is
      recorded (`notOffered`) and skipped. If the search fails before it has
      listed every update, the approved updates it did not reach are
-     recorded as `unchecked`, not as `notOffered`. It uses one SSH connection for the
+     recorded as `unchecked`, not as `notOffered`. If the install began
+     but the result of an approved update could not be read, that update
+     is recorded as `unknown` (it may be installed), never as failed. It uses one SSH connection for the
      whole install, so a short-lived agent key is enough. It tries to remove
      the task and folder afterwards, also after a failure, and reports
      `cleanupComplete: false` when a removal fails; a task that still runs at
@@ -78,7 +82,7 @@ caveats: |
   The `@jpisgeek/windows-updates` report says clean only in one state:
   exactly one install ran, its step succeeded and its record was read; every approved update
   was installed, none failed, installed with errors, was no longer
-  offered or was left unchecked, and the install task and folder were removed; a final scan after
+  offered, or was left unchecked or unknown, and the install task and folder were removed; a final scan after
   every change succeeded and lists no pending update at all (approved or
   not), no restart signal and no leftover; and when a restart ran or the
   install needed one, both the restart and the wait succeeded, and the wait

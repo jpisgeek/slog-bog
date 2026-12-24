@@ -335,7 +335,7 @@ Deno.test("disk ownership is compared by file identity, never by path text", () 
   assert(ids > 0 && ids < withDisks.indexOf("Remove-VM -VM $vm -Force"));
   assertStringIncludes(
     withDisks,
-    "if ($current.Contains($diskIds[$i])) { $blocked = $true }",
+    "if ($current.Contains($now)) { $blocked = $true }",
   );
   // The helper opens for read attributes only and writes nothing.
   assertStringIncludes(FileIdentity, "0x80, 7, [IntPtr]::Zero, 3, 0x02000000");
@@ -379,4 +379,19 @@ Deno.test("one chain walk: ends only on no parent, refuses cycles, keeps the dep
       `if (Test-SameText $why '${text}') { throw "hyperv-delete:${code}" }`,
     );
   }
+});
+
+Deno.test("each disk is re-read just before removal and refused if it changed", () => {
+  const loop = withDisks.split("for ($i = 0; $i -lt $disks.Count; $i++) {")[1];
+  const reread = loop.indexOf("$now = Get-DiskIdentity $d");
+  const changed = loop.indexOf(
+    "if (-not (Test-SameText $now $diskIds[$i])) { $blocked = $true }",
+  );
+  const other = loop.indexOf(
+    "if ($current.Contains($now)) { $blocked = $true }",
+  );
+  const remove = loop.indexOf(
+    "Remove-Item -LiteralPath $d -Force -ErrorAction Stop",
+  );
+  assert(reread > 0 && reread < changed && changed < other && other < remove);
 });

@@ -197,7 +197,7 @@ const ALLOW: [string, string][] = [
     "a HashSet with the Ordinal comparer, of hex identities",
   ],
   [
-    "$current.Contains($diskIds[$i])",
+    "$current.Contains($now)",
     "a HashSet with the Ordinal comparer, of hex identities",
   ],
   [

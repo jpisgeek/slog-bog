@@ -36,7 +36,9 @@ swamp extension pull @jpisgeek/hyperv
 
 Read-only: list pending software updates (ID, revision, KB, title, severity,
 reboot behaviour), the OS build, last boot time, whether a restart is pending,
-leftover install tasks, and whether a restart would be refused. Changes nothing.
+leftover install tasks, and whether restartHost would refuse on boot order or VM
+states (it takes no lock, so it cannot see an install starting at the same
+moment). Changes nothing.
 
 | argument     | type    | required | default | description                                                           |
 | ------------ | ------- | -------- | ------- | --------------------------------------------------------------------- |
@@ -243,19 +245,19 @@ disks in place and use deleteDisk on its child.
 
 ### Data written
 
-| resource        | lifetime | fields                                                                                                                                                                                                                       | description                                                                                               |
-| --------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `updateScan`    | infinite | `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                                       | Pending software updates and host restart facts, from updatesScan.                                        |
-| `updateInstall` | infinite | `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `unchecked`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete` | Each approved update's outcome, from updatesInstall.                                                      |
-| `hostRestart`   | infinite | `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                  | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
-| `hostBoot`      | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                            | Proof of a stable boot after a restart, from waitHost.                                                    |
-| `image`         | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                                                    | Windows golden image metadata.                                                                            |
-| `exec`          | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
-| `diskDelete`    | infinite | `path`, `vhdType`, `parentPath`                                                                                                                                                                                              | Verified removal of one virtual disk.                                                                     |
-| `vmHost`        | infinite | `name`, `logicalProcessorCount`, `memoryCapacityBytes`, `virtualMachinePath`, `vmCount`, `switchCount`                                                                                                                       | The Hyper-V host itself: capacity and where it keeps VMs.                                                 |
-| `vm`            | infinite | `name`, `state`, `status`, `generation`, `cpuCount`, `memoryAssignedBytes`, `uptimeSeconds`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`                                                                      | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
-| `checkpoint`    | infinite | `vmName`, `name`, `checkpointType`, `createdAt`, `parentName`                                                                                                                                                                | One record per checkpoint. createdAt is normalised to ISO-8601 from the /Date(ms)/ form PowerShell emits. |
-| `vmSwitch`      | infinite | `name`, `switchType`                                                                                                                                                                                                         | One record per virtual switch, with its type resolved from the numeric form PowerShell returns.           |
+| resource        | lifetime | fields                                                                                                                                                                                                                                  | description                                                                                               |
+| --------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `updateScan`    | infinite | `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                                                  | Pending software updates and host restart facts, from updatesScan.                                        |
+| `updateInstall` | infinite | `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `unchecked`, `unknown`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete` | Each approved update's outcome, from updatesInstall.                                                      |
+| `hostRestart`   | infinite | `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                             | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
+| `hostBoot`      | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                                       | Proof of a stable boot after a restart, from waitHost.                                                    |
+| `image`         | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                                                               | Windows golden image metadata.                                                                            |
+| `exec`          | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                           | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
+| `diskDelete`    | infinite | `path`, `vhdType`, `parentPath`                                                                                                                                                                                                         | Verified removal of one virtual disk.                                                                     |
+| `vmHost`        | infinite | `name`, `logicalProcessorCount`, `memoryCapacityBytes`, `virtualMachinePath`, `vmCount`, `switchCount`                                                                                                                                  | The Hyper-V host itself: capacity and where it keeps VMs.                                                 |
+| `vm`            | infinite | `name`, `state`, `status`, `generation`, `cpuCount`, `memoryAssignedBytes`, `uptimeSeconds`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`                                                                                 | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
+| `checkpoint`    | infinite | `vmName`, `name`, `checkpointType`, `createdAt`, `parentName`                                                                                                                                                                           | One record per checkpoint. createdAt is normalised to ISO-8601 from the /Date(ms)/ form PowerShell emits. |
+| `vmSwitch`      | infinite | `name`, `switchType`                                                                                                                                                                                                                    | One record per virtual switch, with its type resolved from the numeric form PowerShell returns.           |
 
 ## Example
 
@@ -278,12 +280,14 @@ other update. Read `eulaAccepted` in the scan before you approve.
 1. `updatesScan` is read-only. It lists pending software updates (no drivers)
    with their `updateId`, `revision`, KB, title, severity and reboot behaviour,
    and the OS build, last boot time and any pending restart. It also reports
-   leftover install tasks and whether `restartHost` would refuse. Its
-   `approvable` list is the input for `updatesInstall`, which takes at most 40
-   updates, each ID once: when a scan lists more, choose up to 40 to approve. A
-   search just after boot can take minutes. Its `updateAgent` restart flag is
-   null over SSH, because Windows refuses that COM object to a remote session;
-   the two registry flags still apply.
+   leftover install tasks and whether `restartHost` would refuse on boot order
+   or VM states; it takes no lock, so it cannot see an install that starts at
+   the same moment, and `restartHost` checks that itself. Its `approvable` list
+   is the input for `updatesInstall`, which takes at most 40 updates, each ID
+   once: when a scan lists more, choose up to 40 to approve. A search just after
+   boot can take minutes. Its `updateAgent` restart flag is null over SSH,
+   because Windows refuses that COM object to a remote session; the two registry
+   flags still apply.
 2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it is
    given, as SYSTEM in a one-time scheduled task, and accepts the license terms
    of those updates only. The task's script is in its own arguments, so SYSTEM
@@ -291,9 +295,11 @@ other update. Read `eulaAccepted` in the scan before you approve.
    Administrators can use. It never restarts. An update that is no longer
    offered, or offered at another revision, is recorded (`notOffered`) and
    skipped. If the search fails before it has listed every update, the approved
-   updates it did not reach are recorded as `unchecked`, not as `notOffered`. It
-   uses one SSH connection for the whole install, so a short-lived agent key is
-   enough. It tries to remove the task and folder afterwards, also after a
+   updates it did not reach are recorded as `unchecked`, not as `notOffered`. If
+   the install began but the result of an approved update could not be read,
+   that update is recorded as `unknown` (it may be installed), never as failed.
+   It uses one SSH connection for the whole install, so a short-lived agent key
+   is enough. It tries to remove the task and folder afterwards, also after a
    failure, and reports `cleanupComplete: false` when a removal fails; a task
    that still runs at the time limit is left alone, and the next install removes
    it once it is idle. One host-wide lock lets only one install, or one restart,
@@ -324,18 +330,18 @@ other update. Read `eulaAccepted` in the scan before you approve.
 
 The `@jpisgeek/windows-updates` report says clean only in one state: exactly one
 install ran, its step succeeded and its record was read; every approved update
-was installed, none failed, installed with errors, was no longer offered or was
-left unchecked, and the install task and folder were removed; a final scan after
-every change succeeded and lists no pending update at all (approved or not), no
-restart signal and no leftover; and when a restart ran or the install needed
-one, both the restart and the wait succeeded, and the wait ran after the restart
-from the boot time it recorded. These records decide it, and each one missing or
-unreadable counts against clean: the install record, the final scan, every
-restart record and every successful wait's record. The first scan only fills the
-"before" part of the report. The report lists each reason. When the approved
-updates are installed but other updates are still pending, it says so and is not
-clean. The update agent's restart signal is unknown over SSH; the report shows a
-line when it is. Host text in its Markdown is escaped.
+was installed, none failed, installed with errors, was no longer offered, or was
+left unchecked or unknown, and the install task and folder were removed; a final
+scan after every change succeeded and lists no pending update at all (approved
+or not), no restart signal and no leftover; and when a restart ran or the
+install needed one, both the restart and the wait succeeded, and the wait ran
+after the restart from the boot time it recorded. These records decide it, and
+each one missing or unreadable counts against clean: the install record, the
+final scan, every restart record and every successful wait's record. The first
+scan only fills the "before" part of the report. The report lists each reason.
+When the approved updates are installed but other updates are still pending, it
+says so and is not clean. The update agent's restart signal is unknown over SSH;
+the report shows a line when it is. Host text in its Markdown is escaped.
 
 **What the report stores.** Swamp keeps the report's Markdown and JSON with the
 workflow run, in the repository's Swamp datastore, where `swamp report get`

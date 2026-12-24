@@ -158,3 +158,11 @@ Deno.test("install results: outcome and fields must agree", () => {
     "error without an hresult",
   );
 });
+
+Deno.test("a provisioning refusal before creation gives no deletion advice", () => {
+  const msg = provisionUnresolvedMessage(
+    new Error("powershell over ssh failed (exit 1): vm-already-exists"),
+  );
+  assertFalse(msg.includes("Delete that VM"));
+  assertStringIncludes(msg, "created nothing");
+});

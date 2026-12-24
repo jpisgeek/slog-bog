@@ -3032,9 +3032,16 @@ export const ProvisionResponse = z.union([ProvisionFailure, VmCreatedRecord]);
  * fields disagree. The original reason comes first.
  */
 export function provisionUnresolvedMessage(e: unknown): string {
-  return `${e instanceof Error ? e.message : "provisionWindows failed"}. If ` +
-    `the VM was created, provisioning may have stopped before the ` +
-    `administrator password was rotated. ${REMEDY}`;
+  const msg = e instanceof Error ? e.message : "provisionWindows failed";
+  // Refused before this run created anything: the VM is not this run's,
+  // and holds no one-time password from it. No deletion advice.
+  if (msg.endsWith(": vm-already-exists")) {
+    return `${msg}. A VM with that name existed before this run; this run ` +
+      "created nothing, so do not delete that VM for this reason.";
+  }
+  return `${msg}. If this run created the VM (it did not exist before), ` +
+    "provisioning may have stopped before the administrator password was " +
+    `rotated, and the one-time password may still be valid. ${REMEDY}`;
 }
 
 /** The cap on failed one-time-password logons, well below any lockout threshold. */
@@ -3811,8 +3818,15 @@ for ($i = 0; $i -lt $disks.Count; $i++) {
   # everything mid-way".
   $blocked = $false
   try {
-    $current = Get-OtherDiskSet
-    if ($current.Contains($diskIds[$i])) { $blocked = $true }
+    # The file at this path NOW, not the one read before Remove-VM: if the
+    # path leads to another file, or another VM uses it, it is not removed.
+    $present = Test-Present $d
+    if ($present) {
+      $now = Get-DiskIdentity $d
+      if (-not (Test-SameText $now $diskIds[$i])) { $blocked = $true }
+      $current = Get-OtherDiskSet
+      if ($current.Contains($now)) { $blocked = $true }
+    }
   } catch {
     $blocked = $true
   }
@@ -4490,6 +4504,9 @@ async function updatesScan(
 export const INSTALL_OUTCOMES = [
   // Not looked for: the search failed before it listed every update.
   "unchecked",
+  // Install() began, but this update's result was not read: it may be
+  // installed. Never counted as failed.
+  "unknown",
   "notOffered",
   "revisionChanged",
   "selected",
@@ -4573,6 +4590,7 @@ foreach ($a in $approved) {
   $items[$a.id] = [ordered]@{ updateId = $a.id; revision = $a.rev; outcome = 'unchecked'; offeredRevision = $null; resultCode = $null; hresult = $null; rebootRequired = $false }
 }
 $reply = [ordered]@{ error = $null; hresult = $null; rebootRequired = $false; items = @() }
+$installStarted = $false
 try {
   $session = New-Object -ComObject Microsoft.Update.Session
   $session.ClientApplicationID = 'swamp-hyperv'
@@ -4607,6 +4625,9 @@ try {
     [void]$downloader.Download()
     $installer = $session.CreateUpdateInstaller()
     $installer.Updates = $selected
+    # From here Windows may install some of them: an approved update whose
+    # result is not read is unknown, never failed.
+    $installStarted = $true
     $result = $installer.Install()
     if ($null -eq $result.RebootRequired) { throw 'result' }
     $reply.rebootRequired = [bool]$result.RebootRequired
@@ -4625,6 +4646,11 @@ try {
 } catch {
   $reply.error = 'install-failed'
   $reply.hresult = [int]$_.Exception.HResult
+  if ($installStarted) {
+    foreach ($entry in @($items.Values)) {
+      if (Test-SameText $entry.outcome 'selected') { $entry.outcome = 'unknown' }
+    }
+  }
 }
 $reply.items = @($items.Values)
 $tmp = Join-Path $folder 'result.tmp'
@@ -4818,6 +4844,8 @@ export function summariseInstall(items: z.infer<typeof InstallItem>[]) {
     notOffered: pick("notOffered", "revisionChanged"),
     // The search failed before these were looked for: not a result.
     unchecked: pick("unchecked"),
+    // The install began but their results were not read: maybe installed.
+    unknown: pick("unknown"),
   };
 }
 
@@ -4874,6 +4902,12 @@ export function installResultContradiction(
         // Not looked for: only when the search failed.
         if (i.offeredRevision !== null || !notRun || r.error === null) {
           return `${at} is unchecked`;
+        }
+        break;
+      case "unknown":
+        // Selected, install began, result not read: only with an error.
+        if (!offeredSame || !notRun || r.error === null) {
+          return `${at} is unknown`;
         }
         break;
       case "notOffered":
@@ -4973,6 +5007,7 @@ export const UpdateInstallSchema = z.object({
   failed: z.array(UpdateRef),
   notOffered: z.array(UpdateRef),
   unchecked: z.array(UpdateRef),
+  unknown: z.array(UpdateRef),
   error: z.literal("install-failed").nullable(),
   hresult: z.number().int().nullable(),
   rebootRequired: z.boolean(),
@@ -5831,7 +5866,9 @@ export const model = {
       description: "Read-only: list pending software updates (ID, revision, " +
         "KB, title, severity, reboot behaviour), the OS build, last boot " +
         "time, whether a restart is pending, leftover install tasks, and " +
-        "whether a restart would be refused. Changes nothing.",
+        "whether restartHost would refuse on boot order or VM states (it " +
+        "takes no lock, so it cannot see an install starting at the same " +
+        "moment). Changes nothing.",
       arguments: UpdatesScanArgsSchema,
       execute: logged("updatesScan", updatesScan),
     },

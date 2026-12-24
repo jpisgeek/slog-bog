@@ -1114,7 +1114,7 @@ Deno.test("nothing past the point of no return may throw", async () => {
   const loop = after.indexOf("for ($i = 0; $i -lt $disks.Count");
   assertEquals(loop > 0, true);
   // The ownership re-check inside the loop must be wrapped.
-  const body = after.slice(loop, loop + 1200);
+  const body = after.slice(loop, loop + 2400);
   assertStringIncludes(body, "try {");
   assertStringIncludes(body, "$blocked = $true");
 });
@@ -1424,7 +1424,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
   });
   assertEquals(
     await sha256Hex(script),
-    "ed0337f70401de3c468d6101b61742839fd585f948e367a36f08db6ddf83b2ce",
+    "2419ec246231481e024b343e7294fcf8eebcfeeed8baef2d5f836dcd3b257c0a",
   );
 });
 

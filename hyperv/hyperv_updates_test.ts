@@ -1639,3 +1639,51 @@ Deno.test("a search that fails before listing updates stores unchecked, never no
   assertEquals(rec.unchecked, [{ updateId: ID_A, revision: 1 }]);
   assertEquals(rec.notOffered, []);
 });
+
+Deno.test("an update whose result was not read after Install() began is unknown, not failed", async () => {
+  const task = renderInstallTaskScript(TASK, [{ updateId: ID_A, revision: 1 }]);
+  const started = task.indexOf("$installStarted = $true");
+  assert(
+    started > 0 && started < task.indexOf("$result = $installer.Install()"),
+  );
+  assertStringIncludes(
+    task,
+    "if (Test-SameText $entry.outcome 'selected') { $entry.outcome = 'unknown' }",
+  );
+  // Unknown only with an install error.
+  const base = { rebootRequired: false };
+  const unknown = { ...item(ID_A, "unknown") };
+  assertEquals(
+    installResultContradiction({
+      ...base,
+      error: "install-failed",
+      hresult: -1,
+      items: [unknown],
+    } as never),
+    null,
+  );
+  assert(
+    installResultContradiction({
+      ...base,
+      error: null,
+      hresult: null,
+      items: [unknown],
+    } as never) !== null,
+  );
+  const written: unknown[] = [];
+  await assertRejects(() =>
+    runInstall(
+      DONE_REPLY({
+        error: "install-failed",
+        hresult: -1,
+        rebootRequired: false,
+        items: [unknown],
+      }),
+      written,
+    )
+  );
+  // deno-lint-ignore no-explicit-any
+  const rec = written[0] as any;
+  assertEquals(rec.unknown, [{ updateId: ID_A, revision: 1 }]);
+  assertEquals(rec.failed, []);
+});
