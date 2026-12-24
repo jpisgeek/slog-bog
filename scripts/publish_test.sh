@@ -24,7 +24,10 @@ echo "$*" >> "$STUB_STATE/swamp.log"
 # "swamp app build" (run in the app folder): restore the committed dist/.
 [ "$1 $2" = "app build" ] && { git checkout -q HEAD -- dist; exit 0; }
 # "swamp extension info": the registry lookup, as the real command answers it.
+# STUB_INFO_LATE replaces STUB_INFO from the third lookup on, which is after JP-GO.
 if [ "$1 $2" = "extension info" ]; then
+  i=$(( $(cat "$STUB_STATE/info.count" 2>/dev/null || echo 0) + 1 )); echo "$i" > "$STUB_STATE/info.count"
+  [ "$i" -ge 3 ] && STUB_INFO="${STUB_INFO_LATE:-${STUB_INFO:-}}"
   case "${STUB_INFO:-missing}" in
     missing) printf '{\n  "error": "Extension %s not found in the registry."\n}\n' "$3" >&2; exit 1 ;;
     exists) printf '{ "name": "%s", "latestVersion": "2026.1.1.0" }\n' "$3"; exit 0 ;;
@@ -228,7 +231,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO
+  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE
   ext=pubtest
 }
 # run_publish <answer> <args...>: sets rc and out.
@@ -473,8 +476,21 @@ never='{"check":"version-drift","output":"no previously published version found"
 new_case
 export STUB_DRY_MERGE="{\"warnings\":{\"versionDrift\":[$never]}}"
 run_publish JP-GO
-check "a first publish passes, asks the registry in both dry runs and says so" \
-  eval '[ $rc -eq 0 ] && pushed && has "FIRST PUBLISH: this name becomes public (@t/pubtest)" && [ "$(grep -c "^extension info @t/pubtest --json$" "$STUB_STATE/swamp.log")" = 2 ]'
+# One letter for each call: d dry run, i lookup, p push.
+calls="$(sed -n -e 's/^extension push .*--dry-run.*/d/p;t' -e 's/^extension push .*/p/p;t' \
+  -e 's/^extension info @t\/pubtest --json$/i/p' "$STUB_STATE/swamp.log" | tr -d '\n')"
+check "a first publish passes: a lookup after each dry run and one before the push" \
+  eval '[ $rc -eq 0 ] && pushed && [ "$calls" = didiip ]'
+check "a first publish is named at the approval step, before the question" \
+  eval 'printf "%s\n" "$out" | sed -n "/8\/8 operator approval/,/reversal/p" | grep -qF "FIRST PUBLISH: this name becomes public (@t/pubtest)"'
+
+for late in exists offline; do
+  new_case
+  export STUB_INFO_LATE="$late" STUB_DRY_MERGE="{\"warnings\":{\"versionDrift\":[$never]}}"
+  run_publish JP-GO
+  check "a first publish refuses when the lookup after JP-GO answers '$late'" \
+    eval '[ $rc -ne 0 ] && has "no longer confirms a first publish" && ! pushed'
+done
 
 new_case
 run_publish JP-GO

@@ -41,7 +41,8 @@
 # asks the operator to confirm those issues; its summary records the waiver.
 # Both runs also allow one versionDrift warning with the cause never-published,
 # if `swamp extension info` says that the registry does not have the extension.
-# Any other answer, or no clear answer, refuses. Gate 8 then says FIRST PUBLISH.
+# Any other answer, or no clear answer, refuses. Gate 8 then says FIRST PUBLISH,
+# and asks the registry again after JP-GO.
 #
 # An extension that lists `apps:` gets more (the plain path is unchanged):
 #   2 deno fmt and deno test leave the app folders out; in each app folder:
@@ -484,6 +485,11 @@ hash_now="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest
   echo "content hash changed since the review (${hash:0:12}… → ${hash_now:0:12}…) — not pushing." >&2
   exit 1
 }
+# JP-GO was for a new name. Someone can take the name while the operator decides.
+if [ "$first_publish" -eq 1 ]; then
+  not_in_registry ||
+    { echo "the registry lookup above no longer confirms a first publish — not pushing." >&2; exit 1; }
+fi
 # Interactive push: no --json and no --yes. Swamp asks the operator to confirm
 # any remaining review issues, and its summary records what was accepted. A
 # warning that appears only now is never waived by a flag.
