@@ -1633,6 +1633,31 @@ export function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
+/**
+ * Refuse, before any write, when two objects of one kind have the same
+ * identity (the exact parts their resource ID is built from). Hyper-V allows
+ * two VMs, switches or checkpoints with one name; both would get one ID, and
+ * the second write would silently replace the first. The error gives the
+ * kind and counts only: names are host data.
+ */
+export function assertUniqueIdentities(kind: string, ids: string[][]): void {
+  const seen = new Map<string, number>();
+  for (const id of ids) {
+    const k = frameParts(id);
+    seen.set(k, (seen.get(k) ?? 0) + 1);
+  }
+  const shared = [...seen.values()].filter((n) => n > 1);
+  if (shared.length) {
+    const objects = shared.reduce((a, b) => a + b, 0);
+    throw new Error(
+      `${objects} ${kind}(s) share a name with another ${kind} ` +
+        `(${shared.length} name(s) used more than once), so they would get ` +
+        `one record. Nothing was written. Rename one of each so every ` +
+        `${kind} has its own name.`,
+    );
+  }
+}
+
 async function discover(_args: unknown, ctx: Ctx) {
   const g = GlobalArgsSchema.parse(ctx.globalArgs);
   const handles = [];
@@ -1669,6 +1694,10 @@ $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
   const hostRec = top.host;
   const vms = top.vms;
   const switches = top.switches;
+  // Before the first write: a sweep never keeps one of two same-named
+  // objects and drops the other.
+  assertUniqueIdentities("VM", vms.map((v) => [v.Name]));
+  assertUniqueIdentities("virtual switch", switches.map((sw) => [sw.Name]));
 
   handles.push(
     await ctx.writeResource(
@@ -1957,6 +1986,15 @@ async function collectCheckpoints(
   ctx: Ctx,
 ): Promise<unknown[]> {
   const rows = await listCheckpoints(g, vmName, ctx.signal);
+  try {
+    assertUniqueIdentities("checkpoint", rows.map((c) => [c.VMName, c.Name]));
+  } catch (e) {
+    // This runs after a checkpoint method has acted: say that it did.
+    throw new Error(
+      "the checkpoint change itself completed, but no checkpoint records " +
+        `were written: ${e instanceof Error ? e.message : "duplicate names"}`,
+    );
+  }
   const handles = [];
   for (const c of rows) {
     handles.push(

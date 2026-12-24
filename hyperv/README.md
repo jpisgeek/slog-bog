@@ -351,6 +351,13 @@ holding host inventory, like the resources this model writes.
   fold case one character at a time, as Windows compares names: a path with a
   character whose lowercase is two characters or has another uppercase (U+0130,
   the Kelvin sign) gets a new image ID; other image paths keep theirs.
+- **A sweep refuses same-named objects instead of keeping one.** Hyper-V allows
+  two VMs, two virtual switches, or two checkpoints of one VM with the same
+  name. They got one resource ID, so `discover` (or a checkpoint method's record
+  write) silently kept only the last one. It now refuses before writing
+  anything, names the kind and the counts, and asks you to rename one. After a
+  checkpoint method, the change itself has completed; only its records are not
+  written.
 - **A failed provisioning cleanup no longer reports `removed`.** After a failed
   `provisionWindows`, the search for leftover disk files ignored its own errors,
   so a search that could not read the folder looked like "no disk left". It now

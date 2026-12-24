@@ -12,6 +12,7 @@ import {
   assert,
   assertEquals,
   assertFalse,
+  assertRejects,
   assertStringIncludes,
   assertThrows,
 } from "jsr:@std/assert@1";
@@ -20,6 +21,7 @@ import {
   asArray,
   assertDeleteConfirmed,
   assertRestoreConfirmed,
+  assertUniqueIdentities,
   CheckpointArgsSchema,
   classifyRemote,
   createVmRequest,
@@ -34,6 +36,7 @@ import {
   GuestExecArgsSchema,
   matchCheckpoints,
   MAX_OUTPUT_BYTES,
+  model,
   num,
   oneEnvelope,
   parseRow,
@@ -1523,4 +1526,82 @@ Deno.test("image identity folds case as Windows does, without merging different 
   );
   // The Kelvin sign lowercases to k but uppercases to itself: kept apart.
   assert(foldWindowsPath("\u212a.vhdx") !== foldWindowsPath("k.vhdx"));
+});
+
+Deno.test("objects that would share a resource ID are refused before any write", () => {
+  assertUniqueIdentities("VM", [["web"], ["db"], ["Web"]]);
+  assertUniqueIdentities("checkpoint", [["vm1", "a"], ["vm2", "a"]]);
+  const err = assertThrows(
+    () => assertUniqueIdentities("VM", [["web"], ["db"], ["web"], ["web"]]),
+    Error,
+    "3 VM(s) share a name",
+  );
+  assertStringIncludes(err.message, "Rename one");
+  assertFalse(err.message.includes("web"));
+  assertThrows(
+    () => assertUniqueIdentities("checkpoint", [["vm1", "a"], ["vm1", "a"]]),
+    Error,
+    "checkpoint(s) share a name",
+  );
+});
+
+Deno.test("discover writes nothing when two VMs share a name", async () => {
+  const real = Deno.Command;
+  const reply = {
+    host: {
+      Name: "HV",
+      LogicalProcessorCount: 4,
+      MemoryCapacity: 1024,
+      VirtualMachinePath: "C:\\vm",
+    },
+    vms: [1, 2].map(() => ({
+      Name: "same",
+      Status: "Operating normally",
+      Generation: 2,
+      ProcessorCount: 2,
+      MemoryAssigned: 0,
+      Uptime: null,
+      State: "Off",
+    })),
+    switches: [],
+  };
+  // deno-lint-ignore no-explicit-any
+  (Deno as any).Command = class {
+    spawn() {
+      return {
+        stdout: new Blob([JSON.stringify(reply)]).stream(),
+        stderr: new Blob([]).stream(),
+        status: Promise.resolve({ code: 0, success: true, signal: null }),
+        stdin: new WritableStream<Uint8Array>(),
+        kill() {},
+      };
+    }
+  };
+  const written: unknown[] = [];
+  try {
+    await assertRejects(
+      () =>
+        // deno-lint-ignore no-explicit-any
+        (model.methods.discover.execute as any)({}, {
+          globalArgs: {
+            host: "hv.example",
+            user: "admin",
+            port: 22,
+            timeoutSec: 30,
+          },
+          signal: new AbortController().signal,
+          logger: { info() {}, warning() {} },
+          writeResource: (_s: string, _i: string, d: unknown) => {
+            written.push(d);
+            return Promise.resolve({});
+          },
+        }),
+      Error,
+      "2 VM(s) share a name",
+    );
+  } finally {
+    // deno-lint-ignore no-explicit-any
+    (Deno as any).Command = real;
+  }
+  assertEquals(written.length, 0);
 });
