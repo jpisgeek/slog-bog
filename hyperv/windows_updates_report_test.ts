@@ -1,5 +1,10 @@
 import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
-import { mdText, report } from "./windows_updates_report.ts";
+import {
+  type CleanInput,
+  judgeClean,
+  mdText,
+  report,
+} from "./windows_updates_report.ts";
 
 const A = "0b8b1e4c-1d2e-4f3a-9b8c-7d6e5f4a3b2c";
 const B = "1c9c2f5d-2e3f-4a4b-8c9d-8e7f6a5b4c3d";
@@ -371,7 +376,7 @@ Deno.test("a failed restart shows the VMs it stopped and is never clean", async 
   assertEquals(j.restart.vmsStopped, ["web_1"]);
   assertEquals(j.clean, false);
   assertStringIncludes(out.markdown, "Restart FAILED (vm-stop-failed)");
-  assertStringIncludes(out.markdown, "VMs stopped: web\\_1.");
+  assertStringIncludes(out.markdown, "VMs known to be off: web\\_1.");
   assertStringIncludes(out.markdown, "may be off too");
 });
 
@@ -390,4 +395,219 @@ Deno.test("host text cannot add links, HTML or headings to the report", async ()
   assert(!out.markdown.includes("\n# Result"));
   assertEquals(mdText("a_b*c"), "a\\_b\\*c");
   assertEquals(mdText("1.2 <b>"), "1\\.2 &lt;b&gt;");
+});
+
+// --- the clean verdict: every input --------------------------------------------
+
+const REF = { updateId: A, revision: 1 };
+const GOOD_INSTALL = {
+  ...install,
+  approved: [REF],
+  items: [],
+  installed: [REF],
+  installedWithErrors: [],
+  failed: [],
+  notOffered: [],
+  error: null,
+  hresult: null,
+  rebootRequired: false,
+  restartPending: false,
+  cleaned: [],
+  cleanupComplete: true,
+} as CleanInput["install"] & object;
+const GOOD_AFTER = {
+  ...scan([], "26100.2"),
+  restartPendingDetail: {
+    componentServicing: false,
+    windowsUpdate: false,
+    updateAgent: null,
+    restartRequested: false,
+  },
+} as CleanInput["after"] & object;
+const RESTART = {
+  requestedAt: "2026-12-23T10:30:00Z",
+  restartIssued: true,
+  vmStateKnown: true,
+  failure: null,
+  lastBootTimeBefore: "2026-12-23T09:00:00Z",
+  bootOrder: "windowsFirst",
+  vmsStopped: [],
+} as CleanInput["restart"] & object;
+const BOOT = {
+  checkedAt: "2026-12-23T10:40:00Z",
+  sinceBootTime: "2026-12-23T09:00:00Z",
+  lastBootTime: "2026-12-23T10:32:00Z",
+  bootsSeen: 1,
+  osBuild: "26100.2",
+  stableSec: 180,
+} as CleanInput["boot"] & object;
+const NO_RESTART: CleanInput = {
+  installs: 1,
+  restartRan: false,
+  restartOk: false,
+  waitRan: false,
+  waitOk: false,
+  install: GOOD_INSTALL,
+  after: GOOD_AFTER,
+  restart: null,
+  boot: null,
+};
+const WITH_RESTART: CleanInput = {
+  ...NO_RESTART,
+  install: { ...GOOD_INSTALL, rebootRequired: true, restartPending: true },
+  restartRan: true,
+  restartOk: true,
+  waitRan: true,
+  waitOk: true,
+  restart: RESTART,
+  boot: BOOT,
+};
+const inst = (b: CleanInput, o: Record<string, unknown>): CleanInput => ({
+  ...b,
+  install: { ...b.install!, ...o },
+});
+const aft = (b: CleanInput, o: Record<string, unknown>): CleanInput => ({
+  ...b,
+  after: { ...b.after!, ...o },
+});
+const detail = (o: Record<string, unknown>) =>
+  aft(NO_RESTART, {
+    restartPendingDetail: { ...GOOD_AFTER.restartPendingDetail, ...o },
+  });
+const pendingUpdate = upd(B, 1, "KB9");
+
+Deno.test("clean: only the full good state is clean, every other input is not", () => {
+  // The two good states: no restart needed, and restart plus wait.
+  assertEquals(judgeClean(NO_RESTART), { clean: true, reasons: [] });
+  assertEquals(judgeClean(WITH_RESTART), { clean: true, reasons: [] });
+  // Fields that do not decide clean: changing them keeps it clean. The
+  // update agent signal is unknown over SSH (documented) in both good states.
+  const neutral: [string, CleanInput][] = [
+    ["scannedAt", aft(NO_RESTART, { scannedAt: "2030-01-01T00:00:00Z" })],
+    ["osBuild", aft(NO_RESTART, { osBuild: "1.1" })],
+    ["lastBootTime", aft(NO_RESTART, { lastBootTime: "2020-01-01T00:00:00Z" })],
+    [
+      "restartCheck",
+      aft(NO_RESTART, {
+        restartCheck: { bootOrder: "otherFirst", vmsNotOff: ["x"] },
+      }),
+    ],
+    ["updateAgent false", detail({ updateAgent: false })],
+    ["install osBuild", inst(NO_RESTART, { osBuild: "9.9" })],
+    ["install cleaned", inst(NO_RESTART, { cleaned: ["old"] })],
+    ["install restartPending", inst(NO_RESTART, { restartPending: true })],
+    ["install items", inst(NO_RESTART, { items: [] })],
+  ];
+  for (const [name, input] of neutral) {
+    assertEquals(judgeClean(input).clean, true, name);
+  }
+  // Each of these alone makes the run not clean.
+  const bad: [string, CleanInput][] = [
+    ["no install", { ...NO_RESTART, installs: 0, install: null }],
+    ["two installs", { ...NO_RESTART, installs: 2 }],
+    ["install record unreadable", { ...NO_RESTART, install: null }],
+    ["nothing approved", inst(NO_RESTART, { approved: [], installed: [] })],
+    ["approved not installed", inst(NO_RESTART, { installed: [] })],
+    [
+      "installed not approved",
+      inst(NO_RESTART, {
+        installed: [REF, { updateId: B, revision: 1 }],
+      }),
+    ],
+    ["failed", inst(NO_RESTART, { failed: [REF] })],
+    ["installed with errors", inst(NO_RESTART, { installedWithErrors: [REF] })],
+    ["not offered", inst(NO_RESTART, { notOffered: [REF], installed: [] })],
+    ["not offered, also installed", inst(NO_RESTART, { notOffered: [REF] })],
+    ["install error", inst(NO_RESTART, { error: "install-failed" })],
+    ["cleanup incomplete", inst(NO_RESTART, { cleanupComplete: false })],
+    ["reboot required, no restart", inst(NO_RESTART, { rebootRequired: true })],
+    ["final scan missing", { ...NO_RESTART, after: null }],
+    [
+      "other update pending",
+      aft(NO_RESTART, {
+        updates: [pendingUpdate],
+        pendingCount: 1,
+        approvable: [{ updateId: B, revision: 1 }],
+      }),
+    ],
+    [
+      "approved update pending",
+      aft(NO_RESTART, {
+        updates: [upd(A, 1, "KB1")],
+        pendingCount: 1,
+        approvable: [REF],
+      }),
+    ],
+    ["pendingCount disagrees", aft(NO_RESTART, { pendingCount: 1 })],
+    ["approvable disagrees", aft(NO_RESTART, { approvable: [REF] })],
+    ["restartPending", aft(NO_RESTART, { restartPending: true })],
+    ["componentServicing", detail({ componentServicing: true })],
+    ["windowsUpdate", detail({ windowsUpdate: true })],
+    ["updateAgent true", detail({ updateAgent: true })],
+    ["restartRequested", detail({ restartRequested: true })],
+    [
+      "leftover",
+      aft(NO_RESTART, {
+        leftovers: [{ kind: "task", name: "t", state: "Ready" }],
+      }),
+    ],
+    ["restart failed", { ...WITH_RESTART, restartOk: false }],
+    ["restart record unreadable", { ...WITH_RESTART, restart: null }],
+    ["restart not issued", {
+      ...WITH_RESTART,
+      restart: { ...RESTART, restartIssued: false, failure: "vm-not-off" },
+    }],
+    ["wait failed", { ...WITH_RESTART, waitOk: false }],
+    ["wait record unreadable", { ...WITH_RESTART, boot: null }],
+    ["restart without wait", {
+      ...WITH_RESTART,
+      waitRan: false,
+      waitOk: false,
+      boot: null,
+    }],
+    ["wait without restart", {
+      ...NO_RESTART,
+      waitRan: true,
+      waitOk: true,
+      boot: BOOT,
+    }],
+    ["reboot required, restart missing", {
+      ...WITH_RESTART,
+      restartRan: false,
+      restartOk: false,
+      restart: null,
+      waitRan: false,
+      waitOk: false,
+      boot: null,
+    }],
+  ];
+  for (const [name, input] of bad) {
+    const v = judgeClean(input);
+    assertEquals(v.clean, false, name);
+    assert(v.reasons.length > 0, name);
+  }
+});
+
+Deno.test("approved updates installed with another update still pending: not clean, and said so", async () => {
+  const out = await run([
+    step("updatesScan", "updateScan", scan([upd(A, 1, "KB1")], "26100.1")),
+    step("updatesInstall", "updateInstall", ONE),
+    step("updatesScan", "updateScan", scan([pendingUpdate], "26100.1")),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.clean, false);
+  assertEquals(j.after.otherPending[0].kbs, ["KB9"]);
+  assertStringIncludes(out.markdown, "The approved updates are installed");
+  assertStringIncludes(out.markdown, "updates are still pending");
+});
+
+Deno.test("an unknown update agent restart signal is shown in the report", async () => {
+  const out = await run([
+    step("updatesInstall", "updateInstall", ONE),
+    step("updatesScan", "updateScan", scan([], "26100.1")),
+  ]);
+  assertStringIncludes(out.markdown, "restart signal is unknown");
+  // deno-lint-ignore no-explicit-any
+  assertEquals((out.json as any).after.updateAgentUnknown, true);
 });

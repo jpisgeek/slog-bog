@@ -52,7 +52,13 @@ type Ref = { updateId: string; revision: number };
 
 const TYPE = "@jpisgeek/hyperv";
 
-/** Read one record a step wrote, from the handle or from the store. */
+/**
+ * Read one record a step wrote, from the handle or from the store. Null means
+ * missing or unreadable (not JSON, or not the schema): judgeClean names that
+ * as a reason, so an unreadable record never passes as a good one. A handle
+ * without specName is taken as this spec because each of these steps writes
+ * exactly one record.
+ */
 async function readRecord<T>(
   ctx: WorkflowContext,
   step: Step,
@@ -97,13 +103,117 @@ export function mdText(v: string): string {
     .replace(/[\\`*_{}\[\]()#+\-.!|~:]/g, "\\$&");
 }
 
+type Restart = z.infer<typeof HostRestartSchema>;
+type Boot = z.infer<typeof HostBootSchema>;
+
+/** What the run did, beside the records: which steps ran and how they ended. */
+export type RunFacts = {
+  /** updatesInstall steps of this host in the run. */
+  installs: number;
+  /** A restartHost step ran, and whether it succeeded. */
+  restartRan: boolean;
+  restartOk: boolean;
+  /** A waitHost step ran, and whether it succeeded. */
+  waitRan: boolean;
+  waitOk: boolean;
+};
+
+/** Everything the clean verdict reads. A null record is missing or unreadable. */
+export type CleanInput = RunFacts & {
+  install: Install | null;
+  after: Scan | null;
+  restart: Restart | null;
+  boot: Boot | null;
+};
+
+/**
+ * Decide whether the run is clean, and say why not. Clean is the one full
+ * good state: exactly one install, read; every approved update installed
+ * and nothing else wrong with the install; a final scan after every change,
+ * read, with no pending update, no restart signal set and no leftover; and,
+ * when a restart ran or was needed, a restart and a wait that succeeded and
+ * were read. Anything missing or unreadable counts against clean. The update
+ * agent's restart signal is null over SSH (documented); an unknown value is
+ * not a reason, but the report shows it.
+ */
+export function judgeClean(
+  i: CleanInput,
+): { clean: boolean; reasons: string[] } {
+  const why: string[] = [];
+  if (i.installs === 0) why.push("no install ran");
+  if (i.installs > 1) why.push("more than one install ran on this host");
+  const inst = i.install;
+  if (i.installs > 0 && inst === null) {
+    why.push("the install record is missing or unreadable");
+  }
+  if (inst) {
+    const approved = new Set(inst.approved.map(key));
+    const installed = new Set(inst.installed.map(key));
+    if (approved.size === 0) why.push("no update was approved");
+    if ([...approved].some((k) => !installed.has(k))) {
+      why.push("an approved update was not installed");
+    }
+    if ([...installed].some((k) => !approved.has(k))) {
+      why.push("the install lists an update that was not approved");
+    }
+    if (inst.failed.length) why.push("an approved update failed");
+    if (inst.installedWithErrors.length) {
+      why.push("an approved update installed with errors");
+    }
+    if (inst.notOffered.length) {
+      why.push("an approved update was no longer offered");
+    }
+    if (inst.error !== null) why.push("the install reported an error");
+    if (!inst.cleanupComplete) {
+      why.push("the install task or work folder was not removed");
+    }
+  }
+  const a = i.after;
+  if (a === null) {
+    why.push("no final scan after every change succeeded and was read");
+  } else {
+    if (a.updates.length) why.push("updates are still pending");
+    if (a.pendingCount !== a.updates.length || a.approvable.length) {
+      why.push("the final scan record disagrees with itself");
+    }
+    const d = a.restartPendingDetail;
+    if (
+      a.restartPending || d.componentServicing || d.windowsUpdate ||
+      d.updateAgent === true || d.restartRequested
+    ) why.push("a restart is pending");
+    if (a.leftovers.length) why.push("an install task or folder is left");
+  }
+  if (i.restartRan && !i.restartOk) why.push("the restart failed");
+  if (i.restartRan && i.restart === null) {
+    why.push("the restart record is missing or unreadable");
+  }
+  if (i.restart && !i.restart.restartIssued) {
+    why.push("the restart was not issued");
+  }
+  if (i.waitRan && !i.waitOk) why.push("the wait for the restart failed");
+  if (i.waitRan && i.waitOk && i.boot === null) {
+    why.push("the wait record is missing or unreadable");
+  }
+  const restarted = i.restartRan && i.restartOk && i.restart?.restartIssued;
+  const waited = i.waitRan && i.waitOk && i.boot !== null;
+  if (restarted && !waited) {
+    why.push("the host restarted and no wait succeeded");
+  }
+  if (!restarted && i.waitRan) why.push("a wait ran without a restart");
+  if (inst?.rebootRequired && !(restarted && waited)) {
+    why.push("the install needs a restart and none completed");
+  }
+  return { clean: why.length === 0, reasons: why };
+}
+
 /** Build the report data; exported for tests. */
 export function summarise(
   before: Scan | null,
   install: Install | null,
   after: Scan | null,
-  restart: z.infer<typeof HostRestartSchema> | null,
-  boot: z.infer<typeof HostBootSchema> | null,
+  restart: Restart | null,
+  boot: Boot | null,
+  facts: RunFacts,
 ) {
   const names = new Map<string, { title: string; kbs: string[] }>();
   for (const s of [before, after]) {
@@ -122,7 +232,7 @@ export function summarise(
     ? approved.filter((r) => afterKeys.has(key(r)))
     : [];
   const approvedKeys = new Set(approved.map(key));
-  const installedKeys = new Set((install?.installed ?? []).map(key));
+  const verdict = judgeClean({ ...facts, install, after, restart, boot });
   return {
     before: before
       ? {
@@ -151,21 +261,15 @@ export function summarise(
       ? {
         osBuild: after.osBuild,
         restartPending: after.restartPending,
+        updateAgentUnknown: after.restartPendingDetail.updateAgent === null,
         leftApproved: leftApproved.map(label),
         otherPending: after.updates.filter((u) => !approvedKeys.has(key(u)))
           .map(label),
       }
       : null,
     // The workflow's own assert decides; this repeats it for the reader.
-    // Clean only when every approved update is installed: one that was no
-    // longer offered, or offered at another revision, was not installed.
-    clean: install !== null && after !== null && approved.length > 0 &&
-      approved.every((r) => installedKeys.has(key(r))) &&
-      leftApproved.length === 0 && install.failed.length === 0 &&
-      install.installedWithErrors.length === 0 &&
-      install.notOffered.length === 0 && install.error === null &&
-      !after.restartPending &&
-      (restart === null || restart.restartIssued),
+    clean: verdict.clean,
+    reasons: verdict.reasons,
   };
 }
 
@@ -184,6 +288,9 @@ function lines(
 
 export function render(s: ReturnType<typeof summarise>): string {
   const out: string[] = ["# Windows updates\n"];
+  if (!s.before) {
+    out.push("Before: no successful scan before the install was read.\n");
+  }
   if (s.before) {
     out.push(
       `Before: build ${mdText(s.before.osBuild)}, booted ${
@@ -204,12 +311,15 @@ export function render(s: ReturnType<typeof summarise>): string {
           `${s.restart.vmsStopped.length} VM(s) stopped, ` +
           `${s.restart.bootsSeen ?? "?"} boot(s) seen.\n`
         : `Restart FAILED (${s.restart.failure ?? "unknown"}): the host did ` +
-          `not restart, and ${s.restart.vmsStopped.length} VM(s) were ` +
-          "stopped and stay off.\n",
+          `not restart, and ${s.restart.vmsStopped.length} VM(s) ` +
+          (s.restart.vmStateKnown
+            ? "were stopped and stay off.\n"
+            : "are known to be off; the VM states could not be read.\n"),
     );
     if (s.restart.vmsStopped.length) {
       out.push(
-        "VMs stopped: " + s.restart.vmsStopped.map(mdText).join(", ") + ".\n",
+        (s.restart.vmStateKnown ? "VMs stopped: " : "VMs known to be off: ") +
+          s.restart.vmsStopped.map(mdText).join(", ") + ".\n",
       );
     }
     if (!s.restart.vmStateKnown) {
@@ -224,10 +334,33 @@ export function render(s: ReturnType<typeof summarise>): string {
       `After: build ${mdText(s.after.osBuild)}, restart pending: ` +
         `${s.after.restartPending ? "yes" : "no"}.\n`,
     );
+    if (s.after.updateAgentUnknown) {
+      out.push(
+        "The update agent's restart signal is unknown: Windows does not " +
+          "give it to a remote session. The other restart signals are " +
+          "shown above.\n",
+      );
+    }
     out.push(lines("Approved and still pending", s.after.leftApproved));
     out.push(lines("Other pending", s.after.otherPending));
+    if (
+      s.after.leftApproved.length === 0 && s.after.otherPending.length &&
+      s.installed.length && s.failed.length === 0 &&
+      s.installedWithErrors.length === 0 && s.notOffered.length === 0
+    ) {
+      out.push(
+        "The approved updates are installed. Other updates are still " +
+          "pending (listed above), so the host is not clean.\n",
+      );
+    }
   }
   out.push(`Result: ${s.clean ? "clean" : "NOT clean"}.\n`);
+  if (!s.clean) {
+    out.push(
+      "Not clean because:\n\n" +
+        s.reasons.map((r) => `- ${r}`).join("\n") + "\n",
+    );
+  }
   return out.join("\n");
 }
 
@@ -273,11 +406,15 @@ export const report = {
       ? undefined
       : scanAt.filter(({ i }) => i > changeAt).at(-1);
     const afterStep = lastScan && ok(lastScan.s) ? lastScan : undefined;
-    // A restart or wait that ran and did not succeed is never clean.
-    const restartFailed = mine.some((s) =>
-      (s.methodName === "restartHost" || s.methodName === "waitHost") &&
-      !ok(s)
-    );
+    const restartSteps = mine.filter((s) => s.methodName === "restartHost");
+    const waitSteps = mine.filter((s) => s.methodName === "waitHost");
+    const facts: RunFacts = {
+      installs,
+      restartRan: restartSteps.length > 0,
+      restartOk: restartSteps.length > 0 && restartSteps.every(ok),
+      waitRan: waitSteps.length > 0,
+      waitOk: waitSteps.length > 0 && waitSteps.every(ok),
+    };
     const before = beforeStep
       ? await readRecord(ctx, beforeStep.s, "updateScan", UpdateScanSchema)
       : null;
@@ -289,21 +426,16 @@ export const report = {
     const install = installStep
       ? await readRecord(ctx, installStep, "updateInstall", UpdateInstallSchema)
       : null;
-    const steps = mine.filter(ok);
-    const of = (m: string) => steps.filter((s) => s.methodName === m);
     // A failed restart still writes its record when it stopped VMs.
-    const restartStep = mine.find((s) => s.methodName === "restartHost");
+    const restartStep = restartSteps.at(-1);
     const restart = restartStep
       ? await readRecord(ctx, restartStep, "hostRestart", HostRestartSchema)
       : null;
-    const bootStep = of("waitHost")[0];
+    const bootStep = waitSteps.filter(ok).at(-1);
     const boot = bootStep
       ? await readRecord(ctx, bootStep, "hostBoot", HostBootSchema)
       : null;
-    const summary = summarise(before, install, after, restart, boot);
-    if (installs > 1 || restartFailed) {
-      summary.clean = false;
-    }
+    const summary = summarise(before, install, after, restart, boot, facts);
     const markdown = render(summary) +
       (installs > 1
         ? "\nThis run has more than one install on this host; it is not judged.\n"

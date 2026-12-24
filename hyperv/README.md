@@ -305,10 +305,23 @@ globalArguments:
    so it waits until the boot time is newer than `sinceBootTime`, stays the same
    for `stableSec`, and no restart is pending.
 
-The `@jpisgeek/windows-updates` report says clean only when every approved
-update was installed (none failed, installed with errors, or was no longer
-offered), none is pending in the final scan, no restart is pending, and no
-restart or wait failed. Host text in its Markdown is escaped.
+The `@jpisgeek/windows-updates` report says clean only in one state: exactly one
+install ran and its record was read; every approved update was installed, none
+failed, installed with errors or was no longer offered, and the install task and
+folder were removed; a final scan after every change succeeded and lists no
+pending update at all (approved or not), no restart signal and no leftover; and
+when a restart ran or the install needed one, both the restart and the wait
+succeeded. Anything missing or unreadable counts against clean, and the report
+lists each reason. When the approved updates are installed but other updates are
+still pending, it says so and is not clean. The update agent's restart signal is
+unknown over SSH; the report shows a line when it is. Host text in its Markdown
+is escaped.
+
+**What the report stores.** Swamp keeps the report's Markdown and JSON with the
+workflow run, in the repository's Swamp datastore, where `swamp report get`
+reads them. They hold update IDs, KB numbers and titles, the host's OS build and
+boot times, and the names of the VMs `restartHost` stopped. Treat that store as
+holding host inventory, like the resources this model writes.
 
 **Change notes (2026.12.04.1, breaking).**
 

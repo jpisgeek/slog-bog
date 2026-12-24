@@ -3507,6 +3507,7 @@ export const UPDATE_REFUSALS = [
   "vm-stop-failed",
   "restart-refused",
   "restart-requested",
+  "update-field-missing",
 ] as const;
 
 /** Task and work folder names start with this, so leftovers can be found. */
@@ -3589,6 +3590,9 @@ export const PsHostState = z.object({
   restartPending: z.object({
     componentServicing: z.boolean(),
     windowsUpdate: z.boolean(),
+    // Null only because Windows refuses the Microsoft.Update.SystemInfo COM
+    // object to a remote session (seen live over SSH). Absent, not false:
+    // the report shows it as unknown, and true still means pending.
     updateAgent: z.boolean().nullable(),
     restartRequested: z.boolean(),
   }).strict(),
@@ -3602,13 +3606,31 @@ export function anyRestartPending(
     s.restartRequested;
 }
 
-/** The firmware boot order as the host reports it. */
+/**
+ * The firmware boot order as the host reports it: 1 is BIOS, 2 is UEFI. The
+ * nullable fields are null only in these shapes, as Get-BootOrder writes
+ * them; any other combination is refused, so a missing field never reads as
+ * an empty list or as BIOS:
+ * - firmware type unreadable: firmwareType null, both lists null, error set;
+ * - BIOS: firmwareType 1, both lists null, no error (nothing to read);
+ * - UEFI, store unreadable: firmwareType 2, error set (lists as far as read);
+ * - UEFI, read: firmwareType 2, both lists present, no error.
+ */
 export const PsBootOrder = z.object({
-  firmwareType: z.number().int().nullable(),
+  firmwareType: z.union([z.literal(1), z.literal(2)]).nullable(),
   displayOrder: z.array(RemoteText(40)).max(64).nullable(),
   bootSequence: z.array(RemoteText(40)).max(64).nullable(),
   error: z.literal("unreadable").nullable(),
-}).strict();
+}).strict().refine(
+  (b) =>
+    b.firmwareType === null
+      ? b.error !== null && b.displayOrder === null && b.bootSequence === null
+      : b.firmwareType === 1
+      ? b.error === null && b.displayOrder === null && b.bootSequence === null
+      : b.error !== null ||
+        (b.displayOrder !== null && b.bootSequence !== null),
+  { message: "boot order fields disagree with the firmware type" },
+);
 
 /** One VM's name and state, as text. */
 export const PsVmStateRow = z.object({
@@ -3640,8 +3662,10 @@ export function judgeBootOrder(
   // some builds have no PEFirmwareType registry value (seen live).
   if (b.error !== null && b.firmwareType === null) return "unreadable";
   if (b.firmwareType !== 2) return "notChecked";
-  if (b.error !== null || b.displayOrder === null) return "unreadable";
-  if ((b.bootSequence ?? []).length > 0) return "bootSequenceSet";
+  if (b.error !== null || b.displayOrder === null || b.bootSequence === null) {
+    return "unreadable";
+  }
+  if (b.bootSequence.length > 0) return "bootSequenceSet";
   if (b.displayOrder[0]?.toLowerCase() !== WINDOWS_BOOT_MANAGER) {
     return "otherFirst";
   }
@@ -3673,6 +3697,8 @@ $restartMarker = 'SOFTWARE\swamp-hyperv-restart-requested'
 function Get-HostState {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
   $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+  # Windows refuses this COM object to a remote session (seen live over SSH):
+  # null means unknown, never "no restart". The report shows it as unknown.
   $agent = $null
   try { $agent = [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired } catch { $agent = $null }
   [ordered]@{
@@ -3723,10 +3749,13 @@ function Enter-InstallLock {
   $lock
 }
 function Exit-InstallLock($lock) {
+  # Cleanup only: a release that fails changes no answer, and Windows frees
+  # the lock when this session ends.
   try { $lock.ReleaseMutex() } catch { }
   $lock.Dispose()
 }
 function Test-InstallLocked {
+  # Any failure to take the lock reads as locked: the safe answer.
   try { $lock = Enter-InstallLock } catch { return $true }
   Exit-InstallLock $lock
   return $false
@@ -3780,7 +3809,11 @@ export const PsUpdateRow = z.object({
   maxDownloadBytes: Measure(0, 1e12),
 }).strict();
 
-/** An install task or work folder left by an earlier run. */
+/**
+ * An install task or work folder left by an earlier run. `state` is for the
+ * reader only: nothing decides on it (Test-TaskActive reads the task again,
+ * and treats an empty or unknown state as active).
+ */
 export const LeftoverRow = z.object({
   kind: z.enum(["task", "folder"]),
   name: RemoteText(120),
@@ -3802,18 +3835,25 @@ $session = New-Object -ComObject Microsoft.Update.Session
 $session.ClientApplicationID = 'swamp-hyperv'
 $search = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
 if ([int]$search.ResultCode -ne 2) { throw "hyperv-updates:search-failed" }
+# A cast turns a missing value into 0, '' or false (a missing reboot
+# behaviour would read as 'never'), so each field is checked before its cast.
+function Get-Required($value) {
+  if ($null -eq $value) { throw "hyperv-updates:update-field-missing" }
+  $value
+}
 $updates = @(foreach ($u in $search.Updates) {
+  # Only security updates carry a severity: null is a real answer here.
   $severity = $null
   if ($u.MsrcSeverity) { $severity = [string]$u.MsrcSeverity }
   [ordered]@{
-    updateId = ([string]$u.Identity.UpdateID).ToLowerInvariant()
-    revision = [int]$u.Identity.RevisionNumber
-    title = [string]$u.Title
+    updateId = ([string](Get-Required $u.Identity.UpdateID)).ToLowerInvariant()
+    revision = [int](Get-Required $u.Identity.RevisionNumber)
+    title = [string](Get-Required $u.Title)
     kbs = @(foreach ($k in $u.KBArticleIDs) { 'KB' + [string]$k })
     severity = $severity
-    rebootBehavior = [int]$u.InstallationBehavior.RebootBehavior
-    eulaAccepted = [bool]$u.EulaAccepted
-    maxDownloadBytes = [double]$u.MaxDownloadSize
+    rebootBehavior = [int](Get-Required (Get-Required $u.InstallationBehavior).RebootBehavior)
+    eulaAccepted = [bool](Get-Required $u.EulaAccepted)
+    maxDownloadBytes = [double](Get-Required $u.MaxDownloadSize)
   }
 })
 [ordered]@{
@@ -3942,7 +3982,11 @@ export const InstallItem = z.object({
   rebootRequired: z.boolean(),
 }).strict();
 
-/** The result file the install task writes. */
+/**
+ * The result file the install task writes. The nullable fields are null only
+ * where the outcome says nothing ran (installResultContradiction enforces
+ * each combination), and hresult only when error is null.
+ */
 export const TaskResult = z.object({
   error: z.literal("install-failed").nullable(),
   hresult: z.number().int().nullable(),
@@ -4009,6 +4053,8 @@ try {
     if (-not $items.Contains($id)) { continue }
     $item = $items[$id]
     if ($item.outcome -ne 'notOffered') { continue }
+    # A cast turns a missing value into 0 or false: check before each cast.
+    if ($null -eq $u.Identity.RevisionNumber) { throw 'revision' }
     $item.offeredRevision = [int]$u.Identity.RevisionNumber
     if ($item.offeredRevision -ne $item.revision) { $item.outcome = 'revisionChanged'; continue }
     if (-not $u.EulaAccepted) { $u.AcceptEula() }
@@ -4022,13 +4068,17 @@ try {
     $installer = $session.CreateUpdateInstaller()
     $installer.Updates = $selected
     $result = $installer.Install()
+    if ($null -eq $result.RebootRequired) { throw 'result' }
     $reply.rebootRequired = [bool]$result.RebootRequired
     for ($i = 0; $i -lt $selected.Count; $i++) {
       $r = $result.GetUpdateResult($i)
+      if ($null -eq $r.ResultCode -or $null -eq $r.HResult -or $null -eq $r.RebootRequired) { throw 'result' }
       $item = $items[([string]$selected.Item($i).Identity.UpdateID).ToLowerInvariant()]
       $item.resultCode = [int]$r.ResultCode
       $item.hresult = [int]$r.HResult
       $item.rebootRequired = [bool]$r.RebootRequired
+      # Any code but 2, 3 and 5 (0 not started, 1 in progress, 4 failed, or
+      # a new one) is a failure: never a success.
       $item.outcome = switch ($item.resultCode) { 2 { 'installed' } 3 { 'installedWithErrors' } 5 { 'aborted' } default { 'failed' } }
     }
   }
@@ -4440,17 +4490,27 @@ async function updatesInstall(
     cleaned: reply.cleaned,
     cleanupComplete: reply.cleanupComplete,
   });
-  const handle = await ctx.writeResource(
-    "updateInstall",
-    "updates-install",
-    record,
-    {
-      tags: {
-        installed: String(summary.installed.length),
-        failed: String(summary.failed.length),
+  let handle: Awaited<ReturnType<Ctx["writeResource"]>>;
+  try {
+    handle = await ctx.writeResource(
+      "updateInstall",
+      "updates-install",
+      record,
+      {
+        tags: {
+          installed: String(summary.installed.length),
+          failed: String(summary.failed.length),
+        },
       },
-    },
-  );
+    );
+  } catch (e) {
+    // The updates are installed but not recorded: the scan is the record.
+    throw new Error(
+      `updatesInstall: the install record could not be written (${
+        e instanceof Error ? e.message : "unknown failure"
+      }). ${SCAN_AGAIN}`,
+    );
+  }
   if (!reply.cleanupComplete) {
     ctx.logger.warning(
       "updatesInstall: the task or work folder could not be removed",
@@ -4584,13 +4644,13 @@ export const RestartReply = z.discriminatedUnion("restartIssued", [
   }).strict(),
   z.object({
     restartIssued: z.literal(false),
-    // Any other text becomes "unclassified", so the record is still written.
-    failure: z.preprocess(
-      (v) =>
-        (UPDATE_REFUSALS as readonly unknown[]).includes(v)
-          ? v
-          : "unclassified",
-      z.enum([...UPDATE_REFUSALS, "unclassified"]),
+    // Must be present and a string. A known refusal is kept; any other
+    // present string (a new marker) becomes "unclassified", so the record
+    // is still written. A missing or non-string failure is refused.
+    failure: z.string().max(64).transform((v) =>
+      (UPDATE_REFUSALS as readonly string[]).includes(v)
+        ? v as typeof UPDATE_REFUSALS[number]
+        : "unclassified" as const
     ),
     vmsStopped: z.array(SafeName).max(32),
     vmStateKnown: z.boolean(),
@@ -4611,7 +4671,16 @@ export const HostRestartSchema = z.object({
   lastBootTimeBefore: z.string().nullable(),
   bootOrder: BootOrderVerdict,
   vmsStopped: z.array(SafeName),
-}).strict();
+}).strict().refine(
+  // failure and lastBootTimeBefore are null exactly by restartIssued: a
+  // requested restart has a boot time and no failure, a failed one the
+  // reverse, and only a failed one can have unknown VM states.
+  (r) =>
+    r.restartIssued
+      ? r.failure === null && r.lastBootTimeBefore !== null && r.vmStateKnown
+      : r.failure !== null && r.lastBootTimeBefore === null,
+  { message: "hostRestart fields disagree with restartIssued" },
+);
 
 /**
  * Refuse a reply that names a stopped VM the caller did not name: restartHost
@@ -4692,6 +4761,8 @@ async function restartHost(
         script: RestartScript,
         data: {
           shutdownVms: args.shutdownVms,
+          // Null only on BIOS here (restartRefusal let it through): the
+          // script compares the same empty text it reads again.
           firmwareType: String(pre.bootOrder.firmwareType ?? ""),
           displayOrder: (pre.bootOrder.displayOrder ?? []).join(","),
           bootSequence: (pre.bootOrder.bootSequence ?? []).join(","),
@@ -4908,6 +4979,9 @@ async function waitHost(input: z.infer<typeof WaitHostArgsSchema>, ctx: Ctx) {
         data: {},
       });
     } catch (e) {
+      // No reply, or a host-side failure while Windows starts its services:
+      // both mean "not stable yet" and are retried; FATAL_POLL_FAILURES end
+      // the wait. A reply of the wrong shape is not caught here: it fails.
       if (ctx.signal.aborted) throw e;
       throw new PollTransportError(
         e instanceof Error ? e.message : "unknown failure",

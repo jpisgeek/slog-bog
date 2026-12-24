@@ -24,6 +24,7 @@ import {
   checkInstallResult,
   checkStoppedVms,
   classifyRemote,
+  HostRestartSchema,
   INSTALL_OUTCOMES,
   installFailureMessage,
   installRequest,
@@ -35,10 +36,12 @@ import {
   model,
   observeBoot,
   PollTransportError,
+  PsBootOrder,
   PsHostState,
   renderInstallTaskScript,
   RestartPreflightScript,
   restartRefusal,
+  RestartReply,
   RestartScript,
   ScanScript,
   shapeScanRecord,
@@ -1295,5 +1298,190 @@ Deno.test("an install reply that fails its checks says to scan again", async () 
       Error,
       "run updatesScan before you try again",
     );
+  }
+});
+
+// --- reply schemas: a missing or wrong field is refused -----------------------
+
+Deno.test("restartHost's failure must be present and a string", () => {
+  const base = {
+    restartIssued: false as const,
+    vmsStopped: [] as string[],
+    vmStateKnown: true,
+  };
+  assertEquals(
+    RestartReply.parse({ ...base, failure: "vm-stop-failed" }),
+    { ...base, failure: "vm-stop-failed" },
+  );
+  // A present string that is not known is kept as unclassified.
+  assertEquals(
+    // deno-lint-ignore no-explicit-any
+    (RestartReply.parse({ ...base, failure: "new-marker" }) as any).failure,
+    "unclassified",
+  );
+  for (const failure of [undefined, null, 7, true, ["vm-stop-failed"]]) {
+    assertFalse(
+      RestartReply.safeParse({ ...base, failure }).success,
+      String(failure),
+    );
+  }
+  assertFalse(
+    RestartReply.safeParse({ ...base, failure: "x".repeat(65) }).success,
+  );
+  const { vmStateKnown: _v, ...noState } = base;
+  assertFalse(
+    RestartReply.safeParse({ ...noState, failure: "vm-stop-failed" }).success,
+  );
+});
+
+Deno.test("a hostRestart record whose fields disagree with restartIssued is refused", () => {
+  const ok = {
+    requestedAt: "t",
+    restartIssued: true,
+    vmStateKnown: true,
+    failure: null,
+    lastBootTimeBefore: "2026-12-23T10:00:00Z",
+    bootOrder: "windowsFirst",
+    vmsStopped: [],
+  };
+  assert(HostRestartSchema.safeParse(ok).success);
+  const failed = {
+    ...ok,
+    restartIssued: false,
+    failure: "vm-stop-failed",
+    lastBootTimeBefore: null,
+  };
+  assert(HostRestartSchema.safeParse(failed).success);
+  assert(
+    HostRestartSchema.safeParse({ ...failed, vmStateKnown: false }).success,
+  );
+  for (
+    const bad of [
+      { ...ok, failure: "vm-stop-failed" },
+      { ...ok, lastBootTimeBefore: null },
+      { ...ok, vmStateKnown: false },
+      { ...failed, failure: null },
+      { ...failed, lastBootTimeBefore: "2026-12-23T10:00:00Z" },
+    ]
+  ) assertFalse(HostRestartSchema.safeParse(bad).success, JSON.stringify(bad));
+});
+
+Deno.test("a boot order whose fields disagree with the firmware type is refused", () => {
+  const uefi = order({});
+  assert(PsBootOrder.safeParse(uefi).success);
+  assert(
+    PsBootOrder.safeParse({
+      firmwareType: 1,
+      displayOrder: null,
+      bootSequence: null,
+      error: null,
+    }).success,
+  );
+  assert(
+    PsBootOrder.safeParse({
+      firmwareType: null,
+      displayOrder: null,
+      bootSequence: null,
+      error: "unreadable",
+    }).success,
+  );
+  assert(PsBootOrder.safeParse({ ...uefi, error: "unreadable" }).success);
+  for (
+    const bad of [
+      // An unknown firmware type must not read as "BIOS, not checked".
+      { ...uefi, firmwareType: 7 },
+      { ...uefi, firmwareType: 0 },
+      // A missing list on UEFI must not read as an empty list.
+      { ...uefi, bootSequence: null },
+      { ...uefi, displayOrder: null },
+      {
+        firmwareType: null,
+        displayOrder: null,
+        bootSequence: null,
+        error: null,
+      },
+      { firmwareType: 1, displayOrder: [], bootSequence: null, error: null },
+      {
+        firmwareType: 1,
+        displayOrder: null,
+        bootSequence: null,
+        error: "unreadable",
+      },
+    ]
+  ) assertFalse(PsBootOrder.safeParse(bad).success, JSON.stringify(bad));
+  // And the judge never turns a missing UEFI list into a pass.
+  assertEquals(judgeBootOrder({ ...uefi, bootSequence: null }), "unreadable");
+});
+
+Deno.test("scan rows and install results check each COM field before its cast", () => {
+  // A cast of a missing value gives 0, '' or false; 0 is reboot "never".
+  for (
+    const field of [
+      "Get-Required $u.Identity.UpdateID",
+      "Get-Required $u.Identity.RevisionNumber",
+      "Get-Required $u.Title",
+      "(Get-Required $u.InstallationBehavior).RebootBehavior",
+      "Get-Required $u.EulaAccepted",
+      "Get-Required $u.MaxDownloadSize",
+    ]
+  ) assertStringIncludes(ScanScript, field);
+  assertStringIncludes(
+    ScanScript,
+    'throw "hyperv-updates:update-field-missing"',
+  );
+  assertFalse(/\[int\]\$u\.InstallationBehavior/.test(ScanScript));
+  const task = renderInstallTaskScript(TASK, [{ updateId: ID_A, revision: 1 }]);
+  assertStringIncludes(
+    task,
+    "if ($null -eq $result.RebootRequired) { throw 'result' }",
+  );
+  assertStringIncludes(
+    task,
+    "if ($null -eq $r.ResultCode -or $null -eq $r.HResult -or $null -eq $r.RebootRequired) { throw 'result' }",
+  );
+  assertStringIncludes(
+    task,
+    "if ($null -eq $u.Identity.RevisionNumber) { throw 'revision' }",
+  );
+});
+
+Deno.test("an install whose record cannot be written says to scan again", async () => {
+  const real = Deno.Command;
+  // deno-lint-ignore no-explicit-any
+  (Deno as any).Command = class {
+    spawn() {
+      return {
+        stdout: new Blob([JSON.stringify(DONE_REPLY({
+          error: null,
+          hresult: null,
+          rebootRequired: false,
+          items: [item(ID_A, "installed")],
+        }))]).stream(),
+        stderr: new Blob([]).stream(),
+        status: Promise.resolve({ code: 0, success: true, signal: null }),
+        stdin: new WritableStream<Uint8Array>(),
+        kill() {},
+      };
+    }
+  };
+  try {
+    await assertRejects(
+      () =>
+        // deno-lint-ignore no-explicit-any
+        (model.methods.updatesInstall.execute as any)(
+          { updates: [{ updateId: ID_A, revision: 1 }], timeoutSec: 3600 },
+          {
+            globalArgs: GLOBAL,
+            signal: new AbortController().signal,
+            logger: { info() {}, warning() {} },
+            writeResource: () => Promise.reject(new Error("disk full")),
+          },
+        ),
+      Error,
+      "run updatesScan before you try again",
+    );
+  } finally {
+    // deno-lint-ignore no-explicit-any
+    (Deno as any).Command = real;
   }
 });
