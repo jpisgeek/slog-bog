@@ -1,25 +1,13 @@
 /**
  * TrueNAS SCALE inventory and health, over JSON-RPC 2.0 on a WebSocket.
  *
- * Built in-house rather than pulling a community extension: this model holds a
- * TrueNAS API key at runtime, and the decision was to keep that inside code we
- * control. It is deliberately narrow. Read-only discovery of the things a
- * homelab baseline actually needs. It does not manage datasets, shares, or
- * services.
+ * Read-only. Each method opens one TLS connection to /api/current,
+ * authenticates once with an API key, issues a fixed list of read calls, and
+ * closes. No method accepts an RPC method name, and none changes TrueNAS.
  *
- * Speaks JSON-RPC 2.0 over WebSocket at /api/current. It originally used REST
- * v2.0, but TrueNAS raised a RESTAPIUsage alert -- triggered by this very model
- * -- warning that the REST API is removed in 26.04. Ported 2026-08-21. One
- * connection is opened per discover: authenticate once with the API key, issue
- * every query over it, close.
- *
- * Verified against TrueNAS SCALE 25.10.6 (Goldeye).
- *
- * If this fails with "tcp connect error" / "No route to host" from a macOS
- * scheduler while the same call works from a shell, suspect macOS Local
- * Network privacy rather than anything in this file: same-subnet access is
- * gated, cross-subnet and internet access is not, and a launchd-spawned
- * runtime does not inherit a Terminal's grant.
+ *   discover        system, pools, disks, alerts, certificates, summary
+ *   inspectNetwork  interfaces, routes, service bindings, VM NICs, app ports
+ *   unmanagedSweep  what runs on the NAS that TrueNAS does not manage
  *
  * Certificates are collected because of a real finding: TrueNAS raised a
  * CertificateIsExpiring alert, it was dismissed in the UI, and the certificate
@@ -28,7 +16,6 @@
  * of alert state.
  */
 import { z } from "npm:zod@4";
-import WsWebSocket from "npm:ws@8.21.0";
 
 /**
  * Shortest `apiKey` this model will accept, and the same floor redactKey()
@@ -73,7 +60,6 @@ const GlobalArgsSchema = z.object({
   baseUrl: z
     .string()
     .min(1)
-    .meta({ sensitive: true })
     .describe(
       "Base URL of the TrueNAS host, e.g. https://nas.example.com. Prefer " +
         "the DNS name over an IP so TLS verification actually succeeds. The " +
@@ -129,25 +115,22 @@ const GlobalArgsSchema = z.object({
         "other values are rejected before connecting because they can " +
         "collide with non-string remote primitives.",
     ),
-  allowInsecureHttp: z
-    .boolean()
-    .default(false)
+  username: z.string().min(1).max(128).optional()
     .describe(
-      "Allow baseUrl to use http://, which becomes an unencrypted ws:// " +
-        "connection carrying the API key in cleartext on every call. Off " +
-        "by default; only set this for a trusted loopback/VPN path where " +
-        "TLS genuinely cannot be terminated on the TrueNAS host.",
+      "TrueNAS user that owns the API key. When set, the model logs in with " +
+        "auth.login_ex (API_KEY_PLAIN). When absent, it uses " +
+        "auth.login_with_api_key, which TrueNAS plans to remove in 28. It " +
+        "never tries one after the other.",
     ),
   allowedHosts: z
     .array(z.string().min(1))
     .default([])
-    .meta({ sensitive: true })
     .describe(
       "Optional pin: exact hosts the API key may be sent to, e.g. " +
         "['nas.example.com', 'nas.example.com:8443']. When non-empty the " +
         "host derived from baseUrl must match one entry exactly or the run " +
         "fails before a socket is opened. Entries are bare hosts or " +
-        "host:port; a bare host pins only the scheme's default port, so every " +
+        "host:port; a bare host pins only port 443, so every " +
         "non-default port must be explicit. No scheme, path or wildcard. Set " +
         "this whenever baseUrl comes from anywhere but a literal in your " +
         "workflow file.",
@@ -174,8 +157,7 @@ const MAX_REMOTE_CHARS = 200;
 const MAX_STORED_REMOTE_CHARS = 4096;
 
 /**
- * Ceilings on the *raw* payload, applied before a message is assembled or
- * parsed and before a single byte of it is slugged, hashed, counted or
+ * Ceilings on the *raw* payload, applied before a message is parsed and before a single byte of it is slugged, hashed, counted or
  * written.
  *
  * Bounding remote text at the point it reaches a log or a field (safe()) was
@@ -189,14 +171,14 @@ const MAX_STORED_REMOTE_CHARS = 4096;
  * an array of any length and `z.string()` a string of any size.
  *
  * The numbers are set where a real TrueNAS cannot reach them and a hostile
- * one is stopped early: a 4 MB JSON message is orders of magnitude above any
+ * one is stopped early: a 4-million-character JSON message is orders of magnitude above any
  * real `alert.list`; 5,000 rows is more disks than a SCALE box supports; a
  * kilobyte is ~16x the longest real disk identifier. Alert prose gets its own,
  * larger ceiling because it is genuinely free text and is truncated (not
  * rejected) for storage -- refusing a whole run over a wordy alert would be
  * the model failing at the job it exists to do.
  */
-const MAX_FRAME_BYTES = 4_000_000;
+const MAX_MESSAGE_CHARS = 4_000_000;
 const MAX_ROWS = 5_000;
 const MAX_RAW_FIELD_CHARS = 1_024;
 const MAX_RAW_TEXT_CHARS = 65_536;
@@ -475,11 +457,13 @@ function safeOrUnknown(value: unknown, safe: Safe, max: number): string {
 function assertBaseUrl(
   baseUrl: string,
   apiKey: string,
-  allowInsecureHttp: boolean,
   allowedHosts: string[],
 ): URL {
-  if (!/^https?:\/\//i.test(baseUrl)) {
-    throw new Error("baseUrl must start with http:// or https://");
+  if (!/^https:\/\//i.test(baseUrl)) {
+    throw new Error(
+      "baseUrl must start with https://. The API key is never sent over an " +
+        "unencrypted connection.",
+    );
   }
   let u: URL;
   try {
@@ -495,9 +479,8 @@ function assertBaseUrl(
         "the only credential and is sent via apiKey.",
     );
   }
-  // `baseUrl` is marked sensitive because it is resolved operator input, but
-  // that alone cannot stop a key embedded in a hostname from entering DNS or
-  // a socket address. Refuse every spelling the remote-text boundary knows
+  // A key pasted into the host name would enter DNS and a socket address.
+  // Refuse every spelling the remote-text boundary knows
   // how to reconstruct; authentication belongs only in the RPC body.
   if (
     [baseUrl, u.href, u.host, u.hostname].some((component) =>
@@ -507,13 +490,6 @@ function assertBaseUrl(
     throw new Error(
       "baseUrl must not contain API key material; authentication is sent " +
         "only in the JSON-RPC body",
-    );
-  }
-  if (u.protocol === "http:" && !allowInsecureHttp) {
-    throw new Error(
-      "baseUrl uses http://, which becomes an unencrypted ws:// connection " +
-        "carrying the API key in cleartext. Use https://, or set " +
-        "allowInsecureHttp: true to override (not recommended).",
     );
   }
   // The endpoint is fixed at /api/current. Accepting an arbitrary path creates
@@ -575,11 +551,9 @@ function assertHostAllowed(u: URL, allowedHosts: string[]): void {
   });
   // Compare effective destinations, including the port. URL normalizes an
   // explicitly-spelled default port away, so put it back before comparing.
-  // A bare host means exactly the scheme default -- never every service on
+  // A bare host means exactly port 443 -- never every service on
   // that hostname. Non-default ports must be independently explicit.
-  const defaultPort = u.protocol === "https:" || u.protocol === "wss:"
-    ? "443"
-    : "80";
+  const defaultPort = "443";
   const destination = `${u.hostname.toLowerCase()}:${u.port || defaultPort}`;
   const hasPort = (e: string) =>
     e.startsWith("[") ? /\]:\d+$/.test(e) : e.includes(":");
@@ -590,7 +564,7 @@ function assertHostAllowed(u: URL, allowedHosts: string[]): void {
     throw new Error(
       "baseUrl destination is not in allowedHosts. The API key is not sent " +
         "to a destination that was not pinned, and a bare host pin covers " +
-        "only the scheme's default port.",
+        "only port 443.",
     );
   }
 }
@@ -600,22 +574,11 @@ function assertHostAllowed(u: URL, allowedHosts: string[]): void {
  * API key is put on it.
  *
  * Everything else in this file checks `baseUrl` -- the destination we ASKED
- * for. Nothing checked the destination we GOT. The WebSocket API exposes no
- * redirect policy: there is no `redirect: "error"` the way `fetch` has one,
- * no per-hop callback, and RFC 6455 leaves following 3xx during the opening
- * handshake up to the client. So "we validated the URL string" was the whole
- * of the argument that the key could not be sent somewhere else, and a URL
- * string is not a destination. A host that answers `https://nas.example.com`
- * with a redirect to another host -- or to `ws://` -- would have had the key
- * delivered there, past a pin that had already passed and a TLS requirement
- * that had already been satisfied by the first hop.
- *
- * The redirect itself is refused one layer down, and that is the load-bearing
- * part: the pinned WebSocket client is constructed with followRedirects false.
- * No redirect is ever taken, so there is no hop for a credential to be carried
- * to. The suite proves that configuration against a real local server that
- * answers the handshake with a 302 to a second origin and asserts the second
- * origin is never contacted.
+ * for. A redirect during the handshake would make that a different thing from
+ * the destination we GOT. The runtime's WebSocket refuses any handshake reply
+ * that is not 101, so no redirect is ever taken. The suite proves that
+ * against a real local server that answers with a 302 to a second origin and
+ * asserts the second origin is never contacted.
  *
  * This function is the check on top of that. The socket must name its own
  * destination -- `ws.url`, with no fallback to the URL we asked for, so a
@@ -1029,7 +992,6 @@ const RawSystemSchema = z.object({
   uptime_seconds: boundedNonnegativeNumber(
     "system.info uptime_seconds",
     MAX_REMOTE_UPTIME_SECONDS,
-    true,
   ).nullable().optional(),
   // `model` stays optional on purpose and is NOT part of the class fixed
   // below: its backfill is the literal string "unknown", which names itself
@@ -1503,13 +1465,15 @@ function resolveCertificateExpiry(
  * The TrueNAS 27 deprecation table lists legacy authentication as deprecated
  * with planned removal in 28. A failed login does not establish its cause.
  * https://www.truenas.com/docs/scale/27/gettingstarted/deprecations/
- * Keep the existing authentication contract; do not infer NAS capabilities.
  */
 const AUTH_REMOVAL_HINT =
   "TrueNAS 27 documentation lists auth.login_with_api_key as deprecated, " +
   "with planned removal in 28. This failure does not establish removal; " +
-  "check credentials, permissions and host compatibility. This client has " +
-  "not migrated to auth.login_ex.";
+  "check credentials, permissions and host compatibility. Set `username` to " +
+  "log in with auth.login_ex instead.";
+
+/** The calls that carry the API key. Their remote prose is never surfaced. */
+const AUTH_METHODS = ["auth.login_with_api_key", "auth.login_ex"];
 
 function warnIfVersionUnsupported(
   version: string,
@@ -1523,8 +1487,8 @@ function warnIfVersionUnsupported(
     logger.warning(
       "TrueNAS reports version {version}; auth.login_with_api_key is " +
         "deprecated in the TrueNAS 27 documentation, with planned removal " +
-        "in 28. It succeeded this run; verify compatibility before upgrades. " +
-        "This client has not migrated to auth.login_ex.",
+        "in 28. It succeeded this run. Set `username` to log in with " +
+        "auth.login_ex before you upgrade.",
       // Remote free text; bound it like every other remote string that
       // reaches a log line.
       { version: safe(version, 64) },
@@ -1687,8 +1651,7 @@ function classifyFrame(raw: unknown, safe: Safe): RpcFrame {
   return { kind: "result", id, result: m.result };
 }
 
-/** The WebSocket surface this client needs, shared by the bounded production
- * client and the in-memory test transport. */
+/** The part of the runtime's WebSocket this client uses. */
 interface RpcSocket {
   url: string;
   onopen: (() => void) | null;
@@ -1699,44 +1662,48 @@ interface RpcSocket {
   close(): void;
 }
 
-type OpenWebSocket = (url: string) => RpcSocket;
-
-/**
- * The browser-compatible WebSocket API exposes a complete message only after
- * the runtime has assembled it, so an `onmessage` length check is too late to
- * be a memory bound. `ws` enforces maxPayload while receiving fragments and
- * defines the limit in bytes. Compression and redirects are disabled so the
- * bound and the destination both remain literal.
- */
-const openBoundedWebSocket: OpenWebSocket = (url) =>
-  new WsWebSocket(url, {
-    followRedirects: false,
-    maxPayload: MAX_FRAME_BYTES,
-    perMessageDeflate: false,
-  }) as unknown as RpcSocket;
-
-/** Return only structured, locally defined WebSocket diagnostics. Runtime
- * prose may echo the full URL, whose path is operator input and may contain a
- * credential unrelated to apiKey. */
+/** Return only locally defined WebSocket diagnostics. Runtime prose may echo
+ * the full URL or name a certificate, so it is matched here and never passed
+ * on. */
 function webSocketFailure(
   event: unknown,
   phase: "connect" | "message",
 ): string {
-  const error = event && typeof event === "object"
-    ? (event as { error?: unknown }).error
+  const raw = event && typeof event === "object"
+    ? (event as { message?: unknown }).message
     : undefined;
-  const code = error && typeof error === "object"
-    ? (error as { code?: unknown }).code
-    : undefined;
-  if (code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") {
-    return `TrueNAS WebSocket message exceeded the ${MAX_FRAME_BYTES}-byte limit`;
+  const text = typeof raw === "string" ? raw : "";
+  if (phase === "message") {
+    return /too large/i.test(text)
+      ? "TrueNAS WebSocket message exceeded the runtime's frame limit"
+      : "TrueNAS WebSocket protocol failure";
   }
-  const safeCode = typeof code === "string" && /^[A-Z0-9_]+$/.test(code)
-    ? ` (${code})`
+  const cause = /certificate/i.test(text)
+    ? ": the TLS certificate was not accepted. Use the DNS name on the " +
+      "certificate, and a certificate from a CA the Swamp runtime trusts"
+    : /invalid status code/i.test(text)
+    ? ": the server answered the handshake with a redirect or an error " +
+      "status, which is never followed"
+    : /dns|lookup/i.test(text)
+    ? ": the host name did not resolve"
+    : /refused/i.test(text)
+    ? ": the connection was refused"
+    : /no route|unreachable/i.test(text)
+    ? ": no route to the host. On macOS, check the Local Network permission " +
+      "of the program that started Swamp"
     : "";
-  return phase === "connect"
-    ? `TrueNAS WebSocket connection failed${safeCode}`
-    : `TrueNAS WebSocket protocol failure${safeCode}`;
+  return `TrueNAS WebSocket connection failed${cause}`;
+}
+
+/** A JSON-RPC error reply. The code tells a method this release does not have
+ * from one that failed. */
+class RpcFailure extends Error {
+  constructor(readonly code: number, message: string) {
+    super(message);
+  }
+  get methodNotFound(): boolean {
+    return this.code === -32601;
+  }
 }
 
 function throwIfAborted(signal: AbortSignal, phase: string): void {
@@ -1775,9 +1742,8 @@ class TrueNasRpc {
     this.#onProtocolError = onProtocolError;
     this.#safe = safe;
     ws.onmessage = (ev) => {
-      // maxPayload has already bounded the assembled message in bytes. This
-      // check is about protocol type, not size: binary is refused rather than
-      // stringified into "[object Blob]" and misreported as malformed JSON.
+      // Binary is refused rather than stringified into "[object Blob]" and
+      // misreported as malformed JSON.
       if (typeof ev.data !== "string") {
         this.#failAll(
           `TrueNAS sent a non-text WebSocket frame; this client speaks ` +
@@ -1785,9 +1751,17 @@ class TrueNasRpc {
         );
         return;
       }
+      // The runtime has already assembled the message (and refuses one over
+      // about 64 MiB itself). This keeps a large one away from the parser.
+      if (ev.data.length > MAX_MESSAGE_CHARS) {
+        this.#failAll(
+          `TrueNAS WebSocket message exceeded the ${MAX_MESSAGE_CHARS}-character limit`,
+        );
+        return;
+      }
       let parsed: unknown;
       try {
-        parsed = JSON.parse(ev.data as string);
+        parsed = JSON.parse(ev.data);
       } catch (e) {
         this.#failAll(
           `malformed frame: ${this.#safe((e as Error).message)}`,
@@ -1828,9 +1802,11 @@ class TrueNasRpc {
       this.#pending.delete(frame.id);
       if (frame.kind === "error") {
         waiter.reject(
-          new Error(
-            waiter.method === "auth.login_with_api_key"
-              // Authentication takes the key as its only argument. Remote
+          new RpcFailure(
+            // Not the remote code for a key-bearing call; see below.
+            AUTH_METHODS.includes(waiter.method) ? 0 : frame.code,
+            AUTH_METHODS.includes(waiter.method)
+              // Authentication takes the key as an argument. Remote
               // prose can echo a partial, escaped, or transformed key that no
               // literal redactor can enumerate, so none of that prose crosses
               // the error boundary. The numeric code is also omitted: a
@@ -1861,8 +1837,8 @@ class TrueNasRpc {
    * reason and the socket is closed.
    *
    * Used for faults that are not attributable to one request id -- an
-   * over-limit message is refused by the receiver and a non-text frame is
-   * refused before parsing, so neither has an id to blame. Dropping such a
+   * over-limit message and a non-text frame are refused before parsing, so
+   * neither has an id to blame. Dropping such a
    * fault silently would leave every call to
    * die of its own timeout and report "timed out waiting for pool.query",
    * which points at the network for what is a host refusing to speak the
@@ -1886,7 +1862,6 @@ class TrueNasRpc {
     timeoutMs: number,
     signal: AbortSignal,
     safe: Safe,
-    openWebSocket: OpenWebSocket,
     onProtocolError: (detail: string) => void = () => {},
     assertDestination: (connectedUrl: string) => void = () => {},
   ): Promise<TrueNasRpc> {
@@ -1895,7 +1870,7 @@ class TrueNasRpc {
       // another "abort" event, so the listener registered below would never
       // run. The old code therefore opened the socket for a run that had
       // already been cancelled -- and the very first thing discover() does on
-      // a connected socket is send auth.login_with_api_key, i.e. it put the
+      // a connected socket is send the login call, i.e. it put the
       // plaintext API key on the wire for work nobody was waiting for, then
       // reported the eventual hang as "timed out connecting" rather than
       // "aborted". Check the flag before anything else, socket included.
@@ -1906,7 +1881,7 @@ class TrueNasRpc {
       let settled = false;
       let ws: RpcSocket;
       try {
-        ws = openWebSocket(wsUrl);
+        ws = new WebSocket(wsUrl) as unknown as RpcSocket;
       } catch {
         reject(new Error("cannot open TrueNAS WebSocket"));
         return;
@@ -1920,11 +1895,8 @@ class TrueNasRpc {
         if (settled) return;
         settled = true;
         cleanup();
-        // `ws` emits an error when close() aborts a handshake that has not
-        // opened yet. Removing the handler first turns that expected cleanup
-        // event into an uncaught EventEmitter error. Keep a sink until close
-        // completes; a successful connection immediately replaces this with
-        // the runtime protocol handler in the TrueNasRpc constructor.
+        // Closing a handshake that has not opened yet raises one more error
+        // event. It is expected; keep a sink for it until close completes.
         ws.onerror = () => {};
         ws.onclose = () => {
           ws.onerror = null;
@@ -2026,8 +1998,8 @@ class TrueNasRpc {
         this.#pending.delete(id);
         reject(
           new Error(
-            method === "auth.login_with_api_key"
-              ? "failed to send auth.login_with_api_key"
+            AUTH_METHODS.includes(method)
+              ? `failed to send ${method}`
               : `failed to send ${method}: ${
                 this.#safe(error instanceof Error ? error.message : error)
               }`,
@@ -2044,17 +2016,21 @@ class TrueNasRpc {
   }
 }
 
-type DiscoverContext = {
+/** What every method needs from Swamp. */
+type ReadContext = {
   signal: AbortSignal;
   globalArgs: Record<string, unknown>;
-  modelType: string;
-  modelId: string;
   logger: {
     info: (msg: string, props?: Record<string, unknown>) => void;
     warning: (msg: string, props?: Record<string, unknown>) => void;
   };
   // deno-lint-ignore no-explicit-any
   writeResource: (...a: any[]) => Promise<any>;
+};
+
+type DiscoverContext = ReadContext & {
+  modelType: string;
+  modelId: string;
   dataRepository: {
     findAllForModel: (
       t: string,
@@ -2064,36 +2040,73 @@ type DiscoverContext = {
   };
 };
 
-async function discoverWithSocket(
-  _args: unknown,
-  ctx: DiscoverContext,
-  openWebSocket: OpenWebSocket,
-) {
+/** Local wording for the login_ex answers TrueNAS documents. */
+const LOGIN_EX_REFUSALS: Record<string, string> = {
+  AUTH_ERR: "the key or username is wrong, or the key was revoked",
+  EXPIRED: "the credential has expired",
+  OTP_REQUIRED: "the account asks for a one-time password",
+  DENIED: "the account may not use the API",
+};
+
+/** One login on an open socket. Never falls back from one call to the other:
+ * a key that was refused is not sent a second time. */
+async function authenticate(
+  rpc: TrueNasRpc,
+  g: z.infer<typeof GlobalArgsSchema>,
+  timeoutMs: number,
+): Promise<void> {
+  if (g.username !== undefined) {
+    const answer = await rpc.call("auth.login_ex", [{
+      mechanism: "API_KEY_PLAIN",
+      username: g.username,
+      api_key: g.apiKey,
+      login_options: { user_info: false },
+    }], timeoutMs);
+    const type = answer && typeof answer === "object"
+      ? (answer as { response_type?: unknown }).response_type
+      : undefined;
+    if (type === "SUCCESS") return;
+    const why =
+      typeof type === "string" && Object.hasOwn(LOGIN_EX_REFUSALS, type)
+        ? LOGIN_EX_REFUSALS[type]
+        : "unrecognized answer";
+    throw new Error(`TrueNAS did not accept the login: ${why}`);
+  }
+  const answer = await rpc.call(
+    "auth.login_with_api_key",
+    [g.apiKey],
+    timeoutMs,
+  );
+  if (answer !== true) {
+    throw new Error(
+      "TrueNAS rejected the API key. Check it has not been revoked.",
+    );
+  }
+}
+
+type Session = {
+  g: z.infer<typeof GlobalArgsSchema>;
+  rpc: TrueNasRpc;
+  safe: Safe;
+  timeoutMs: number;
+};
+
+/** Validate the binding, connect, check the destination, log in. The caller
+ * must close `rpc`; a failed login closes it here. */
+async function openSession(ctx: ReadContext): Promise<Session> {
   const g = GlobalArgsSchema.parse(ctx.globalArgs);
   // One boundary for every remote-supplied string in this run: bounded,
   // key-redacted, control/bidi screened. Built here because it needs the key,
   // and threaded rather than duplicated so no site can be missed.
   const safe: Safe = (value, max) => safeRemoteText(value, g.apiKey, max);
-  const base = assertBaseUrl(
-    g.baseUrl,
-    g.apiKey,
-    g.allowInsecureHttp,
-    g.allowedHosts,
-  );
-  // Built from the parsed URL's components, not by pasting "/api/current"
-  // onto the raw argument. The old concatenation swapped the scheme with a
-  // regex and appended blindly, so anything after the host that was not a
-  // plain path (a query string, a fragment) ended up in front of the path
-  // segment it was supposed to precede. assertBaseUrl now rejects those, and
-  // rebuilding here means the endpoint path is correct by construction rather
-  // than by the argument happening to be well shaped.
-  const wsScheme = base.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = `${wsScheme}//${base.host}/api/current`;
+  const base = assertBaseUrl(g.baseUrl, g.apiKey, g.allowedHosts);
+  // Built from the parsed URL's host, not by pasting onto the raw argument,
+  // so the endpoint path is correct by construction.
+  const wsUrl = `wss://${base.host}/api/current`;
   const timeoutMs = g.timeoutSec * 1000;
 
-  // The resolved URL is sensitive operator input. It is validated above but
-  // never copied into logs or errors; authentication belongs only in the RPC
-  // body and the local diagnostic is sufficient.
+  // The URL is not logged: it names the operator's host, and the local
+  // diagnostic is sufficient.
   ctx.logger.info("connecting to TrueNAS");
 
   const rpc = await TrueNasRpc.connect(
@@ -2101,7 +2114,6 @@ async function discoverWithSocket(
     timeoutMs,
     ctx.signal,
     safe,
-    openWebSocket,
     (detail) =>
       ctx.logger.warning("TrueNAS RPC protocol issue: {detail}", { detail }),
     // Checked again once the socket is open, against where it says it landed
@@ -2109,35 +2121,25 @@ async function discoverWithSocket(
     // on the connection the key is about to be sent over.
     (connected) => assertConnectedDestination(connected, wsUrl, g.allowedHosts),
   );
+  try {
+    await authenticate(rpc, g, timeoutMs);
+  } catch (e) {
+    rpc.close();
+    // The hint goes on the login failure itself: on a host where the old call
+    // is gone, nothing later runs. Not on a cancellation, which has nothing to
+    // do with the call.
+    if (ctx.signal.aborted || g.username !== undefined) throw e;
+    throw new Error(`${(e as Error).message} ${AUTH_REMOVAL_HINT}`);
+  }
+  return { g, rpc, safe, timeoutMs };
+}
+
+async function discover(_args: unknown, ctx: DiscoverContext) {
+  const { g, rpc, safe, timeoutMs } = await openSession(ctx);
 
   let sysRaw: unknown, poolsRaw: unknown, disksRaw: unknown;
   let alertsRaw: unknown, certsRaw: unknown;
   try {
-    // Both auth failure paths carry AUTH_REMOVAL_HINT. The version warning
-    // further down only runs after system.info, so it is unreachable on a host
-    // where auth.login_with_api_key has been removed -- which is the single
-    // case the hint was written for. See the comment on AUTH_REMOVAL_HINT.
-    let authed: unknown;
-    try {
-      authed = await rpc.call(
-        "auth.login_with_api_key",
-        [g.apiKey],
-        timeoutMs,
-      );
-    } catch (e) {
-      const err = e as Error;
-      // Not on a cancellation. An aborted run failed for a reason that has
-      // nothing to do with the deprecated call, and pointing an operator at
-      // TrueNAS 27 when they hit Ctrl-C is worse than saying nothing.
-      if (ctx.signal.aborted) throw err;
-      throw new Error(`${err.message} ${AUTH_REMOVAL_HINT}`);
-    }
-    if (authed !== true) {
-      throw new Error(
-        `TrueNAS rejected the API key. Check it has not been revoked. ${AUTH_REMOVAL_HINT}`,
-      );
-    }
-
     // One call per object type over the single authenticated connection.
     // disk.query needs extra.pools: true -- pool joining defaults to false,
     // and without it every disk's `pool` field comes back empty.
@@ -2219,7 +2221,9 @@ async function discoverWithSocket(
   const alerts = rows(RawAlertSchema, "alert.list").parse(alertsRaw);
   const certs = rows(RawCertificateSchema, "certificate.query").parse(certsRaw);
 
-  warnIfVersionUnsupported(sys.version, ctx.logger, safe);
+  if (g.username === undefined) {
+    warnIfVersionUnsupported(sys.version, ctx.logger, safe);
+  }
 
   /**
    * Every write this run intends to make, built in full before any of them
@@ -2260,7 +2264,10 @@ async function discoverWithSocket(
       model: systemModel,
       cores: sys.cores ?? UNKNOWN_NUMBER,
       physmemBytes: sys.physmem ?? UNKNOWN_NUMBER,
-      uptimeSeconds: sys.uptime_seconds ?? UNKNOWN_NUMBER,
+      // TrueNAS reports fractional seconds; the record holds whole ones.
+      uptimeSeconds: sys.uptime_seconds == null
+        ? UNKNOWN_NUMBER
+        : Math.floor(sys.uptime_seconds),
       // An absent loadavg stays []. Unlike a number, an empty array is not
       // mistakable for a reading: there is no element to compare against.
       loadavg: sys.loadavg ?? [],
@@ -2735,25 +2742,755 @@ async function discoverWithSocket(
   return { dataHandles: handles };
 }
 
-/** The public model path always uses the byte-bounded client. Tests instrument
- * a non-exported copy of the constructor expression for their in-memory
- * transport; no runtime input can replace this factory. */
-const discover = (_args: unknown, ctx: DiscoverContext) =>
-  discoverWithSocket(_args, ctx, openBoundedWebSocket);
+/** A read whose failure the caller records. Never returns a guess. */
+type ReadOutcome<T> = { ok: true; data: T } | { ok: false; error: string };
+
+/** One fixed read call, its answer checked against a schema. Undeclared
+ * fields are dropped. An abort is thrown, never recorded as a failed read. */
+async function readChecked<T>(
+  { rpc, timeoutMs, safe }: Session,
+  signal: AbortSignal,
+  schema: z.ZodType<T>,
+  method: string,
+  params: unknown[] = [],
+): Promise<ReadOutcome<T>> {
+  let raw: unknown;
+  try {
+    raw = await rpc.call(method, params, timeoutMs);
+    assertRawArrayLength(raw, method, MAX_ROWS);
+  } catch (e) {
+    throwIfAborted(signal, `during ${method}`);
+    return {
+      ok: false,
+      error: e instanceof RpcFailure && e.methodNotFound
+        ? "this TrueNAS release does not have the method"
+        : safe((e as Error).message),
+    };
+  }
+  const r = schema.safeParse(raw);
+  if (r.success) return { ok: true, data: r.data };
+  // The path names the field that changed; the remote value stays out.
+  const path = safe(r.error.issues[0]?.path.join(".") || "(top level)", 64);
+  return { ok: false, error: `unexpected result shape at ${path}` };
+}
+
+const NetText = rawString("network field");
+const NetTextOrNull = NetText.nullable();
+const NetTextList = z.array(NetText);
+const NetPort = z.number().int().min(0).max(65_535);
+
+const RawAliasSchema = z.object({
+  type: NetText,
+  address: NetText,
+  netmask: z.number().int().min(0).max(128).optional(),
+});
+const RawInterfaceSchema = z.object({
+  id: NetText,
+  name: NetText,
+  type: NetText,
+  mtu: z.number().int().nullable().optional(),
+  ipv4_dhcp: z.boolean(),
+  ipv6_auto: z.boolean(),
+  aliases: z.array(RawAliasSchema),
+  state: z.object({
+    link_state: NetTextOrNull.optional(),
+    aliases: z.array(RawAliasSchema).optional(),
+  }),
+  // Present only on an interface of the matching type.
+  bridge_members: NetTextList.optional(),
+  lag_ports: NetTextList.optional(),
+  vlan_parent_interface: NetTextOrNull.optional(),
+  vlan_tag: z.number().int().nullable().optional(),
+});
+const RawRouteSchema = z.object({
+  network: NetText,
+  netmask: NetText,
+  gateway: NetTextOrNull,
+  interface: NetText,
+});
+const RawNetConfigSchema = z.object({
+  hostname: NetText,
+  ipv4gateway: NetText,
+  ipv6gateway: NetText,
+  nameserver1: NetText,
+  nameserver2: NetText,
+  nameserver3: NetText,
+});
+const RawUiSchema = z.object({
+  ui_address: NetTextList,
+  ui_v6address: NetTextList,
+  ui_port: NetPort,
+  ui_httpsport: NetPort,
+  ui_httpsredirect: z.boolean(),
+});
+const RawServiceSchema = z.object({
+  service: NetText,
+  enable: z.boolean(),
+  state: NetText,
+});
+const RawVmSchema = z.object({
+  id: z.number().int(),
+  name: NetText,
+  autostart: z.boolean(),
+  status: z.object({ state: NetText }),
+  devices: z.array(z.object({
+    id: z.number().int(),
+    attributes: z.object({
+      dtype: NetText,
+      type: NetTextOrNull.optional(),
+      nic_attach: NetTextOrNull.optional(),
+    }),
+  })),
+});
+const RawAppPortsSchema = z.object({
+  name: NetText,
+  state: NetText,
+  active_workloads: z.object({
+    used_ports: z.array(z.object({
+      container_port: NetPort,
+      protocol: NetText,
+      host_ports: z.array(z.object({ host_port: NetPort, host_ip: NetText })),
+    })),
+  }).nullable(),
+});
+
+const AliasSchema = z.object({
+  address: z.string(),
+  prefixLength: z.number().nullable(),
+});
+const NetworkSchema = z.object({
+  observedAt: z.string(),
+  /** False when any read failed. The matching fields are then null. */
+  complete: z.boolean(),
+  unavailable: z.array(z.object({ read: z.string(), error: z.string() })),
+  /** Network changes that are saved but not applied. */
+  pendingChanges: z.boolean().nullable(),
+  interfaces: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    type: z.string(),
+    linkState: z.string().nullable(),
+    mtu: z.number().nullable(),
+    ipv4Dhcp: z.boolean(),
+    ipv6Auto: z.boolean(),
+    configuredAddresses: z.array(AliasSchema),
+    activeAddresses: z.array(AliasSchema),
+    bridgeMembers: z.array(z.string()),
+    lagPorts: z.array(z.string()),
+    vlanParent: z.string().nullable(),
+    vlanTag: z.number().nullable(),
+  })).nullable(),
+  routes: z.array(z.object({
+    network: z.string(),
+    netmask: z.string(),
+    gateway: z.string().nullable(),
+    interface: z.string(),
+  })).nullable(),
+  config: z.object({
+    hostname: z.string(),
+    ipv4Gateway: z.string(),
+    ipv6Gateway: z.string(),
+    nameservers: z.array(z.string()),
+  }).nullable(),
+  ui: z.object({
+    addresses: z.array(z.string()),
+    httpPort: z.number(),
+    httpsPort: z.number(),
+    httpsRedirect: z.boolean(),
+  }).nullable(),
+  services: z.array(z.object({
+    service: z.string(),
+    enabled: z.boolean(),
+    state: z.string(),
+  })).nullable(),
+  /** An empty list means the service listens on every address. */
+  sshInterfaces: z.array(z.string()).nullable(),
+  smbAddresses: z.array(z.string()).nullable(),
+  nfsAddresses: z.array(z.string()).nullable(),
+  vms: z.array(z.object({
+    id: z.number(),
+    name: z.string(),
+    state: z.string(),
+    autostart: z.boolean(),
+    nics: z.array(z.object({
+      deviceId: z.number(),
+      type: z.string().nullable(),
+      attachedTo: z.string().nullable(),
+    })),
+  })).nullable(),
+  apps: z.array(z.object({
+    name: z.string(),
+    state: z.string(),
+    ports: z.array(z.object({
+      hostIp: z.string(),
+      hostPort: z.number(),
+      containerPort: z.number(),
+      protocol: z.string(),
+    })),
+  })).nullable(),
+});
+
+/** Screen every string of a planned record. JSON structure is unchanged. */
+function screenDeep(value: unknown, safe: Safe): unknown {
+  if (typeof value === "string") return safe(value, MAX_RAW_FIELD_CHARS);
+  if (Array.isArray(value)) return value.map((v) => screenDeep(v, safe));
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, screenDeep(v, safe)]),
+    );
+  }
+  return value;
+}
+
+async function inspectNetwork(_args: unknown, ctx: ReadContext) {
+  const session = await openSession(ctx);
+  const unavailable: Array<{ read: string; error: string }> = [];
+  const read = async <T>(
+    schema: z.ZodType<T>,
+    method: string,
+    params: unknown[] = [],
+  ): Promise<T | null> => {
+    const r = await readChecked(session, ctx.signal, schema, method, params);
+    if (r.ok) return r.data;
+    unavailable.push({ read: method, error: r.error });
+    return null;
+  };
+  const addresses = (rows: z.infer<typeof RawAliasSchema>[]) =>
+    // LINK aliases are hardware addresses, which this record leaves out.
+    rows.filter((a) => a.type === "INET" || a.type === "INET6")
+      .map((a) => ({ address: a.address, prefixLength: a.netmask ?? null }));
+
+  let record: z.infer<typeof NetworkSchema>;
+  try {
+    const pendingChanges = await read(
+      z.boolean(),
+      "interface.has_pending_changes",
+    );
+    const interfaces = await read(
+      z.array(RawInterfaceSchema),
+      "interface.query",
+    );
+    const routes = await read(z.array(RawRouteSchema), "route.system_routes");
+    const config = await read(
+      RawNetConfigSchema,
+      "network.configuration.config",
+    );
+    const ui = await read(RawUiSchema, "system.general.config");
+    const services = await read(z.array(RawServiceSchema), "service.query");
+    const ssh = await read(z.object({ bindiface: NetTextList }), "ssh.config");
+    const smb = await read(z.object({ bindip: NetTextList }), "smb.config");
+    const nfs = await read(z.object({ bindip: NetTextList }), "nfs.config");
+    const vms = await read(z.array(RawVmSchema), "vm.query");
+    const apps = await read(z.array(RawAppPortsSchema), "app.query", [[], {
+      select: ["name", "state", "active_workloads"],
+    }]);
+    record = {
+      observedAt: new Date().toISOString(),
+      complete: unavailable.length === 0,
+      unavailable,
+      pendingChanges,
+      interfaces: interfaces?.map((i) => ({
+        id: i.id,
+        name: i.name,
+        type: i.type,
+        linkState: i.state.link_state ?? null,
+        mtu: i.mtu ?? null,
+        ipv4Dhcp: i.ipv4_dhcp,
+        ipv6Auto: i.ipv6_auto,
+        configuredAddresses: addresses(i.aliases),
+        activeAddresses: addresses(i.state.aliases ?? []),
+        bridgeMembers: i.bridge_members ?? [],
+        lagPorts: i.lag_ports ?? [],
+        vlanParent: i.vlan_parent_interface ?? null,
+        vlanTag: i.vlan_tag ?? null,
+      })) ?? null,
+      routes,
+      config: config && {
+        hostname: config.hostname,
+        ipv4Gateway: config.ipv4gateway,
+        ipv6Gateway: config.ipv6gateway,
+        nameservers: [
+          config.nameserver1,
+          config.nameserver2,
+          config.nameserver3,
+        ].filter((n) => n !== ""),
+      },
+      ui: ui && {
+        addresses: [...ui.ui_address, ...ui.ui_v6address],
+        httpPort: ui.ui_port,
+        httpsPort: ui.ui_httpsport,
+        httpsRedirect: ui.ui_httpsredirect,
+      },
+      services: services?.map((s) => ({
+        service: s.service,
+        enabled: s.enable,
+        state: s.state,
+      })) ?? null,
+      sshInterfaces: ssh?.bindiface ?? null,
+      smbAddresses: smb?.bindip ?? null,
+      nfsAddresses: nfs?.bindip ?? null,
+      vms: vms?.map((vm) => ({
+        id: vm.id,
+        name: vm.name,
+        state: vm.status.state,
+        autostart: vm.autostart,
+        nics: vm.devices.filter((d) => d.attributes.dtype === "NIC").map(
+          (d) => ({
+            deviceId: d.id,
+            type: d.attributes.type ?? null,
+            attachedTo: d.attributes.nic_attach ?? null,
+          }),
+        ),
+      })) ?? null,
+      apps: apps?.map((a) => ({
+        name: a.name,
+        state: a.state,
+        ports: (a.active_workloads?.used_ports ?? []).flatMap((p) =>
+          p.host_ports.map((h) => ({
+            hostIp: h.host_ip,
+            hostPort: h.host_port,
+            containerPort: p.container_port,
+            protocol: p.protocol,
+          }))
+        ),
+      })) ?? null,
+    };
+  } finally {
+    session.rpc.close();
+  }
+  const data = NetworkSchema.parse(screenDeep(record, session.safe));
+  throwIfAborted(ctx.signal, "before writing the network record");
+  if (!data.complete) {
+    ctx.logger.warning("{count} network read(s) failed: {reads}", {
+      count: unavailable.length,
+      reads: unavailable.map((u) => u.read).join(", "),
+    });
+  }
+  return { dataHandles: [await ctx.writeResource("network", "network", data)] };
+}
 
 /**
- * The `@jpisgeek/truenas` model definition: a single `discover` method
- * producing five read-only resource types (system, pool, disk, alert,
- * certificate) plus a `summary` roll-up. See the module header above for
- * the JSON-RPC migration story and why certificate expiry is tracked
- * independently of TrueNAS's own alert state, which a dismissal can hide.
+ * Unmanaged-service sweep. TrueNAS lists only the apps its middleware
+ * installed (Compose projects named `ix-<app>`). A project started with
+ * `docker compose up` on the host shell shares the Docker engine but is
+ * invisible in the Apps screen, and the API has no method that lists every
+ * Docker container. So this sweep reads the traces such a project leaves, and
+ * compares the other places a service can start from with allowlists the
+ * caller supplies.
  */
+const DEFAULT_NETWORKS = ["bridge", "host", "none"];
+
+const UnmanagedSweepArgsSchema = z.object({
+  allowedComposeProjects: z.array(z.string().min(1)).default([]).describe(
+    "Compose projects allowed besides installed TrueNAS apps (`ix-<app>`).",
+  ),
+  allowedImageRepos: z.array(z.string().min(1)).default([]).describe(
+    "Image repositories (no tag) allowed although no app uses them, e.g. a " +
+      "base image a custom app build needs.",
+  ),
+  allowedImageRepoPrefixes: z.array(z.string().min(1)).default([
+    "ghcr.io/truenas/",
+    "ixsystems/",
+  ]).describe("Repository prefixes TrueNAS itself pulls for app helpers."),
+  allowedCronJobs: z.array(
+    z.object({ id: z.number().int(), description: z.string() }),
+  ).default([]).describe(
+    "Approved TrueNAS cron jobs, each bound to its ID and exact description.",
+  ),
+  allowedInitScripts: z.array(
+    z.object({ id: z.number().int(), comment: z.string() }),
+  ).default([]).describe(
+    "Approved TrueNAS init/shutdown scripts, each bound to its ID and exact " +
+      "comment.",
+  ),
+  allowedContainers: z.array(z.string()).default([]).describe(
+    "Approved TrueNAS container (LXC) names.",
+  ),
+  containersRoot: z.string().regex(
+    /^\/mnt(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._ -]+)+$/,
+  ).optional().describe(
+    "Folder that holds one folder per app, e.g. /mnt/<pool>/apps. A folder " +
+      "in it with no TrueNAS app of that name is a finding. Absent skips the " +
+      "check.",
+  ),
+  allowedContainerFolders: z.array(z.string()).default([]).describe(
+    "Approved folder names under containersRoot that match no app name.",
+  ),
+  allowedHostCron: z.array(z.string()).default([
+    ".placeholder",
+    "middlewared",
+  ]).describe("Entries allowed in /etc/cron.d."),
+  hostUnitDirs: z.record(
+    z.string().regex(/^(?:\.|[A-Za-z0-9@_-][A-Za-z0-9@._-]*)$/),
+    z.array(z.string()),
+  ).default({}).describe(
+    "Map of a folder in /etc/systemd/system (or `.` for that folder itself) " +
+      "to the entry names allowed in it. Any other entry is a finding. Empty " +
+      "skips the systemd check.",
+  ),
+  acceptedReadFailures: z.array(z.string().min(1)).default([]).describe(
+    "Reads that may fail without a finding, by the name the finding shows, " +
+      "e.g. `container.query` on a release that does not have it. Each one " +
+      "is listed in `skipped`.",
+  ),
+});
+
+const UnmanagedFindingSchema = z.object({
+  kind: z.enum([
+    "compose-project",
+    "network",
+    "app-images-unknown",
+    "image",
+    "cron-job",
+    "init-script",
+    "container",
+    "container-folder",
+    "host-cron",
+    "host-crontab",
+    "host-unit",
+    "read-failed",
+  ]),
+  name: z.string(),
+  detail: z.string(),
+});
+
+const UnmanagedSweepSchema = z.object({
+  observedAt: z.string(),
+  /** No findings. Read `skipped` too: it names what was not checked. */
+  clean: z.boolean(),
+  findingCount: z.number().int(),
+  findings: z.array(UnmanagedFindingSchema),
+  apps: z.array(z.string()),
+  checked: z.array(z.string()),
+  skipped: z.array(z.string()),
+  limits: z.string(),
+});
+
+const SWEEP_LIMITS =
+  "The API lists no Docker containers, processes or restart policies " +
+  "(container.query lists TrueNAS containers only). A Docker container that " +
+  "runs an image from a repository some app also uses, on the default bridge " +
+  "network, leaves no trace here. An image with no tag and no digest is not " +
+  "reported.";
+
+// Rows are validated before classification. A row that does not match is a
+// failed read, so the sweep never reports clean on evidence it could not
+// classify. The names of apps, images, networks and entries are compared as
+// TrueNAS sent them, and screened only when they are stored.
+const SweepText = rawString("sweep field");
+// An image reference must hold a non-space character; a blank one is no
+// evidence.
+const SweepImageRef = SweepText.refine((s) => /\S/.test(s));
+const SweepAppSchema = z.object({
+  name: SweepText,
+  state: SweepText,
+  active_workloads: z.object({
+    images: z.array(SweepImageRef).optional(),
+    container_details: z.array(z.object({ image: SweepImageRef })).optional(),
+  }).nullable(),
+});
+const SweepImageSchema = z.object({
+  id: SweepText.refine((s) => s.startsWith("sha256:")),
+  repo_tags: z.array(SweepText),
+  repo_digests: z.array(SweepText),
+});
+const SweepNetworkSchema = z.object({
+  name: SweepText,
+  labels: z.record(z.string(), z.unknown()).nullable(),
+});
+const SweepCronSchema = z.object({
+  id: z.number().int(),
+  description: SweepText.nullable(),
+  user: SweepText,
+  enabled: z.boolean(),
+});
+const SweepInitSchema = z.object({
+  id: z.number().int(),
+  comment: SweepText.nullable(),
+  when: SweepText,
+  type: SweepText,
+  enabled: z.boolean(),
+});
+const SweepNamedSchema = z.object({ name: SweepText });
+// filesystem.listdir entry types; any other value is an unexpected shape.
+const SweepEntrySchema = z.object({
+  name: SweepText,
+  type: z.enum(["DIRECTORY", "FILE", "SYMLINK", "OTHER"]),
+});
+
+/** Image reference -> repository without tag or digest. */
+function imageRepo(ref: string): string {
+  const noDigest = ref.split("@")[0];
+  const colon = noDigest.lastIndexOf(":");
+  return colon > noDigest.lastIndexOf("/")
+    ? noDigest.slice(0, colon)
+    : noDigest;
+}
+
+async function unmanagedSweep(args: unknown, ctx: ReadContext) {
+  const a = UnmanagedSweepArgsSchema.parse(args ?? {});
+  const session = await openSession(ctx);
+  const { safe } = session;
+  const findings: z.infer<typeof UnmanagedFindingSchema>[] = [];
+  const checked: string[] = [];
+  const skipped: string[] = [];
+  const add = (
+    kind: z.infer<typeof UnmanagedFindingSchema>["kind"],
+    name: string,
+    detail: string,
+  ) => findings.push({ kind, name: safe(name), detail: safe(detail) });
+  // A failed call or an unexpected shape is a finding, never a silent pass.
+  const read = async <T>(
+    label: string,
+    schema: z.ZodType<T>,
+    method: string,
+    params: unknown[] = [],
+  ): Promise<T[] | undefined> => {
+    const r = await readChecked(
+      session,
+      ctx.signal,
+      z.array(schema),
+      method,
+      params,
+    );
+    if (r.ok) {
+      checked.push(label);
+      return r.data;
+    }
+    if (a.acceptedReadFailures.includes(label)) {
+      skipped.push(`${label}: ${r.error}`);
+    } else {
+      add("read-failed", label, r.error);
+    }
+    return undefined;
+  };
+  const listdir = (path: string) =>
+    read(`filesystem.listdir ${path}`, SweepEntrySchema, "filesystem.listdir", [
+      path,
+    ]);
+  let apps: string[] = [];
+  try {
+    const appRows = await read("app.query", SweepAppSchema, "app.query", [[], {
+      select: ["name", "state", "active_workloads"],
+    }]);
+    apps = (appRows ?? []).map((app) => app.name).sort();
+    const usedImages = new Set<string>();
+    for (const app of appRows ?? []) {
+      const refs = [
+        ...(app.active_workloads?.images ?? []),
+        ...(app.active_workloads?.container_details ?? []).map((c) => c.image),
+      ];
+      refs.forEach((r) => usedImages.add(r));
+      if (refs.length === 0) {
+        add(
+          "app-images-unknown",
+          app.name,
+          `App (state ${app.state}) reports no images, so its images cannot ` +
+            `be matched; image findings may belong to it`,
+        );
+      }
+    }
+
+    const networks = await read(
+      "docker.network.query",
+      SweepNetworkSchema,
+      "docker.network.query",
+    );
+    for (const n of networks ?? []) {
+      const project = n.labels?.["com.docker.compose.project"];
+      if (typeof project === "string") {
+        // A TrueNAS app's project is exactly ix-<installed app name>.
+        const managed = project.startsWith("ix-") &&
+          apps.includes(project.slice(3));
+        if (!managed && !a.allowedComposeProjects.includes(project)) {
+          add(
+            "compose-project",
+            project,
+            `Compose network ${n.name} belongs to no installed TrueNAS app`,
+          );
+        }
+      } else if (!DEFAULT_NETWORKS.includes(n.name)) {
+        add("network", n.name, "Docker network without a Compose label");
+      }
+    }
+
+    const images = await read(
+      "app.image.query",
+      SweepImageSchema,
+      "app.image.query",
+    );
+    if (images !== undefined && appRows === undefined) {
+      skipped.push("images: the app list they are matched against is missing");
+    } else if (images !== undefined) {
+      // Repositories the apps use, taken from the apps' own references. Only
+      // a local build referenced by image ID (sha256:<id>) gives no
+      // repository; for it, the tags of that one image count. Older tags of
+      // a used repository are upgrade residue and pass.
+      const usedRepos = new Set<string>();
+      for (const ref of usedImages) {
+        if (ref.startsWith("sha256:")) {
+          images.find((i) => i.id === ref)?.repo_tags
+            .forEach((t) => usedRepos.add(imageRepo(t)));
+        } else {
+          usedRepos.add(imageRepo(ref));
+        }
+      }
+      for (const img of images) {
+        // An image an app references by its exact ID is in use.
+        if (usedImages.has(img.id)) continue;
+        const repos = [...img.repo_tags, ...img.repo_digests].map(imageRepo);
+        // No tag and no digest: the residue of a rebuild. See SWEEP_LIMITS.
+        if (repos.length === 0) continue;
+        const known = repos.some((r) =>
+          usedRepos.has(r) || a.allowedImageRepos.includes(r) ||
+          a.allowedImageRepoPrefixes.some((p) => r.startsWith(p))
+        );
+        if (!known) {
+          add(
+            "image",
+            img.repo_tags[0] ?? repos[0],
+            `Image ${img.id.slice(7, 19)} is of a repository no TrueNAS app ` +
+              `uses`,
+          );
+        }
+      }
+    }
+
+    const cron = await read("cronjob.query", SweepCronSchema, "cronjob.query");
+    for (const j of cron ?? []) {
+      const d = j.description ?? "";
+      if (
+        !a.allowedCronJobs.some((x) => x.id === j.id && x.description === d)
+      ) {
+        add(
+          "cron-job",
+          d || `id ${j.id}`,
+          `TrueNAS cron job id ${j.id} as ${j.user}, enabled ${j.enabled}`,
+        );
+      }
+    }
+    const init = await read(
+      "initshutdownscript.query",
+      SweepInitSchema,
+      "initshutdownscript.query",
+    );
+    for (const s of init ?? []) {
+      const c = s.comment ?? "";
+      if (!a.allowedInitScripts.some((x) => x.id === s.id && x.comment === c)) {
+        add(
+          "init-script",
+          c || `id ${s.id}`,
+          `TrueNAS ${s.when} ${s.type} script id ${s.id}, enabled ${s.enabled}`,
+        );
+      }
+    }
+    const containers = await read(
+      "container.query",
+      SweepNamedSchema,
+      "container.query",
+    );
+    for (const c of containers ?? []) {
+      if (!a.allowedContainers.includes(c.name)) {
+        add("container", c.name, "TrueNAS container not on the approved list");
+      }
+    }
+    // Directories only: a folder there is where a hand-run project keeps its
+    // Compose file and data.
+    if (a.containersRoot === undefined) {
+      skipped.push("app folders: containersRoot is not set");
+    } else {
+      for (const e of await listdir(a.containersRoot) ?? []) {
+        if (
+          e.type === "DIRECTORY" && !apps.includes(e.name) &&
+          !a.allowedContainerFolders.includes(e.name)
+        ) {
+          add(
+            "container-folder",
+            e.name,
+            `Folder in ${a.containersRoot} with no TrueNAS app of that name`,
+          );
+        }
+      }
+    }
+    for (const e of await listdir("/etc/cron.d") ?? []) {
+      if (!a.allowedHostCron.includes(e.name)) {
+        add("host-cron", e.name, "Entry in /etc/cron.d outside the allowlist");
+      }
+    }
+    for (const e of await listdir("/var/spool/cron/crontabs") ?? []) {
+      add("host-crontab", e.name, "User crontab on the host");
+    }
+    const unitDirs = Object.entries(a.hostUnitDirs);
+    if (unitDirs.length === 0) {
+      skipped.push("systemd units: hostUnitDirs is empty");
+    }
+    for (const [dir, allowed] of unitDirs) {
+      const path = "/etc/systemd/system" + (dir === "." ? "" : `/${dir}`);
+      for (const e of await listdir(path) ?? []) {
+        if (!allowed.includes(e.name)) {
+          add(
+            "host-unit",
+            `${dir}/${e.name}`,
+            "Systemd entry outside the allowlist",
+          );
+        }
+      }
+    }
+  } finally {
+    session.rpc.close();
+  }
+  const data = UnmanagedSweepSchema.parse({
+    observedAt: new Date().toISOString(),
+    clean: findings.length === 0,
+    findingCount: findings.length,
+    findings,
+    apps: apps.map((name) => safe(name)),
+    checked,
+    skipped,
+    limits: SWEEP_LIMITS,
+  });
+  throwIfAborted(ctx.signal, "before writing the sweep record");
+  if (findings.length > 0) {
+    ctx.logger.warning(
+      "{count} item(s) on the NAS outside TrueNAS management",
+      {
+        count: findings.length,
+      },
+    );
+  }
+  return {
+    dataHandles: [
+      await ctx.writeResource("unmanagedSweep", "unmanaged-sweep", data),
+    ],
+  };
+}
+
+/** The `@jpisgeek/truenas` model: three read-only methods over one session
+ * type. See the module header. */
 export const model = {
   type: "@jpisgeek/truenas",
-  version: "2026.11.24.1",
+  version: "2026.12.25.1",
   globalArguments: GlobalArgsSchema,
 
   resources: {
+    network: {
+      description:
+        "Interfaces, routes, DNS, service bindings, VM NICs and app ports from " +
+        "the most recent inspectNetwork. A field is null when its read failed; " +
+        "`unavailable` then names the read, and `complete` is false.",
+      schema: NetworkSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    unmanagedSweep: {
+      description:
+        "Items on the NAS that TrueNAS does not manage, from the most recent " +
+        "unmanagedSweep. `clean` is true when there are no findings; read " +
+        "`skipped` with it, because it names what was not checked.",
+      schema: UnmanagedSweepSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 30,
+    },
     system: {
       description:
         "Host identity, version, CPU, memory, uptime, load. `metricsKnown` " +
@@ -2826,6 +3563,24 @@ export const model = {
   },
 
   methods: {
+    inspectNetwork: {
+      description:
+        "Read-only network picture: interfaces, routes, DNS, UI and service " +
+        "bindings, VM NICs and app ports. Fixed read calls. A failed read is " +
+        "recorded in `unavailable`, not as an empty list.",
+      arguments: z.object({}),
+      execute: inspectNetwork,
+    },
+    unmanagedSweep: {
+      description:
+        "Read-only sweep for services that run on the NAS outside TrueNAS " +
+        "management: Compose projects, Docker networks and images no app " +
+        "uses, cron jobs, init scripts, containers, and host cron and " +
+        "systemd entries. Fixed read calls and directory listings; no file " +
+        "contents. A read that fails is a finding.",
+      arguments: UnmanagedSweepArgsSchema,
+      execute: unmanagedSweep,
+    },
     discover: {
       description:
         "Read-only sweep of system info, pools, disks, alerts, and " +

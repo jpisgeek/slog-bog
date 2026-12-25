@@ -1,10 +1,10 @@
 manifestVersion: 1
 name: "@jpisgeek/truenas"
-version: 2026.11.24.1
+version: 2026.12.25.1
 license: MIT
 visibility: public
 description: >
-  Read-only TrueNAS SCALE inventory and health over the JSON-RPC 2.0 WebSocket API. Records system state, pools, disks, alerts, and certificate expiry as separate addressable resources, so a workflow can gate on any of them individually. Deliberately narrow: discovery only, no dataset, share, or snapshot management. The API key is supplied at runtime via vault.get().
+  Read-only TrueNAS SCALE inventory and health over the JSON-RPC 2.0 WebSocket API. Records system state, pools, disks, alerts, and certificate expiry as separate addressable resources, so a workflow can gate on any of them individually. Also records the network picture, and finds services on the NAS that TrueNAS does not manage. No method changes TrueNAS. The API key is supplied at runtime via vault.get().
 repository: https://github.com/jpisgeek/slog-bog/tree/main/truenas
 paths:
   base: manifest
@@ -27,6 +27,3 @@ labels:
   - storage
   - zfs
   - monitoring
-# Bundled module allowlist (exactly one): npm:ws@8.21.0. npm:zod@4 is Swamp's
-# runtime-provided exception and is not bundled. The manifest `dependencies`
-# key names other Swamp extensions, not npm modules; this extension has none.

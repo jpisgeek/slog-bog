@@ -3,35 +3,78 @@ types:
   - "@jpisgeek/truenas"
 purpose: >-
   Read-only TrueNAS SCALE inventory and health over the JSON-RPC 2.0 WebSocket
-  API: system identity, ZFS pools, physical disks, active alerts, and
-  certificate expiry. Each is its own addressable resource, so a workflow
-  can gate on any one of them. The NAS is the deep end of the swamp, and this
-  is the depth gauge.
+  API. `discover` records system identity, ZFS pools, physical disks, active
+  alerts, and certificate expiry, each as its own addressable resource, so a
+  workflow can gate on any one of them. `inspectNetwork` records interfaces,
+  routes, service bindings, VM NICs and app ports. `unmanagedSweep` finds what
+  runs on the NAS that TrueNAS does not manage. The NAS is the deep end of the
+  swamp, and this is the depth gauge.
 example: |
   globalArguments:
-    # Prefer the DNS name the host's certificate was issued to; that is what
-    # lets TLS verification succeed.
+    # Use the DNS name on the host's certificate. TLS verification fails for
+    # any other name, and there is no option to turn it off.
     baseUrl: https://truenas.example.com
     apiKey: ${{ vault.get('<your-vault>', '<your-truenas-api-key-item>') }}
+    # The user that owns the key. Optional; selects auth.login_ex.
+    username: <your-api-user>
     # Pin the host the key may be sent to. Optional, but set it whenever
     # baseUrl is not a literal you can read right here.
     allowedHosts:
       - truenas.example.com
     timeoutSec: 20
     certWarnDays: 30
-    allowInsecureHttp: false
 caveats: >-
-  Alert records include `formattedTruncated` when screened/redacted text exceeds
-  the stored ceiling. Historical records missing this flag remain unknown.
-  The TrueNAS 27 [deprecation table](https://www.truenas.com/docs/scale/27/gettingstarted/deprecations/)
-  lists planned legacy authentication removal in 28; a failed login alone does
-  not prove method removal. The existing authentication mechanism is unchanged.
+  **What was tested.** All three methods ran against a real TrueNAS 27.0.0-RC.1
+  host with `auth.login_with_api_key`. The earlier `discover` ran against SCALE
+  25.10; this version has not. `auth.login_ex` is covered by unit tests only.
 
-  Discovery only: there is no write path to TrueNAS anywhere in this model.
-  Certificate expiry is computed independently of TrueNAS's own alert state.
-  A `CertificateIsExpiring` alert dismissed in the UI is still reported, with
-  `silenced: true`. Dismissing an alert does not renew a certificate, we
-  checked.
+
+  **Login.** With `username` set, the model logs in with `auth.login_ex`
+  (`API_KEY_PLAIN`). Without it, the model uses `auth.login_with_api_key`. The
+  TrueNAS 27 [deprecation table](https://www.truenas.com/docs/scale/27/gettingstarted/deprecations/)
+  lists that call as deprecated, with planned removal in 28, and `discover`
+  logs a warning on 27 or later when it is used. The model never tries one call
+  after the other.
+
+
+  **TLS.** The host's certificate must chain to a CA that the Swamp runtime
+  trusts, and must carry the name in `baseUrl`. The self-signed certificate a
+  new TrueNAS install makes is refused. If a scheduled run on a Mac cannot
+  reach the host while the same call works from a shell, check the macOS Local
+  Network permission.
+
+
+  **`inspectNetwork`: a failed read is null, not empty.** Each read stands
+  alone. When one fails, or its answer does not have the expected shape, its
+  field is `null`, `unavailable` names the read and the reason, and `complete`
+  is false. Gate on `complete`. An empty `sshInterfaces`, `smbAddresses` or
+  `nfsAddresses` list means the service listens on every address.
+
+
+  **`unmanagedSweep`: what it can see.** The TrueNAS API has no method that
+  lists every Docker container. The sweep reads the traces that a hand-run
+  service leaves: Compose networks whose project is not an installed app, other
+  Docker networks, and images from a repository no app uses. It also lists cron
+  jobs, init scripts, TrueNAS containers, `/etc/cron.d`, user crontabs, and,
+  when you name them, app folders and systemd folders. Anything not in your
+  allowlist arguments is a finding. A container that runs an image some app
+  also uses, on the default bridge network, leaves no trace; the record's
+  `limits` field repeats this.
+
+
+  **`unmanagedSweep`: `clean` is only about what was checked.** A read that
+  fails is a `read-failed` finding, so it cannot pass as clean. To accept one,
+  such as `container.query` on a release that does not have it, name it in
+  `acceptedReadFailures`. Accepted failures and checks that are off are listed
+  in `skipped`. Read `skipped` before you trust `clean`. The sweep lists folder
+  entries and never reads a file.
+
+
+  **Dismissed alerts are still reported.** Certificate expiry is computed
+  independently of TrueNAS's own alert state. A `CertificateIsExpiring` alert
+  dismissed in the UI is still recorded, with `silenced: true`. Dismissing an
+  alert does not renew a certificate, we checked. `formattedTruncated` marks
+  alert text that was longer than the stored limit.
 
 
   **Absent is not zero.** Five flags say whether a value is real before you
@@ -39,244 +82,115 @@ caveats: >-
   `capacityKnown` on a pool, `sizeKnown` and `poolKnown` on a disk, and
   `metricsKnown` on `system` for cores/memory/uptime. Unknown system, pool,
   and disk numbers use `-1`; unknown certificate `daysRemaining` uses
-  `-9999`. Neither sentinel is `0`, because `0` is a value TrueNAS legitimately
-  reports and a capacity gate reading `usedPercent: 0` would call an unknown
-  pool empty. `poolKnown` is the same
-  idea for a string: a disk whose pool membership TrueNAS never answered is
-  tagged `pool: unknown`, never `pool: none`; a blank or screened-empty pool
-  value is unknown too, rather than a known blank. When that join fails it
-  fails for every disk at once and an orphaned-disk gate would fire across the
-  whole array. `summary.poolsCapacityUnknown` surfaces the capacity case for a
-  workflow that only reads the roll-up.
+  `-9999`. An absent fragmentation reads `-1`; exclude it from numeric gates. A
+  disk whose pool membership TrueNAS never answered is tagged `pool: unknown`,
+  never `pool: none`. Uptime is stored as whole seconds.
 
   System `hostname` and `version` are required strings; missing or null values
-  are response-contract failures. A present value that screens to blank becomes
-  `UNKNOWN`, as do an absent/null/blank system model; disk name, serial, model,
-  and type; and certificate name or common name. They never flatten those states
-  to an ordinary empty string that a consumer could mistake for real data. Pool
-  rows are stricter: the `name` key must be a string (it may be blank only when
-  a usable ID supplies stable identity), `status` and `healthy` are mandatory,
-  and having neither a usable name nor ID aborts before writes.
+  fail the run. A present value that screens to blank becomes `UNKNOWN`, as do
+  an absent/null/blank system model; disk name, serial, model, and type; and
+  certificate name or common name. Pool rows are stricter: the `name` key must
+  be a string (it may be blank only when a usable ID supplies stable identity),
+  and `status` and `healthy` are mandatory.
 
 
-  **An alert with nothing in it is not an ordinary alert.** When TrueNAS sends
-  an alert whose `klass`, `level` or `formatted` is null, blank, or becomes
-  blank after remote-text screening, the class and level read `UNKNOWN`,
-  `contentKnown` is false on that record, `summary.alertsContentUnknown` counts
-  it, and the run is flagged `discoveryDegraded`. Missing or null `dismissed`
-  is rejected as response-contract drift rather than being converted to
-  `false`. These states must not leave a critical condition present in the
-  datastore but matched by no rule on the box.
+  **An alert with nothing in it is not an ordinary alert.** When an alert's
+  `klass`, `level` or `formatted` is null or blank, the class and level read
+  `UNKNOWN`, `contentKnown` is false, `summary.alertsContentUnknown` counts it,
+  and the run is flagged `discoveryDegraded`.
 
 
-  **Malformed is not absent either.** A value that is present but cannot be
-  read fails the whole run rather than being smoothed into a benign default:
-  a fragmentation that is not a 0-100 percentage, a certificate expiry that is
-  present but is not a date, a `pool.query` row missing `status`/`healthy`, an
-  `alert.list` row missing `klass`/`level`/`formatted` or a boolean `dismissed`,
-  a pool, disk, or alert row with no nonblank stable identifier, a
-  response string containing an unpaired UTF-16 surrogate, a
-  `certificate.query` row with neither `until` nor `not_after`, or a
-  `certificate.query` row with neither a usable `id` nor a `name` (there is
-  nothing stable to name its record by, and naming it by its position in the
-  response would move expiry history between certificates whenever TrueNAS
-  reorders them). Both expiry aliases are parsed when present: a null or blank
-  one cannot mask a valid peer, an unreadable peer is never ignored, and two
-  different valid values abort as conflicting. Blank preferred identifiers do
-  not mask usable fallbacks, and duplicate derived kind/name pairs are rejected before any write. An
-  absent fragmentation reads `-1` (unknown), not `0`; exclude unknowns from numeric gates and roll-ups.
+  **Malformed is not absent either.** In `discover`, a value that is present
+  but cannot be read fails the whole run: a fragmentation that is not a 0-100
+  percentage, a certificate expiry that is not a date, two expiry fields that
+  disagree, a missing mandatory field, a row with no stable identifier, or two
+  rows with the same derived name.
 
 
-  **Sizes and values are capped before expensive work.** The pinned WebSocket
-  client enforces a 4,000,000-byte message limit while receiving fragments,
-  before a complete message is assembled or parsed; compression and redirects
-  are disabled. A collection over 5,000 rows, a raw string over 1,024 UTF-16
-  code units (65,536 for alert text), a certificate-expiry string over 1,024
-  UTF-16 code units, or a `loadavg` over 8 entries fails the run. Accepted alert
-  text is screened and then truncated for storage after 4,096 Unicode code
-  points, with a truncation suffix. Numeric readings must be finite,
-  nonnegative, and
-  stay inside field-specific ceilings; every fully derived resource is checked
-  against its output schema before the first write. The far end does not get
-  to choose how much work or invalid permanent data one discovery costs.
-
-
-  **The wire envelope is strict.** Every response and notification must declare
-  JSON-RPC 2.0. Responses carry the integer request ID and exactly one of
-  `result` or a structured `error` with an integer code; notifications carry a
-  method and optional array/object params but no response members. A malformed
-  response fails its waiting call immediately instead of timing out or being
-  mistaken for an ignorable notification. Malformed JSON and invalid frames
-  with no usable request ID fail every pending call and close the socket. A
-  response for an ID this client never issued, or one it already settled, does
-  the same rather than being ignored until another call times out.
+  **Limits on the answer.** A message over 4,000,000 characters is refused
+  before it is parsed; the runtime itself refuses one over about 64 MiB. A list
+  over 5,000 rows is refused. A raw string over 1,024 UTF-16 code units (65,536
+  for alert text) fails the read. Stored alert text is cut after 4,096 Unicode
+  code points, with a suffix.
 
 
   **Nothing is written until nothing can throw, and `summary` is the commit
-  marker.** The five sub-fetches are issued together over one authenticated
-  connection, and any failure or contract violation among them aborts the run
-  before a single resource is written or pruned. Every response is parsed and
-  every derived value computed — fragmentation percentages, canonical
-  certificate expiry, instance names — and every planned record schema-checked
-  before the first write happens, so a certificate or derived number this
-  model cannot represent leaves the datastore exactly as it found it.
-
-  That is not atomicity, and this extension does not claim it. Each resource
-  is its own `writeResource` call, the datastore offers no transaction, and a
-  datastore failure part-way through the write leaves that generation half
-  written — records from this run beside records from the last. What is
-  arranged instead is that an incomplete generation says so. Before any
-  resource write or prune, `summary` is written with
-  `generationComplete: false`; every record written by the run carries that
-  summary's `generationId`. Only after every write and delete succeeds is the
-  same summary replaced with `generationComplete: true`. Require that flag
-  and consume only records whose `generationId` matches it; a failed write
-  can no longer leave a recent healthy summary authorizing mixed generations.
+  marker.** `discover` checks every answer and every planned record before the
+  first write. The writes are not a transaction, because the datastore offers
+  none. So `summary` is written first with `generationComplete: false`, every
+  record carries that summary's `generationId`, and only after every write and
+  delete succeeds is `summary` replaced with `generationComplete: true`. Require
+  that flag, and use only records whose `generationId` matches it.
 
 
-  **An empty inventory is reported, not rolled up as healthy.** A run in which
-  TrueNAS reports zero pools (or zero disks, or any alert with no class,
-  level or text) sets `summary.discoveryDegraded`,
-  plus `poolsReportedEmpty` / `disksReportedEmpty`, and logs a warning
-  unconditionally, including on a first run where there is nothing stale to
-  keep. Gate on `discoveryDegraded`, not on the counts: `pools: 0,
-  poolsUnhealthy: 0` is also what a flawless box looks like. Those records are
-  not pruned either, because an empty pool list is what a pool still importing
-  after a reboot looks like; records for an object that really was removed are
-  pruned by the next run that reports any object of that kind, so only the
-  removal of the very last pool or disk leaves a stale record to clear by
-  hand. Alerts and certificates are pruned on absence as before, since a
-  resolved alert must go.
+  **An empty inventory is reported, not rolled up as healthy.** Zero pools or
+  zero disks sets `summary.discoveryDegraded` plus `poolsReportedEmpty` or
+  `disksReportedEmpty`, and logs a warning. Those records are not pruned,
+  because an empty pool list is what a pool still importing after a reboot
+  looks like. If you really removed the last pool or disk, delete its record by
+  hand. Alerts and certificates are pruned when TrueNAS stops reporting them.
 
 
-  **Instance names.** `system` and `summary` are fixed names. Everything else
-  is `<prefix>-<slug of the identity fields, up to 48 chars>-<32 hex digits of
-  SHA-256 over length-prefixed field provenance, primitive type, and raw
-  value>`, with prefixes `pool-`,
-  `disk-`, `alert-` and `cert-`. The identity fields are remote text — a pool
-  name, a disk identifier, an alert class, a certificate CN — so the readable
-  slug is built from the screened form of them. Before either slugging or
-  hashing, any raw, JSON-escaped, invisibly split, or ASCII-case-folded form of
-  the API key aborts the run with no writes; the completed name is checked
-  again after slug case-folding, so no persisted name or digest is ever
-  derived from key material. Prune logs do not include datastore names at all. Non-secret
-  identities still hash their raw typed and provenanced values, so screening
-  cannot merge two records. Blank preferred identity fields use the first
-  nonblank stable fallback and rows with none are refused; duplicate derived
-  identities are also refused before writes. Certificates use `cert-` even though the
-  resource kind is `certificate`: the name is the record's identity in the
-  datastore, so renaming the prefix would prune and recreate every stored
-  certificate and lose its history, which is not worth a tidier spelling.
-  This release widened that digest from 32 bits of FNV-1a to 128 bits of
-  SHA-256 and changed how the identity is encoded, so **every instance name
-  changes once when you upgrade to it**: the first run after upgrading writes
-  records under the new names and prunes the old ones, and history under the
-  old names is lost. That is a deliberate one-time cost. 32 bits is a coin flip across
-  ~77,000 identities, and a collision there means two disks silently sharing
-  one infinite-lifetime record.
-
-
-  `baseUrl` may carry a host and port, but no path, query string, fragment,
-  userinfo, or API-key form; the fixed `wss://.../api/current` URL is rebuilt
-  from its parts. The full argument is marked sensitive and no URL component
-  is copied into logs or errors. Verified against SCALE 25.10.
-  `auth.login_with_api_key` is scheduled for removal in TrueNAS 27: a
-  successful connect to a host that new logs a warning, and a failed
-  authentication says so in the error, which is where you actually hit it if
-  the call is gone. If a scheduled run fails to connect while the same call
-  works from a shell on the same Mac, suspect macOS Local Network privacy.
+  **Instance names.** `system`, `summary`, `network` and `unmanaged-sweep` are
+  fixed names. The rest are `<prefix>-<slug>-<32 hex digits>`, with prefixes
+  `pool-`, `disk-`, `alert-` and `cert-`. The digits are a SHA-256 over the
+  identity fields. The `certificate` resource uses the prefix `cert-`.
 security: >-
-  **Dependency boundary.** The sole bundled third-party module allowed by this
-  extension is exact-pinned `npm:ws@8.21.0`; Swamp's quality gate audits it
-  before review. `npm:zod@4` is the platform-provided exception and is not
-  bundled. The manifest `dependencies` key is exclusively for dependencies on
-  other Swamp extensions, and this extension has none.
+  **Threat model.** This model is for one operator who reads one TrueNAS host
+  they own. It trusts the operator, the author of each workflow that calls it,
+  and whoever can read the datastore. It does not trust the network between
+  Swamp and the host, or anything the host sends back: names, alert text and
+  numbers are checked, bounded and screened before they are stored or logged.
+  Out of scope: a compromised TrueNAS host, which can report whatever it likes
+  about itself, and a wrong allowlist entry in your own workflow. Every method
+  issues a fixed list of read calls; none takes an RPC method name, and none
+  changes TrueNAS. Give the key a read-only role anyway: the key can do
+  whatever its user can do, with or without this model.
+
+
+  **No third-party code.** The model uses the runtime's own WebSocket. It
+  bundles no npm package; `npm:zod@4` comes from Swamp.
 
 
   **The API key.** Marked sensitive, sent once over the authenticated
-  WebSocket, and never logged. Remote prose from
-  `auth.login_with_api_key` failures is never surfaced at all: that call takes
-  the key as its only argument, and no literal redactor can enumerate every
-  partial or transformed echo. Other remote strings still have the complete
-  key stripped defensively. It must use the TrueNAS raw-key grammar documented
-  by the official API client: a positive numeric key ID, a hyphen, and exactly
-  64 alphanumeric key-material characters. The overall 128-character ceiling
-  bounds the ID. That grammar and each restriction keep redaction enforceable:
-  anything shorter than 8 cannot be stripped out of remote text without
-  shredding every diagnostic message, anything longer than 128 is not a
-  TrueNAS key, and a key containing a zero-width, bidi or control character
-  would be altered by the screening that runs over remote text — leaving a
-  form of the key that the literal match no longer finds. Number-, percentage-,
-  or date-shaped substitutes could be reflected through non-string RPC fields
-  that never cross a string redactor at all. A credential this model cannot
-  keep out of its own logs is one it will not connect with.
+  WebSocket, and never logged. The host's error text from a login call is
+  never surfaced, because that call carries the key. Every other remote string
+  has the key removed, also when it is JSON-escaped, case-folded or split by
+  invisible characters. The key must have the TrueNAS raw-key form: a numeric
+  ID, a hyphen, and 64 alphanumeric characters. Anything else is refused before
+  connecting, because a key of another form could not be removed reliably.
 
 
-  **Where the key may go.** `baseUrl` must be `https://` (which becomes
-  `wss://`), is marked sensitive, and must not embed userinfo, an API-key form,
-  a path, a query string or a fragment. Once the socket is open its own
-  reported URL is checked again,
-  before authentication: a connection that landed on a different host, or on
-  `ws://` after `wss://` was approved, is closed with the key still unsent.
-  A socket that reports no destination of its own is refused too, rather than
-  checked against the URL that was asked for. Underneath that, the redirect is
-  never taken in the first place: the pinned WebSocket client is configured
-  with redirects disabled, so a 3xx handshake has no second hop for the key. The
-  test suite holds that runtime to it, against a real local server that
-  answers the handshake with a 302 to a second origin.
-  `allowedHosts` pins the exact destination the key may be sent to; when set it
-  is enforced before any socket opens and again against the destination the
-  connection actually reached. A bare host covers only the scheme's default
-  port (443 for HTTPS/WSS, 80 for HTTP/WS); every non-default port must be
-  written as `host:port`. A pin with a scheme, path, or wildcard is rejected as
-  a configuration error rather than silently matching nothing. **It is
-  optional, and that is a deliberate
-  trade.** Where `baseUrl` is a literal in your workflow file, a mandatory
-  allowlist is a second copy of that same literal written at the same moment,
-  so it cannot catch the typo it exists to catch. Where `baseUrl` comes from a
-  vault expression, a datastore value, or a workflow variable, the pin is an
-  independent literal and the only thing standing between a changed upstream
-  value and your API key going somewhere new. Set it in that case. Left unset,
-  the key goes to whatever host `baseUrl` names.
+  **Where the key may go.** `baseUrl` must be `https://`; there is no cleartext
+  option and no option to skip certificate checks. It must not contain
+  userinfo, a path, a query string, a fragment or key material. A handshake
+  that answers with a redirect is refused, so the key has no second hop. Before
+  login, the connected socket's own URL is checked against the approved host.
+
+  `allowedHosts` pins the exact destination. A bare host covers only port 443;
+  write any other port as `host:port`. A pin with a scheme, path, or wildcard
+  is a configuration error. **It is optional, and that is a deliberate trade.**
+  Where `baseUrl` is a literal in your definition, a mandatory pin is a second
+  copy of the same literal and catches nothing. Where `baseUrl` comes from a
+  vault, a datastore value or a workflow input, the pin is the only thing
+  between a changed value and your key going somewhere new. Set it in that
+  case. Left unset, the key goes to whatever host `baseUrl` names.
 
 
-  **Cleartext opt-out.** `allowInsecureHttp: true` permits `http://` ->
-  `ws://` with the key in cleartext on every call, so anyone on the path
-  captures a live TrueNAS API key and any host answering that address receives
-  it. It is off by default and exists for a trusted loopback or VPN path where
-  TLS genuinely cannot be terminated on the NAS; leave it off unless that
-  describes you.
+  **Remote text.** Control, bidi and invisible characters are removed first, so
+  text cannot drive a terminal or hide a key; then the key is removed; then the
+  text is cut (200 code points for logs, errors and sweep findings). Unknown
+  fields in an answer are dropped, so a TrueNAS release that adds one does not
+  break the model.
 
 
-  **Remote text.** Everything the far end says crosses one boundary on its way
-  into a log line, an error message, a stored field or a tag: control, bidi and
-  Unicode control, format, bidi, line-separator, and default-ignorable code
-  points are removed first so the text cannot drive a terminal, reorder what
-  you read, or split an echoed key to evade matching. The API key and every
-  per-character JSON-escaped or ASCII-case-folded form are then redacted out
-  of string results. Non-string
-  diagnostic contents are never serialized at all; only their type is kept.
-  Authentication-error prose is dropped entirely because partial and
-  transformed key echoes cannot be exhaustively redacted. In
-  that order, so a key echoed back with a zero-width character hidden inside
-  it cannot slip past the match and then be reassembled by the screening pass
-  that removes the character — and it is truncated on Unicode code-point
-  boundaries (200 code points for logs and errors; 4,096 code points plus a
-  truncation suffix for stored alert text). It is
-  truncated rather than blanked, because "TrueNAS RPC failure: pool is busy"
-  is the finding and a canned status code would make this model undiagnosable
-  for the cases it exists to diagnose. The residual trade: a bounded, screened
-  fragment of whatever the box said still reaches your logs and your `alert`
-  records. Certificate expiry is never stored in its remote form: every
-  accepted date becomes a canonical ISO timestamp first.
-
-
-  **Written data.** Hostname, version, pool names and health, disk models and
-  serial numbers, certificate names and CNs (which commonly reveal internal
-  DNS names), and screened alert text truncated after 4,096 Unicode code points
-  with a suffix. Alert text is free-form prose written by
-  TrueNAS and routinely embeds IP addresses, usernames from failed-login
-  alerts, share and dataset paths, and disk serial numbers. It is kept in a
-  bounded, screened form rather than blanked, because an alert you cannot read
-  is an alert you cannot act on. Anywhere these resources are read is somewhere
-  that data goes.
+  **Written data.** `discover` stores hostname, version, pool names and health,
+  disk models and serial numbers, certificate names and CNs (which often reveal
+  internal DNS names), and alert text. Alert text is prose written by TrueNAS
+  and can hold IP addresses, usernames, paths and serial numbers. It is kept in
+  a bounded, screened form rather than blanked, because an alert you cannot
+  read is an alert you cannot act on. `inspectNetwork` stores hostname, IP
+  addresses, routes, DNS servers, service bindings, VM and app names, and
+  published ports; it leaves out MAC addresses. `unmanagedSweep` stores app,
+  image, network, cron, script, folder and unit names, and the user a cron job
+  runs as. Anywhere these resources are read is somewhere that data goes.

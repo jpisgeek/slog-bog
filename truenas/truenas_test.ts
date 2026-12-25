@@ -11,26 +11,20 @@
  * `discover`, which is also how a consumer hits it. Each rejection happens
  * before any socket is opened.
  *
- * The suite makes no network calls. The behavioural tests below swap
+ * The suite contacts no host but loopback. The behavioural tests swap
  * `globalThis.WebSocket` for an in-memory fake that speaks JSON-RPC back at
- * the model, which is the only way to reach the parts of `discover` that
- * matter most — the prune and the raw-payload contract — from the exported
- * surface. The fake also records every frame written to the socket, so a
+ * the model. The fake also records every frame written to the socket, so a
  * test can assert the API key was never put on the wire rather than merely
  * assert on an error message.
  */
 import { assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1";
 import { model } from "./truenas.ts";
 
-// Behavioral tests need an in-memory socket, but the published model must not
-// expose a factory that could bypass its maxPayload guard. Load a test-only
-// copy of the same module with just the production constructor expression
-// replaced; the real `model` remains byte-bounded and is used by the loopback
-// payload/redirect tests below.
+// Internals are tested through a copy of the module with an export appended;
+// the published module exports only `model`.
 const productionSource = await Deno.readTextFile(
   new URL("./truenas.ts", import.meta.url),
 );
-// Test-only hooks exist in this unshipped harness, never in the release module.
 const hookSource =
   `export const __testOnly = {\n  assertConnectedDestination,\n  assertNoApiKeyInGeneratedName,\n  RawSystemSchema,\n  RawPoolSchema,\n  RawDiskSchema,\n  RawAlertSchema,\n  RawCertificateSchema,\n  classifyFrame,\n  encodeIdentity,\n  identityPart,\n  instanceName,\n  parsePercent,\n  safeRemoteText,\n  toIsoOrNull,\n};`;
 const { __testOnly } = await import(
@@ -38,28 +32,20 @@ const { __testOnly } = await import(
     encodeURIComponent(productionSource + "\n" + hookSource)
   }#test-hooks`
 );
-const factoryStartMarker =
-  "const openBoundedWebSocket: OpenWebSocket = (url) =>";
-const factoryEndMarker = "  }) as unknown as RpcSocket;";
-const factoryStart = productionSource.indexOf(factoryStartMarker);
-const factoryEndStart = productionSource.indexOf(
-  factoryEndMarker,
-  factoryStart,
-);
-if (factoryStart < 0 || factoryEndStart < 0) {
-  throw new Error("test harness could not locate the bounded socket factory");
+// The model only speaks wss://. A loopback server has no certificate the
+// runtime trusts, so the tests that need a real server load a copy with that
+// one scheme changed.
+const SECURE_URL = "`wss://${base.host}/api/current`";
+if (productionSource.split(SECURE_URL).length !== 2) {
+  throw new Error("test harness could not locate the WebSocket URL");
 }
-const factoryEnd = factoryEndStart + factoryEndMarker.length;
-const fakeSocketSource = productionSource.slice(0, factoryStart) +
-  `const openBoundedWebSocket: OpenWebSocket = (url) =>
-  new globalThis.WebSocket(url) as unknown as RpcSocket;` +
-  productionSource.slice(factoryEnd);
-const fakeSocketModule = await import(
+const { model: loopbackModel } = await import(
   `data:application/typescript,${
-    encodeURIComponent(fakeSocketSource)
-  }#fake-socket`
+    encodeURIComponent(
+      productionSource.replace(SECURE_URL, SECURE_URL.replace("wss", "ws")),
+    )
+  }#loopback`
 ) as { model: typeof model };
-const fakeSocketModel = fakeSocketModule.model;
 
 // ---------------------------------------------------------------------------
 // harness
@@ -277,18 +263,15 @@ async function withFakeWs<T>(
   } = {},
 ): Promise<T> {
   const realWebSocket = globalThis.WebSocket;
-  const realExecute = model.methods.discover.execute;
   FakeWebSocket.instances = [];
   FakeWebSocket.responder = opts.responder ?? healthyResponder;
   FakeWebSocket.autoOpen = opts.autoOpen ?? true;
   FakeWebSocket.connectedUrl = opts.connectedUrl ?? null;
   FakeWebSocket.constructorError = opts.constructorError ?? null;
   globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
-  model.methods.discover.execute = fakeSocketModel.methods.discover.execute;
   try {
     return await fn();
   } finally {
-    model.methods.discover.execute = realExecute;
     globalThis.WebSocket = realWebSocket;
     FakeWebSocket.connectedUrl = null;
     FakeWebSocket.constructorError = null;
@@ -385,18 +368,14 @@ const OK = { baseUrl: "https://nas.example.com", apiKey: TEST_KEY };
 // baseUrl — credential-carrying transport
 // ---------------------------------------------------------------------------
 
-Deno.test("baseUrl is marked sensitive in the published argument schema", () => {
-  assertEquals(
-    model.globalArguments.shape.baseUrl.meta()?.sensitive,
-    true,
-  );
-});
-
-Deno.test("allowedHosts is marked sensitive in the published argument schema", () => {
-  assertEquals(
-    model.globalArguments.shape.allowedHosts.meta()?.sensitive,
-    true,
-  );
+Deno.test("only the API key is sensitive, so the README example can be stored", () => {
+  // Swamp refuses a literal value for a sensitive argument. Marking the URL or
+  // the pin sensitive made the documented configuration impossible to create.
+  const shape = model.globalArguments.shape;
+  assertEquals(shape.apiKey.meta()?.sensitive, true);
+  for (const key of ["baseUrl", "allowedHosts", "username"] as const) {
+    assertEquals(shape[key].meta()?.sensitive, undefined, key);
+  }
 });
 
 Deno.test("baseUrl: rejects embedded credentials before connecting", async () => {
@@ -411,15 +390,20 @@ Deno.test("baseUrl: rejects embedded credentials before connecting", async () =>
   );
 });
 
-Deno.test("baseUrl: rejects http:// unless explicitly opted in", async () => {
+Deno.test("baseUrl: http:// is refused, with no option to allow it", async () => {
   await assertRejects(
     () =>
       model.methods.discover.execute(
         {},
-        ctxFor({ ...OK, baseUrl: "http://nas.example.com" }),
+        ctxFor({
+          ...OK,
+          baseUrl: "http://nas.example.com",
+          // The retired opt-out, as an old definition might still carry it.
+          allowInsecureHttp: true,
+        }),
       ),
     Error,
-    "cleartext",
+    "must start with https",
   );
 });
 
@@ -431,7 +415,7 @@ Deno.test("baseUrl: rejects a non-http scheme", async () => {
         ctxFor({ ...OK, baseUrl: "file:///etc/passwd" }),
       ),
     Error,
-    "must start with http",
+    "must start with https",
   );
 });
 
@@ -552,15 +536,14 @@ Deno.test("socket failures expose only locally defined diagnostics", async () =>
       () => null,
       (e: Error) => e,
     );
-    const error = Object.assign(new Error(`failed ${secret}`), {
-      code: "ECONNREFUSED",
+    FakeWebSocket.instances[0].onerror?.({
+      message: `NetworkError: ${secret}: Connection refused (os error 61)`,
     });
-    FakeWebSocket.instances[0].onerror?.({ error });
     const connectionErr = await pending;
     assertEquals(connectionErr !== null, true);
     assertEquals(
       connectionErr!.message,
-      "TrueNAS WebSocket connection failed (ECONNREFUSED)",
+      "TrueNAS WebSocket connection failed: the connection was refused",
     );
     assertEquals(connectionErr!.message.includes(secret), false);
   }, { autoOpen: false });
@@ -731,8 +714,48 @@ Deno.test("summary schema: counts every category the dashboard gates on", () => 
   );
 });
 
-Deno.test("discover is read-only: no method mutates TrueNAS", () => {
-  assertEquals(Object.keys(model.methods), ["discover"]);
+const METHODS = ["inspectNetwork", "unmanagedSweep", "discover"] as const;
+
+/** Every RPC call this package may make. A new one must be added here, and
+ * each is a read in the TrueNAS API reference. */
+const READ_CALLS = [
+  "alert.list",
+  "app.image.query",
+  "app.query",
+  "certificate.query",
+  "container.query",
+  "cronjob.query",
+  "disk.query",
+  "docker.network.query",
+  "filesystem.listdir",
+  "initshutdownscript.query",
+  "interface.has_pending_changes",
+  "interface.query",
+  "network.configuration.config",
+  "nfs.config",
+  "pool.query",
+  "route.system_routes",
+  "service.query",
+  "smb.config",
+  "ssh.config",
+  "system.general.config",
+  "system.info",
+  "vm.query",
+];
+
+Deno.test("every method is read-only: the wire carries only the known read calls", async () => {
+  assertEquals(Object.keys(model.methods), [...METHODS]);
+  const seen = new Set<string>();
+  for (const method of METHODS) {
+    await withFakeWs(async () => {
+      await runMethod(method, ctxFor(OK), SWEEP_ALL);
+      for (const frame of FakeWebSocket.instances[0].sent) {
+        seen.add(JSON.parse(frame).method);
+      }
+    }, { responder: fullResponder });
+  }
+  seen.delete("auth.login_with_api_key");
+  assertEquals([...seen].sort(), READ_CALLS);
 });
 
 // ---------------------------------------------------------------------------
@@ -1360,7 +1383,7 @@ Deno.test("allowedHosts: a port in the pin is matched, and a wrong port is not",
           }),
         ),
       Error,
-      "default port",
+      "only port 443",
     );
     // A bare host must not authorize an arbitrary TLS service sharing it.
     assertEquals(FakeWebSocket.instances.length, 0);
@@ -2739,8 +2762,7 @@ Deno.test("a connection that downgrades to ws:// never receives the API key", as
   );
   assertEquals(err !== null, true);
   assertEquals(err!.message.includes("downgrade"), true);
-  // allowInsecureHttp defaults false, so cleartext was never approved for this
-  // run: arriving on ws:// after asking for wss:// is the redirect turning a
+  // Arriving on ws:// after asking for wss:// is the redirect turning a
   // TLS-protected credential into one anybody on the path reads.
   assertEquals(FakeWebSocket.instances[0].sent, []);
 });
@@ -2792,18 +2814,16 @@ Deno.test("timing out a still-connecting socket keeps its cleanup error handled"
   const port = (listener.addr as Deno.NetAddr).port;
   let connection: Deno.Conn | undefined;
   try {
-    const run = model.methods.discover.execute(
+    const run = loopbackModel.methods.discover.execute(
       {},
       ctxFor({
         ...OK,
-        baseUrl: `http://127.0.0.1:${port}`,
-        allowInsecureHttp: true,
+        baseUrl: `https://127.0.0.1:${port}`,
         timeoutSec: 1,
       }),
     ).then(() => null, (e: Error) => e);
     // Accept the TCP connection but never answer the HTTP upgrade. The client
-    // remains CONNECTING until its own timeout closes it, which makes ws emit
-    // the cleanup error that used to have no handler.
+    // remains CONNECTING until its own timeout closes it.
     connection = await listener.accept();
     const err = await run;
     assertEquals(err !== null, true);
@@ -2823,13 +2843,12 @@ Deno.test("aborting a still-connecting socket keeps its cleanup error handled", 
   const ac = new AbortController();
   let connection: Deno.Conn | undefined;
   try {
-    const run = model.methods.discover.execute(
+    const run = loopbackModel.methods.discover.execute(
       {},
       ctxFor(
         {
           ...OK,
-          baseUrl: `http://127.0.0.1:${port}`,
-          allowInsecureHttp: true,
+          baseUrl: `https://127.0.0.1:${port}`,
           timeoutSec: 2,
         },
         { signal: ac.signal },
@@ -2850,7 +2869,7 @@ Deno.test("aborting a still-connecting socket keeps its cleanup error handled", 
 });
 
 Deno.test("the handshake refuses a redirect outright: the second origin is never contacted", async () => {
-  // No fake here. This is the pinned, bounded WebSocket client against a real
+  // No fake here. This is the runtime's own WebSocket client against a real
   // server: a client that FOLLOWED the 302 would carry
   // auth.login_with_api_key to `target`, and `ws.url` is specified as the
   // constructor URL, so the destination check above would have seen nothing
@@ -2882,17 +2901,15 @@ Deno.test("the handshake refuses a redirect outright: the second origin is never
   );
   const redirectorPort = (redirector.addr as Deno.NetAddr).port;
   try {
-    const err = await model.methods.discover.execute(
+    const err = await loopbackModel.methods.discover.execute(
       {},
       ctxFor({
         ...OK,
-        // http:// and no pin: the weakest configuration this model allows, so
-        // the refusal cannot be credited to a stricter setting.
-        baseUrl: `http://127.0.0.1:${redirectorPort}`,
-        allowInsecureHttp: true,
+        // No pin, so the refusal cannot be credited to a stricter setting.
+        baseUrl: `https://127.0.0.1:${redirectorPort}`,
       }),
     ).then(() => null, (e: Error) => e);
-    assertEquals(err !== null, true);
+    assertEquals(err!.message.includes("never followed"), true);
     // The key was never sent anywhere, because the handshake never completed.
     assertEquals(targetHits, 0);
   } finally {
@@ -3047,7 +3064,7 @@ Deno.test("row limits run before Zod can traverse attacker-chosen elements", asy
   assertEquals(rec.written, []);
 });
 
-Deno.test("the production WebSocket enforces its byte cap before message assembly", async () => {
+Deno.test("an oversized message ends the run before it is parsed", async () => {
   const rec = recorder();
   const server = Deno.serve(
     { hostname: "127.0.0.1", port: 0, onListen: () => {} },
@@ -3064,9 +3081,8 @@ Deno.test("the production WebSocket enforces its byte cap before message assembl
             jsonrpc: "2.0",
             id: call.id,
             result: true,
-            // Unknown envelope members are otherwise harmless and ignored.
-            // Without the receiver-level maxPayload this authenticates and
-            // the dangerous 4 MB allocation has already happened.
+            // Unknown envelope members are otherwise harmless and ignored, so
+            // without the limit this frame would authenticate.
             padding: "z".repeat(4_100_000),
           }
           : {
@@ -3081,20 +3097,19 @@ Deno.test("the production WebSocket enforces its byte cap before message assembl
   );
   const port = (server.addr as Deno.NetAddr).port;
   try {
-    const err = await model.methods.discover.execute(
+    const err = await loopbackModel.methods.discover.execute(
       {},
       ctxFor(
         {
           ...OK,
-          baseUrl: `http://127.0.0.1:${port}`,
-          allowInsecureHttp: true,
+          baseUrl: `https://127.0.0.1:${port}`,
           timeoutSec: 2,
         },
         { recorder: rec },
       ),
     ).then(() => null, (e: Error) => e);
     assertEquals(err !== null, true);
-    assertEquals(err!.message.includes("4000000-byte limit"), true);
+    assertEquals(err!.message.includes("4000000-character limit"), true);
     assertEquals(err!.message.includes("timed out"), false);
     assertEquals(rec.written, []);
   } finally {
@@ -3738,9 +3753,9 @@ Deno.test("published source and examples contain no internal identifiers", async
 });
 
 Deno.test("published documentation states the actual response and storage contracts", async () => {
-  const vars = await Deno.readTextFile(
+  const vars = (await Deno.readTextFile(
     new URL("./readme.vars.yaml", import.meta.url),
-  );
+  )).replace(/\s+/g, " ");
   assertEquals(
     /unknown certificate `daysRemaining` uses\s+`-9999`/.test(vars),
     true,
@@ -3866,5 +3881,529 @@ Deno.test("adoption: historical alerts retain unknown truncation status", () => 
 Deno.test("release entry exports only the inventory model", async () => {
   const exports = await import("./truenas.ts");
   assertEquals(Object.keys(exports), ["model"]);
-  assertEquals(Object.keys(exports.model.methods), ["discover"]);
+});
+
+// ---------------------------------------------------------------------------
+// TLS: the runtime's own checks, not a mock of them
+// ---------------------------------------------------------------------------
+
+Deno.test("an untrusted certificate is refused before the API key can be sent", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    // Made for this run; a key in the repository would be one more secret.
+    const made = await new Deno.Command("openssl", {
+      args: [
+        ..."req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost"
+          .split(" "),
+        ...["-addext", "subjectAltName=DNS:localhost"],
+        ...["-keyout", `${dir}/key.pem`, "-out", `${dir}/cert.pem`],
+      ],
+      stdout: "null",
+      stderr: "null",
+    }).output();
+    assertEquals(made.success, true);
+    let requests = 0;
+    const server = Deno.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      cert: await Deno.readTextFile(`${dir}/cert.pem`),
+      key: await Deno.readTextFile(`${dir}/key.pem`),
+      onListen: () => {},
+    }, () => {
+      requests++;
+      return new Response("reached");
+    });
+    try {
+      const port = (server.addr as Deno.NetAddr).port;
+      const err = await model.methods.discover.execute(
+        {},
+        ctxFor({ ...OK, baseUrl: `https://localhost:${port}` }),
+      ).then(() => null, (e: Error) => e);
+      assertEquals(
+        err?.message.includes("TLS certificate was not accepted"),
+        true,
+      );
+      assertEquals(requests, 0);
+    } finally {
+      await server.shutdown();
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// login: one call, chosen by configuration, never one after the other
+// ---------------------------------------------------------------------------
+
+const LOGIN_OK = {
+  response_type: "SUCCESS",
+  user_info: null,
+  authenticator: "LEVEL_1",
+};
+
+Deno.test("username selects auth.login_ex and nothing else", async () => {
+  const rec = recorder();
+  await withFakeWs(async () => {
+    await model.methods.discover.execute(
+      {},
+      ctxFor({ ...OK, username: "reader" }, { recorder: rec }),
+    );
+    const sent = FakeWebSocket.instances[0].sent.map((f) => JSON.parse(f));
+    assertEquals(sent[0].method, "auth.login_ex");
+    assertEquals(sent[0].params, [{
+      mechanism: "API_KEY_PLAIN",
+      username: "reader",
+      api_key: TEST_KEY,
+      login_options: { user_info: false },
+    }]);
+    assertEquals(
+      sent.some((f) => f.method === "auth.login_with_api_key"),
+      false,
+    );
+  }, {
+    responder: respondWith({
+      "auth.login_ex": LOGIN_OK,
+      "system.info": {
+        ...(healthyResponder("system.info", []) as object),
+        version: "27.0.0",
+      },
+    }),
+  });
+  // The deprecation warning is about the call this run did not make.
+  assertEquals(rec.warnings, []);
+});
+
+Deno.test("a refused auth.login_ex says why, once, without remote prose", async () => {
+  for (
+    const [answer, expected] of [
+      [{ response_type: "AUTH_ERR" }, "username is wrong"],
+      [{ response_type: "EXPIRED" }, "expired"],
+      [{ response_type: `odd ${TEST_KEY}` }, "unrecognized answer"],
+      [{ response_type: "constructor" }, "unrecognized answer"],
+      [true, "unrecognized answer"],
+      [rpcError(-32602, `bad ${TEST_KEY}`), "authentication failed"],
+    ] as const
+  ) {
+    await withFakeWs(async () => {
+      const err = await model.methods.discover.execute(
+        {},
+        ctxFor({ ...OK, username: "reader" }),
+      ).then(() => null, (e: Error) => e);
+      assertEquals(err?.message.includes(expected), true, err?.message);
+      assertEquals(err?.message.includes(TEST_KEY), false);
+      assertEquals(FakeWebSocket.instances[0].sent.length, 1);
+    }, { responder: respondWith({ "auth.login_ex": answer }) });
+  }
+});
+
+Deno.test("a fractional uptime is stored as whole seconds", async () => {
+  const rec = recorder();
+  await withFakeWs(
+    () => model.methods.discover.execute({}, ctxFor(OK, { recorder: rec })),
+    {
+      responder: respondWith({
+        "system.info": {
+          ...(healthyResponder("system.info", []) as object),
+          uptime_seconds: 3155861.482,
+        },
+      }),
+    },
+  );
+  const system = rec.written.find((w) => w.type === "system")!;
+  assertEquals(system.data.uptimeSeconds, 3155861);
+});
+
+// ---------------------------------------------------------------------------
+// inspectNetwork and unmanagedSweep
+// ---------------------------------------------------------------------------
+
+const IMG = "sha256:" + "a".repeat(64);
+const SWEEP_ALL = {
+  containersRoot: "/mnt/tank/apps",
+  hostUnitDirs: { ".": [], "multi-user.target.wants": ["nginx.service"] },
+};
+
+/** One app, one VM, one bridge, and nothing outside TrueNAS management. */
+const fullResponder: Responder = (method, params) => {
+  switch (method) {
+    case "interface.has_pending_changes":
+      return false;
+    case "interface.query":
+      return [{
+        id: "br0",
+        name: "br0",
+        type: "BRIDGE",
+        mtu: null,
+        ipv4_dhcp: false,
+        ipv6_auto: true,
+        aliases: [{ type: "INET", address: "203.0.113.5", netmask: 24 }],
+        bridge_members: ["eno1"],
+        state: {
+          link_state: "LINK_STATE_UP",
+          aliases: [
+            { type: "LINK", address: "hardware-address" },
+            { type: "INET", address: "203.0.113.5", netmask: 24 },
+          ],
+        },
+        undeclared: "dropped",
+      }];
+    case "route.system_routes":
+      return [{
+        network: "0.0.0.0",
+        netmask: "0.0.0.0",
+        gateway: "203.0.113.1",
+        interface: "br0",
+        flags: [],
+      }];
+    case "network.configuration.config":
+      return {
+        hostname: "nas",
+        ipv4gateway: "203.0.113.1",
+        ipv6gateway: "",
+        nameserver1: "203.0.113.53",
+        nameserver2: "",
+        nameserver3: "",
+      };
+    case "system.general.config":
+      return {
+        ui_address: ["0.0.0.0"],
+        ui_v6address: ["::"],
+        ui_port: 80,
+        ui_httpsport: 443,
+        ui_httpsredirect: true,
+      };
+    case "service.query":
+      return [{ id: 1, service: "ssh", enable: true, state: "RUNNING" }];
+    case "ssh.config":
+      return { bindiface: ["br0"], privatekey: "not-for-storage" };
+    case "smb.config":
+    case "nfs.config":
+      return { bindip: [] };
+    case "vm.query":
+      return [{
+        id: 1,
+        name: "guest",
+        autostart: true,
+        status: { state: "RUNNING" },
+        devices: [
+          { id: 7, attributes: { dtype: "DISK", path: "/dev/zvol/x" } },
+          {
+            id: 8,
+            attributes: {
+              dtype: "NIC",
+              type: "VIRTIO",
+              nic_attach: "br0",
+              mac: "hardware-address",
+            },
+          },
+        ],
+      }];
+    case "app.query":
+      return [{
+        name: "web",
+        state: "RUNNING",
+        active_workloads: {
+          images: ["example/web:1"],
+          container_details: [{ image: "example/web:1" }],
+          used_ports: [{
+            container_port: 80,
+            protocol: "tcp",
+            host_ports: [{ host_port: 8080, host_ip: "0.0.0.0" }],
+          }],
+        },
+      }];
+    case "docker.network.query":
+      return [
+        { name: "bridge", labels: null },
+        {
+          name: "ix-web_default",
+          labels: { "com.docker.compose.project": "ix-web" },
+        },
+      ];
+    case "app.image.query":
+      return [{ id: IMG, repo_tags: ["example/web:1"], repo_digests: [] }];
+    case "cronjob.query":
+    case "initshutdownscript.query":
+    case "container.query":
+      return [];
+    case "filesystem.listdir":
+      return ({
+        "/mnt/tank/apps": [{ name: "web", type: "DIRECTORY" }],
+        "/etc/cron.d": [{ name: "middlewared", type: "FILE" }],
+        "/etc/systemd/system/multi-user.target.wants": [
+          { name: "nginx.service", type: "SYMLINK" },
+        ],
+      } as Record<string, unknown>)[params[0] as string] ?? [];
+    default:
+      return healthyResponder(method, params);
+  }
+};
+const fullWith = (over: Record<string, unknown>): Responder => (m, p) => {
+  const path = `${m} ${String(p[0])}`;
+  return path in over ? over[path] : m in over ? over[m] : fullResponder(m, p);
+};
+
+// deno-lint-ignore no-explicit-any
+const runMethod = (name: string, ctx: Ctx, args: unknown): Promise<any> =>
+  // deno-lint-ignore no-explicit-any
+  (model.methods as any)[name].execute(args, ctx);
+
+/** Run one method and return its single record. */
+async function recordOf(
+  method: string,
+  args: unknown,
+  responder: Responder,
+  // deno-lint-ignore no-explicit-any
+): Promise<any> {
+  const rec = recorder();
+  await withFakeWs(
+    () => runMethod(method, ctxFor(OK, { recorder: rec }), args),
+    {
+      responder,
+    },
+  );
+  assertEquals(rec.written.length, 1);
+  return rec.written[0].data;
+}
+
+Deno.test("inspectNetwork records the picture without hardware addresses or service secrets", async () => {
+  const data = await recordOf("inspectNetwork", {}, fullResponder);
+  assertEquals(data.complete, true);
+  assertEquals(data.unavailable, []);
+  assertEquals(data.interfaces[0], {
+    id: "br0",
+    name: "br0",
+    type: "BRIDGE",
+    linkState: "LINK_STATE_UP",
+    mtu: null,
+    ipv4Dhcp: false,
+    ipv6Auto: true,
+    configuredAddresses: [{ address: "203.0.113.5", prefixLength: 24 }],
+    activeAddresses: [{ address: "203.0.113.5", prefixLength: 24 }],
+    bridgeMembers: ["eno1"],
+    lagPorts: [],
+    vlanParent: null,
+    vlanTag: null,
+  });
+  assertEquals(data.config.nameservers, ["203.0.113.53"]);
+  assertEquals(data.sshInterfaces, ["br0"]);
+  assertEquals(data.vms[0].nics, [
+    { deviceId: 8, type: "VIRTIO", attachedTo: "br0" },
+  ]);
+  assertEquals(data.apps[0].ports, [
+    { hostIp: "0.0.0.0", hostPort: 8080, containerPort: 80, protocol: "tcp" },
+  ]);
+  const stored = JSON.stringify(data);
+  for (const absent of ["hardware-address", "not-for-storage", "undeclared"]) {
+    assertEquals(stored.includes(absent), false, absent);
+  }
+});
+
+Deno.test("inspectNetwork: a failed read is null and named, never an empty list", async () => {
+  const data = await recordOf(
+    "inspectNetwork",
+    {},
+    fullWith({
+      "vm.query": rpcError(-32601, "Method does not exist"),
+      "app.query": rpcError(-32001, `denied ${TEST_KEY}`),
+      "service.query": [{ service: "ssh", enable: "yes", state: "RUNNING" }],
+    }),
+  );
+  assertEquals(data.complete, false);
+  assertEquals([data.vms, data.apps, data.services], [null, null, null]);
+  assertEquals(data.interfaces.length, 1);
+  assertEquals(
+    data.unavailable.map((u: { read: string }) => u.read),
+    ["service.query", "vm.query", "app.query"],
+  );
+  const errors = JSON.stringify(data.unavailable);
+  assertEquals(errors.includes("does not have the method"), true);
+  assertEquals(errors.includes("unexpected result shape at 0.enable"), true);
+  assertEquals(errors.includes(TEST_KEY), false);
+});
+
+Deno.test("inspectNetwork: remote text is screened and key-redacted at any depth", async () => {
+  const data = await recordOf(
+    "inspectNetwork",
+    {},
+    fullWith({
+      "service.query": [{
+        service: `s\u001b]0;x\u0007\u202e${TEST_KEY}`,
+        enable: true,
+        state: "RUNNING",
+      }],
+    }),
+  );
+  const stored = JSON.stringify(data.services);
+  assertEquals(stored.includes(TEST_KEY), false);
+  // deno-lint-ignore no-control-regex
+  assertEquals(/[\u0000-\u001f\u202e]/.test(data.services[0].service), false);
+});
+
+Deno.test("an aborted read writes nothing, in either method", async () => {
+  for (const method of ["inspectNetwork", "unmanagedSweep"]) {
+    const ac = new AbortController();
+    const rec = recorder();
+    await withFakeWs(async () => {
+      await assertRejects(
+        () =>
+          runMethod(
+            method,
+            ctxFor(OK, { signal: ac.signal, recorder: rec }),
+            {},
+          ),
+        Error,
+        "aborted",
+      );
+    }, {
+      responder: (m, p) => {
+        if (m === "app.query") ac.abort();
+        return fullResponder(m, p);
+      },
+    });
+    assertEquals(rec.written, [], method);
+  }
+});
+
+Deno.test("unmanagedSweep: a NAS where TrueNAS manages everything is clean", async () => {
+  const data = await recordOf("unmanagedSweep", SWEEP_ALL, fullResponder);
+  assertEquals(data.findings, []);
+  assertEquals(data.clean, true);
+  assertEquals(data.skipped, []);
+  assertEquals(data.apps, ["web"]);
+});
+
+Deno.test("unmanagedSweep: each kind of stray item is a finding", async () => {
+  const data = await recordOf(
+    "unmanagedSweep",
+    SWEEP_ALL,
+    fullWith({
+      "docker.network.query": [
+        { name: "a", labels: { "com.docker.compose.project": "handrun" } },
+        // An ix- prefix alone does not make a project TrueNAS's.
+        { name: "b", labels: { "com.docker.compose.project": "ix-gone" } },
+        { name: "c", labels: {} },
+      ],
+      "app.image.query": [
+        { id: IMG, repo_tags: ["other/tool:2"], repo_digests: [] },
+        { id: IMG, repo_tags: [], repo_digests: [] },
+        { id: IMG, repo_tags: ["example/web:0"], repo_digests: [] },
+        { id: IMG, repo_tags: ["ixsystems/helper:1"], repo_digests: [] },
+      ],
+      "cronjob.query": [
+        { id: 3, description: "backup", user: "root", enabled: true },
+      ],
+      "initshutdownscript.query": [
+        {
+          id: 4,
+          comment: "",
+          when: "POSTINIT",
+          type: "COMMAND",
+          enabled: true,
+        },
+      ],
+      "container.query": [{ name: "lxc1" }],
+      "filesystem.listdir /mnt/tank/apps": [
+        { name: "web", type: "DIRECTORY" },
+        { name: "stray", type: "DIRECTORY" },
+        { name: "notes.txt", type: "FILE" },
+      ],
+      "filesystem.listdir /etc/cron.d": [{ name: "job", type: "FILE" }],
+      "filesystem.listdir /var/spool/cron/crontabs": [
+        { name: "root", type: "FILE" },
+      ],
+      "filesystem.listdir /etc/systemd/system": [
+        { name: "x.service", type: "FILE" },
+      ],
+    }),
+  );
+  assertEquals(
+    data.findings.map((f: { kind: string; name: string }) => [f.kind, f.name]),
+    [
+      ["compose-project", "handrun"],
+      ["compose-project", "ix-gone"],
+      ["network", "c"],
+      ["image", "other/tool:2"],
+      ["cron-job", "backup"],
+      ["init-script", "id 4"],
+      ["container", "lxc1"],
+      ["container-folder", "stray"],
+      ["host-cron", "job"],
+      ["host-crontab", "root"],
+      ["host-unit", "./x.service"],
+    ],
+  );
+  assertEquals(data.clean, false);
+  assertEquals(data.findingCount, 11);
+});
+
+Deno.test("unmanagedSweep: an allowlist entry covers one exact item", async () => {
+  const rows = fullWith({
+    "cronjob.query": [
+      { id: 3, description: "backup", user: "root", enabled: true },
+    ],
+  });
+  const allow = (id: number, description: string) => ({
+    ...SWEEP_ALL,
+    allowedCronJobs: [{ id, description }],
+  });
+  const run = (a: unknown) => recordOf("unmanagedSweep", a, rows);
+  assertEquals((await run(allow(3, "backup"))).clean, true);
+  assertEquals((await run(allow(3, "other"))).clean, false);
+  assertEquals((await run(allow(4, "backup"))).clean, false);
+});
+
+Deno.test("unmanagedSweep: a read that fails is a finding unless it is accepted by name", async () => {
+  const gone = fullWith({
+    "container.query": rpcError(-32601, "Method does not exist"),
+  });
+  const strict = await recordOf("unmanagedSweep", SWEEP_ALL, gone);
+  assertEquals(strict.clean, false);
+  assertEquals(strict.findings[0].kind, "read-failed");
+  assertEquals(strict.findings[0].name, "container.query");
+
+  const accepted = await recordOf("unmanagedSweep", {
+    ...SWEEP_ALL,
+    acceptedReadFailures: ["container.query"],
+  }, gone);
+  assertEquals(accepted.clean, true);
+  assertEquals(accepted.skipped.length, 1);
+  assertEquals(accepted.checked.includes("container.query"), false);
+
+  const drift = await recordOf(
+    "unmanagedSweep",
+    SWEEP_ALL,
+    fullWith({ "app.image.query": [{ id: "not-a-digest" }] }),
+  );
+  assertEquals(drift.clean, false);
+});
+
+Deno.test("unmanagedSweep: checks that are off are named in skipped", async () => {
+  const data = await recordOf("unmanagedSweep", {}, fullResponder);
+  assertEquals(data.skipped, [
+    "app folders: containersRoot is not set",
+    "systemd units: hostUnitDirs is empty",
+  ]);
+});
+
+Deno.test("unmanagedSweep: folder arguments cannot leave their root", () => {
+  const parse = (v: unknown) =>
+    model.methods.unmanagedSweep.arguments.safeParse(v).success;
+  assertEquals(parse({ containersRoot: "/mnt/tank/my apps/.x" }), true);
+  for (
+    const path of [
+      "/etc",
+      "/mnt",
+      "/mnt/../etc",
+      "/mnt/tank/..",
+      "/mnt/tank/./x",
+    ]
+  ) {
+    assertEquals(parse({ containersRoot: path }), false, path);
+  }
+  assertEquals(parse({ hostUnitDirs: { ".": [] } }), true);
+  for (const dir of ["..", "../x", "a/b", ""]) {
+    assertEquals(parse({ hostUnitDirs: { [dir]: [] } }), false, dir);
+  }
 });
