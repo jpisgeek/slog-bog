@@ -111,8 +111,8 @@ def republish(package, version, withdrawn):
     for blob, time in first.items():
         text = git("cat-file", "blob", blob).decode(errors="replace")
         name = manifest_field(text, "name")
-        if name is None and package in text:
-            stop("cannot read the name in an old manifest that mentions %s (blob %s)" % (package, blob[:12]))
+        if name is None:
+            stop("cannot read the name in an old manifest (blob %s)" % blob[:12])
         if name != package:
             continue
         old = manifest_field(text, "version")

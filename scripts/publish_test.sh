@@ -701,13 +701,13 @@ export STUB_VERDICT=FAIL STUB_FINDING='verdict: PASS'
 run_publish JP-GO
 check "a review with two verdict lines refuses" eval '[ $rc -ne 0 ] && has "exactly one verdict line" && [ -z "$(verdict_file)" ] && ! pushed'
 
-for old in '{ "name": "@t/pubtest", "version": "2026.9.9.9" }\n' 'name: !!str "@t/pubtest"\nversion: 2026.9.9.9\n' 'name: >-\n  @t/pubtest\nversion: 2026.9.9.9\n'; do
+for old in '{ "name": "@t/pubtest", "version": "2026.9.9.9" }\n' 'name: !!str "@t/pubtest"\nversion: 2026.9.9.9\n' 'name: >-\n  @t/pubtest\nversion: 2026.9.9.9\n' 'name: "\\x40t/pubtest"\nversion: 2026.9.9.9\n'; do
 new_case
 export STUB_INFO=withdrawn STUB_DRY_MERGE="$withdrawn_merge"
 ( cd "$case_dir" && mkdir moved && printf "$old" > moved/manifest.yaml &&
   git add moved && git -c user.name=t -c user.email=t@example.com commit -q -m old && git rm -rq moved && git -c user.name=t -c user.email=t@example.com commit -q -m gone )
 run_publish JP-GO
-check "a republish refuses when an old manifest cannot be read (${old%%@*})" \
+check "a republish refuses when an old manifest cannot be read (${old%%2026*})" \
   eval '[ $rc -ne 0 ] && has "cannot read the name in an old manifest" && [ "$(codex_calls)" = 0 ] && ! pushed'
 done
 
