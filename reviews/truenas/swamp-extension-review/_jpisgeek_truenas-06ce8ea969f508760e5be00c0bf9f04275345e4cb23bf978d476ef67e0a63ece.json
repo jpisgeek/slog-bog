@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/truenas",
+  "version": "2026.12.25.1",
+  "reviewedAt": "2026-12-25T19:22:14Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:537: Optional allowedHosts permits a dynamic baseUrl to redirect the key to a newly configured host; documented trade-off."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "issue",
+      "note": "truenas/README.md:120: auth.login_ex has unit coverage only; no live test is stated."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:3427: One stopped app makes every unknown-repository image unjudged; skipped records the gap while clean can remain true."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": ""
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:537: Destination pin enforcement is conditional on an operator-supplied list."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": ""
+    }
+  ]
+}
