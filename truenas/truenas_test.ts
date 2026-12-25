@@ -4602,3 +4602,53 @@ Deno.test("stored names are never cut", async () => {
   assertEquals(sweep.findings[0].detail.includes(long), true);
   assertEquals(JSON.stringify(sweep).includes("truncated"), false);
 });
+
+Deno.test("unmanagedSweep: without the app list, nothing installed is called unmanaged", async () => {
+  for (const accepted of [[], ["app.query"]]) {
+    const data = await recordOf(
+      "unmanagedSweep",
+      { ...SWEEP_ALL, acceptedReadFailures: accepted },
+      fullWith({
+        "app.query": rpcError(-32001, "denied"),
+        "docker.network.query": [
+          { name: "a", labels: { "com.docker.compose.project": "ix-web" } },
+          // Not an ix- project, so no app list is needed to judge it.
+          { name: "b", labels: { "com.docker.compose.project": "handrun" } },
+        ],
+      }),
+    );
+    assertEquals(data.apps, null);
+    assertEquals(
+      // deno-lint-ignore no-explicit-any
+      data.findings.map((f: any) => [f.kind, f.name]),
+      [
+        ...(accepted.length === 0 ? [["read-failed", "app.query"]] : []),
+        ["compose-project", "handrun"],
+      ],
+    );
+    assertEquals(data.clean, false);
+    for (const what of ["ix- Compose projects", "images", "app folders"]) {
+      assertEquals(
+        data.skipped.some((s: string) => s.startsWith(what + ": the app list")),
+        true,
+        what,
+      );
+    }
+    assertEquals(
+      data.checked.some((c: string) => c.endsWith("/mnt/tank/apps")),
+      false,
+    );
+  }
+});
+
+Deno.test("unmanagedSweep: an image finding does not claim more than the apps report", async () => {
+  const data = await recordOf(
+    "unmanagedSweep",
+    SWEEP_ALL,
+    fullWith({
+      "app.query": [{ name: "web", state: "STOPPED", active_workloads: null }],
+    }),
+  );
+  const image = data.findings.find((f: { kind: string }) => f.kind === "image");
+  assertEquals(image.detail.includes("may use it"), true);
+});

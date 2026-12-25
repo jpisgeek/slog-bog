@@ -3215,7 +3215,8 @@ const UnmanagedSweepSchema = z.object({
   clean: z.boolean(),
   findingCount: z.number().int(),
   findings: z.array(UnmanagedFindingSchema),
-  apps: z.array(z.string()),
+  /** Installed apps. Null when `app.query` failed: not "no apps". */
+  apps: z.array(z.string()).nullable(),
   checked: z.array(z.string()),
   skipped: z.array(z.string()),
   limits: z.string(),
@@ -3329,13 +3330,16 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
     read(`filesystem.listdir ${path}`, SweepEntrySchema, "filesystem.listdir", [
       path,
     ]);
-  let apps: string[] = [];
+  // Undefined until read. A check that needs it must not run without it: an
+  // empty list would make every installed app look unmanaged.
+  let apps: string[] | undefined;
   try {
     const appRows = await read("app.query", SweepAppSchema, "app.query", [[], {
       select: ["name", "state", "active_workloads"],
     }]);
-    apps = (appRows ?? []).map((app) => app.name).sort();
+    apps = appRows?.map((app) => app.name).sort();
     const usedImages = new Set<string>();
+    let appWithoutImages = false;
     for (const app of appRows ?? []) {
       const refs = [
         ...(app.active_workloads?.images ?? []),
@@ -3343,6 +3347,7 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
       ];
       refs.forEach((r) => usedImages.add(r));
       if (refs.length === 0) {
+        appWithoutImages = true;
         add(
           "app-images-unknown",
           app.name,
@@ -3357,12 +3362,16 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
       SweepNetworkSchema,
       "docker.network.query",
     );
+    if (networks !== undefined && apps === undefined) {
+      skipped.push("ix- Compose projects: the app list is missing");
+    }
     for (const n of networks ?? []) {
       const project = n.labels?.["com.docker.compose.project"];
       if (typeof project === "string") {
         // A TrueNAS app's project is exactly ix-<installed app name>.
+        // Without the app list, an ix- project cannot be judged.
         const managed = project.startsWith("ix-") &&
-          apps.includes(project.slice(3));
+          (apps === undefined || apps.includes(project.slice(3)));
         if (!managed && !a.allowedComposeProjects.includes(project)) {
           add(
             "compose-project",
@@ -3412,7 +3421,9 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
             "image",
             img.repo_tags.includes(stray) ? stray : imageRepo(stray),
             `Image ${img.id.slice(7, 19)} is of a repository no TrueNAS app ` +
-              `uses`,
+              (appWithoutImages
+                ? "is known to use; an app that reports no images may use it"
+                : "uses"),
           );
         }
       }
@@ -3460,6 +3471,8 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
     // Compose file and data.
     if (a.containersRoot === undefined) {
       skipped.push("app folders: containersRoot is not set");
+    } else if (apps === undefined) {
+      skipped.push("app folders: the app list is missing");
     } else {
       for (const e of await listdir(a.containersRoot) ?? []) {
         if (
@@ -3506,7 +3519,7 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
     clean: findings.length === 0,
     findingCount: findings.length,
     findings,
-    apps: apps.map((name) => safe(name, MAX_RAW_FIELD_CHARS)),
+    apps: apps?.map((name) => safe(name, MAX_RAW_FIELD_CHARS)) ?? null,
     checked,
     skipped,
     limits: SWEEP_LIMITS,

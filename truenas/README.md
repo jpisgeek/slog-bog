@@ -153,9 +153,11 @@ field repeats this.
 **`unmanagedSweep`: `clean` is only about what was checked.** A read that fails
 is a `read-failed` finding, so it cannot pass as clean. To accept one, such as
 `container.query` on a release that does not have it, name it in
-`acceptedReadFailures`. Accepted failures and checks that are off are listed in
-`skipped`. Read `skipped` before you trust `clean`. The sweep lists folder
-entries and never reads a file.
+`acceptedReadFailures`. When the app list cannot be read, `apps` is null and the
+checks that need it are skipped, so an installed app is not reported as
+unmanaged. Accepted failures and checks that are off are listed in `skipped`.
+Read `skipped` before you trust `clean`. The sweep lists folder entries and
+never reads a file.
 
 **Dismissed alerts are still reported.** Certificate expiry is computed
 independently of TrueNAS's own alert state. A `CertificateIsExpiring` alert
@@ -269,8 +271,8 @@ bounded, screened form rather than blanked, because an alert you cannot read is
 an alert you cannot act on. `inspectNetwork` stores hostname, IP addresses,
 routes, DNS servers, service bindings, VM and app names, and published ports; it
 leaves out MAC addresses. `unmanagedSweep` stores app, image, network, cron,
-script, folder and unit names, and the user a cron job runs as. Anywhere these
-resources are read is somewhere that data goes.
+script, folder and unit names, the `containersRoot` path, and the user a cron
+job runs as. Anywhere these resources are read is somewhere that data goes.
 
 See [SECURITY.md](https://github.com/jpisgeek/slog-bog/blob/main/SECURITY.md)
 for the release gates every version passes before it reaches the registry.
