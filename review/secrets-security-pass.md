@@ -249,18 +249,6 @@ verdict: PASS | FAIL | FAIL (incomplete input)   <- this exact line, plain
 |---|----------|-----------|------|----------|-----|
 | 1 | block    | ...       | ...  | `quoted` | ... |
 
-severity: block (meets the stop rule; must fix before publish) · follow-up
-(real but low, or outside the threat model; not a publish blocker) · note
-(informational) · operator-decision (trade-off the operator must rule on) ·
-old-fault (only under the update rule: the live version already has it)
-a documented, deliberate design choice whose only fix is to give up the
-feature is operator-decision, not block. See "Assigning severity" above.
-verdict is FAIL if any finding is block, or if input was incomplete.
-
-The release script reads this table: use one line for each finding, exactly 6
-cells, one of these severities in lower case, and `\|` for a pipe that is not
-inside backticks. Use the word old-fault only as a severity.
-
 ## Checked and clean
 One line per section 1–7 stating what you looked at and found nothing, or
 "see findings". Absence of findings must be explicit, never implied.
@@ -268,6 +256,20 @@ One line per section 1–7 stating what you looked at and found nothing, or
 ## Data written by this extension
 Bullet list of resource kinds and any personal/sensitive fields.
 ```
+
+The release script reads the findings and refuses a review that it cannot read.
+Write only the table there, or the one word `none` if you have no finding: no
+list, no other text. Use one line for each finding, exactly 6 cells, a severity
+from this list in lower case, and `\|` for a pipe that is not inside backticks.
+Use the word old-fault only as a severity. Add no other headings.
+
+severity: block (meets the stop rule; must fix before publish) · follow-up
+(real but low, or outside the threat model; not a publish blocker) · note
+(informational) · operator-decision (trade-off the operator must rule on) ·
+old-fault (only under the update rule: the live version already has it)
+a documented, deliberate design choice whose only fix is to give up the
+feature is operator-decision, not block. See "Assigning severity" above.
+verdict is FAIL if any finding is block, or if input was incomplete.
 
 ## Adversarial report (only when the input has an ADVERSARIAL SKELETON)
 

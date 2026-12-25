@@ -75,9 +75,15 @@ def state(package):
     stop("the registry gave no usable answer about " + package)
 
 
+def squeeze(text):
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def manifest_field(text, field):
-    found = re.search(r"^[\"']?%s[\"']?[ \t]*:[ \t]*[\"']?([^\"'\s#,}]+)" % field, text, re.M)
-    return found.group(1) if found else None
+    """A plain or quoted value on one line. Any other YAML form gives None."""
+    found = re.findall(r"^[\"']?%s[\"']?[ \t]*:(.*)$" % field, text, re.M)
+    value = re.fullmatch(r"[ \t]*([\"']?)([@\w./-]+)\1[ \t]*(#.*)?", found[0]) if len(found) == 1 else None
+    return value.group(2) if value else None
 
 
 def git(*args, **kw):
@@ -171,6 +177,8 @@ def read_source(source):
 
 
 SEVERITIES = ("block", "follow-up", "note", "operator-decision", "old-fault")
+HEADINGS = ("Secrets & Security Review", "Findings", "Checked and clean",
+            "Data written by this extension", "Adversarial report")
 OLD_FAULT = re.compile(r"old[\s_-]*fault", re.I)
 
 
@@ -183,9 +191,20 @@ def findings(verdict):
     part = re.search(r"^## Findings[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
     if not part or len(re.findall(r"^## Findings", text, re.M)) != 1:
         stop("the review must have exactly one Findings section")
-    rows = []
+    headings = re.findall(r"^##? (.*?)[ \t]*$", re.sub(r"```json.*?```", "", text, flags=re.S), re.M)
+    if [h for h in headings if h not in HEADINGS]:
+        stop("the review has a heading that is not in its format: %r" % headings)
+    # Some reviews repeat text of the format. That text is not a finding.
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "review",
+                           "secrets-security-pass.md"), encoding="utf-8") as f:
+        format_text = squeeze(f.read())
+    rows, clean = [], False
     for line in part.group(1).splitlines():
         if "|" not in line:
+            if re.fullmatch(r"(none|no findings)\.?", line.strip(), re.I):
+                clean = True
+            elif line.strip() and (len(line.strip()) < 20 or squeeze(line) not in format_text):
+                stop("cannot read this line of the findings: " + line.strip())
             continue
         # A pipe inside backticks, or after a backslash, is not a cell border.
         flat = re.sub(r"`[^`]*`", lambda q: q.group().replace("|", "\0"), line.strip()).replace("\\|", "\0")
@@ -198,6 +217,8 @@ def findings(verdict):
             stop("cannot read this row of the findings: " + line.strip())
         cells[1] = cells[1].strip("*` ")
         rows.append(cells)
+    if clean == bool(rows):
+        stop("the findings must be a table with rows, or the one word none")
     for line in text.replace(part.group(1), "", 1).splitlines():
         if "|" in line and OLD_FAULT.search(line):
             stop("an old-fault is outside the Findings section: " + line.strip())
@@ -210,7 +231,6 @@ def old_faults(verdict, source=None):
     rows = [row for row in findings(verdict) if row[1] == "old-fault"]
     if rows and source is None:
         stop("the review used old-fault, but the full rule applies")
-    squeeze = lambda text: re.sub(r"\s+", " ", text).strip()
     live = {squeeze(line) for text in (read_source(source).values() if rows else ())
             for line in text.splitlines()}
     for row in rows:

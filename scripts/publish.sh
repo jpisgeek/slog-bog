@@ -422,7 +422,8 @@ else
   [ "$(head -n 1 "$verdict.tmp")" = "review-rule: $rule" ] ||
     { rm -f "$verdict.tmp" "$skeleton"; echo "cannot write the rule line of the verdict" >&2; exit 1; }
   old_faults="$(python3 scripts/release-rules.py old-faults "$verdict.tmp" ${live_source:+"$live_source"})" ||
-    { rm -f "$verdict.tmp" "$skeleton"; echo "REFUSING: the findings of this review are not usable (see above). Rerun." >&2; exit 1; }
+    { cat "$verdict.tmp" >&2; rm -f "$verdict.tmp" "$skeleton"
+      echo "REFUSING: the findings of this review are not usable (printed above; not kept). Rerun." >&2; exit 1; }
   if [ -n "$report_path" ]; then
     mkdir -p "$(dirname "$report_path")"
     # The report is the last ```json block of the review. It must match the

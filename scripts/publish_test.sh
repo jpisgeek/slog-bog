@@ -676,18 +676,40 @@ export STUB_FINDING='| 1 | block | x.ts:1 | f | `x` | fix |'
 run_publish JP-GO
 check "a PASS that has a block row refuses" eval '[ $rc -ne 0 ] && has "says PASS but has a block" && [ -z "$(verdict_file)" ] && ! pushed'
 
+while IFS='~' read -r what text want; do
+  new_case
+  export STUB_FINDING="$(printf '%b' "$text")"
+  run_publish JP-GO
+  check "findings $what refuse; no verdict is kept" \
+    eval '[ $rc -ne 0 ] && has "$want" && [ -z "$(verdict_file)" ] && ! pushed'
+done <<'CASES'
+as a list~- block: the new code logs a password.~cannot read this line of the findings
+as a list beside a table~| 1 | note | x.ts:1 | f | e | fix |\n- block: the new code logs a password.~cannot read this line of the findings
+as one short word~block~cannot read this line of the findings
+that are empty~~a table with rows, or the one word none
+that say none beside a row~none\n| 1 | note | x.ts:1 | f | e | fix |~a table with rows, or the one word none
+under another heading~none\n\n## More findings\n- block: the new code logs a password.~a heading that is not in its format
+CASES
+
+new_case
+export STUB_FINDING="$(printf '| 1 | note | x.ts:1 | f | e | fix |\n\nverdict is FAIL if any finding is block, or if input was incomplete.')"
+run_publish JP-GO
+check "findings that repeat the format text pass" eval '[ $rc -eq 0 ] && pushed'
+
 new_case
 export STUB_VERDICT=FAIL STUB_FINDING='verdict: PASS'
 run_publish JP-GO
 check "a review with two verdict lines refuses" eval '[ $rc -ne 0 ] && has "exactly one verdict line" && [ -z "$(verdict_file)" ] && ! pushed'
 
+for old in '{ "name": "@t/pubtest", "version": "2026.9.9.9" }\n' 'name: !!str "@t/pubtest"\nversion: 2026.9.9.9\n' 'name: >-\n  @t/pubtest\nversion: 2026.9.9.9\n'; do
 new_case
 export STUB_INFO=withdrawn STUB_DRY_MERGE="$withdrawn_merge"
-( cd "$case_dir" && mkdir moved && printf '{ "name": "@t/pubtest", "version": "2026.9.9.9" }\n' > moved/manifest.yaml &&
+( cd "$case_dir" && mkdir moved && printf "$old" > moved/manifest.yaml &&
   git add moved && git -c user.name=t -c user.email=t@example.com commit -q -m old && git rm -rq moved && git -c user.name=t -c user.email=t@example.com commit -q -m gone )
 run_publish JP-GO
-check "a republish refuses when an old manifest cannot be read" \
+check "a republish refuses when an old manifest cannot be read (${old%%@*})" \
   eval '[ $rc -ne 0 ] && has "cannot read the name in an old manifest" && [ "$(codex_calls)" = 0 ] && ! pushed'
+done
 
 new_case
 export STUB_INFO=withdrawn STUB_DRY_MERGE="$withdrawn_merge"
