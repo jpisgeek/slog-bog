@@ -15,7 +15,7 @@
 // --check renders in memory and exits 1 if any committed README differs.
 // Nothing in the README is typed by hand except what readme.vars.yaml holds:
 //
-//   package:   "@jpisgeek/netdata"          registry package name
+//   package:   "@jpisgeek/hyperv"           registry package name
 //   purpose:   one sentence
 //   example:   |                            a model YAML using PLACEHOLDERS only
 //     ...
