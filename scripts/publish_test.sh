@@ -95,6 +95,9 @@ cat > "$work/bin/codex" <<'STUB'
 # Stub codex exec: writes a verdict (and a filled skeleton) to the -o file.
 set -euo pipefail
 echo call >> "$STUB_STATE/codex.calls"
+echo "$*" > "$STUB_STATE/codex.args"
+for a in "$@"; do [ "${prev:-}" = "--cd" ] && ls -A "$a" > "$STUB_STATE/codex.dir"; prev="$a"; done
+[ "${STUB_CODEX_RC:-0}" = 0 ] || exit "$STUB_CODEX_RC"
 out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
 cat > "$out.prompt"
 cp "$out.prompt" "$STUB_STATE/prompt.txt"
@@ -250,7 +253,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING
+  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC
   ext=pubtest
 }
 # run_publish <answer> <args...>: sets rc and out.
@@ -279,6 +282,26 @@ new_case
 run_publish JP-GO
 check "PASS reaches JP-GO and pushes interactively (no --yes, no --json)" \
   eval '[ $rc -eq 0 ] && pushed && ! grep -q -E -- "--yes|--json" "$STUB_STATE/push.args" && [ "$(codex_calls)" = 1 ] && report && [ "$(dry_runs)" = 2 ]'
+
+check "the reviewer runs in an empty Git folder, with no file, shell or app access" \
+  eval '[ "$(cat "$STUB_STATE/codex.dir")" = .git ] && ! grep -q -F -- "--cd $case_dir " "$STUB_STATE/codex.args" && grep -q -F -- "-c project_doc_max_bytes=0 --ignore-user-config --ephemeral -s read-only --disable shell_tool --disable unified_exec --disable apps --disable plugins" "$STUB_STATE/codex.args"'
+
+new_case
+export STUB_CODEX_RC=3
+run_publish JP-GO
+check "a failed review call stops; no verdict is kept" \
+  eval '[ $rc -ne 0 ] && has "the review failed (codex exit 3)" && [ -z "$(verdict_file)" ] && ! pushed'
+
+new_case
+export STUB_FINDING='| 1 | note | x.ts:1 | seen on No-Such-Private-Name-zq7 | e | fix |'
+run_publish JP-GO
+check "a review with a private name stops; no verdict is kept" \
+  eval '[ $rc -ne 0 ] && has "has a private name" && [ -z "$(verdict_file)" ] && ! report && ! pushed'
+
+new_case
+export STUB_FINDING='| 1 | note | x.ts:1 | f | `file:///x` | fix |'
+run_publish JP-GO
+check "a review with a generic hit is shown and passes" eval '[ $rc -eq 0 ] && has "path-local" && pushed'
 
 new_case
 export STUB_REPORT=issue

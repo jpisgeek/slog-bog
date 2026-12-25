@@ -411,9 +411,18 @@ else
     exit 1
   }
   # -o writes ONLY the model's final message, so the verdict file holds no
-  # transcript decoration. --cd: codex exec runs only in a trusted git dir.
-  codex exec --model "$model" -c daybreak=true --cd "$root" -o "$verdict.tmp" - < "$prompt" >/dev/null
-  rm -f "$prompt"
+  # transcript decoration. The reviewer gets the prompt and nothing else: an empty
+  # Git folder, no project instructions, no user config, and no shell, file, app
+  # or plugin access. Its verdict becomes public, so it must not see private files.
+  emptydir="$leakdir.empty"; mkdir "$emptydir"; git init -q "$emptydir"
+  review_rc=0
+  codex exec --model "$model" -c daybreak=true -c project_doc_max_bytes=0 \
+    --ignore-user-config --ephemeral -s read-only \
+    --disable shell_tool --disable unified_exec --disable apps --disable plugins \
+    --disable remote_plugin --disable memories \
+    --cd "$emptydir" -o "$root/$verdict.tmp" - < "$prompt" >/dev/null || review_rc=$?
+  rm -rf "$prompt" "$emptydir"
+  [ "$review_rc" -eq 0 ] || { rm -f "$verdict.tmp" "$skeleton"; echo "the review failed (codex exit $review_rc)" >&2; exit 1; }
   [ -s "$verdict.tmp" ] || { rm -f "$verdict.tmp" "$skeleton"; echo "review produced no output" >&2; exit 1; }
   # Separate commands: set -e does not stop a failure on the left of &&.
   printf 'review-rule: %s\n' "$rule" > "$verdict.part"
@@ -424,6 +433,15 @@ else
   old_faults="$(python3 scripts/release-rules.py old-faults "$verdict.tmp" ${live_source:+"$live_source"})" ||
     { cat "$verdict.tmp" >&2; rm -f "$verdict.tmp" "$skeleton"
       echo "REFUSING: the findings of this review are not usable (printed above; not kept). Rerun." >&2; exit 1; }
+  # The verdict and its report are committed to a public repo. A name from the
+  # private denylist stops; a generic hit (for example a quoted URL) is shown.
+  if ! names="$(scripts/scan-identifiers.sh "$verdict.tmp" 2>&1)"; then
+    printf '%s\n' "$names" >&2
+    if printf '%s\n' "$names" | grep -q '^denylist' || ! printf '%s\n' "$names" | grep -q 'hit(s)'; then
+      rm -f "$verdict.tmp" "$skeleton"
+      echo "REFUSING: the review text has a private name, or the scan failed. It is not kept." >&2; exit 1
+    fi
+  fi
   if [ -n "$report_path" ]; then
     mkdir -p "$(dirname "$report_path")"
     # The report is the last ```json block of the review. It must match the

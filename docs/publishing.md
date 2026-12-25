@@ -64,6 +64,13 @@ is why the cache is keyed on content rather than on version.
 Line 1 of each verdict names its rule. A PASS under the update rule holds only
 while that version is live. An extension with apps always gets the full rule.
 
+## The reviewer sees only its prompt
+
+**2026-12-25.** The reviewer ran in this repo, so it followed AGENTS.md and could
+read files outside the repo. Its verdict is public. It now runs in an empty
+folder with no shell, file, app or plugin access, and its text is scanned for
+private names before it is kept.
+
 ## Why the 2026-12-17 refactor
 
 reachy-mini 2026.12.12.6 used 6 security-review runs and 2 adversarial reviews.
