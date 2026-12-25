@@ -33,6 +33,10 @@
 #   7 swamp extension push --dry-run  run 2, after the review
 #   8 STOP for operator approval, recheck the hash, then an interactive push
 #
+# Review rule (gate 6): full for a new name, for a republish after a withdrawal
+# and for an extension with apps. For an update of a live version, an older fault
+# that the live version already has does not block. Details: docs/publishing.md.
+#
 # Warnings rule (both dry runs): refuse unless status is dry_run, registryChecks
 # is a non-empty list of passed checks, and every warning and unresolved warning
 # is allowed. Run 1 allows adversarial-review-report (no report yet) and
@@ -205,8 +209,8 @@ fi
 # node_modules and other ignored files out. The review prompt reads this same
 # copy, so the reviewer gets exactly the bytes gitleaks scanned.
 command -v gitleaks >/dev/null || { echo "gitleaks not found" >&2; exit 1; }
-leakdir="$(mktemp -d)"
-trap 'rm -rf "$leakdir"' EXIT
+leakdir="$(mktemp -d)"; livedir="$(mktemp -d)"
+trap 'rm -rf "$leakdir" "$livedir"' EXIT
 for f in ${inventory[@]+"${inventory[@]}"} "${published[@]}"; do
   mkdir -p "$leakdir/$(dirname "$f")"; cp "$f" "$leakdir/$f"
 done
@@ -254,28 +258,17 @@ if first and not bad:
     print("first-publish")
 sys.exit(1 if bad else 0)
 '
-# not_in_registry: true only if the registry itself says that it does not have
-# $pkg. A version in the registry, a failed lookup or another answer is false.
-not_in_registry() {
-  local out rc=0
-  out="$(swamp extension info "$pkg" --json 2>&1)" || rc=$?
-  [ "$rc" -ne 0 ] && printf '%s\n' "$out" | python3 -c '
-import json, sys
-try:
-    r = json.load(sys.stdin)
-except ValueError:
-    sys.exit(1)
-sys.exit(r != {"error": "Extension %s not found in the registry." % sys.argv[1]})
-' "$pkg" && return 0
-  printf '%s\n' "$out" | head -c 400 >&2; echo >&2
-  return 1
-}
-# dry_run <allowed ruleId>...: one push dry run, then the warnings rule. Sets
-# first_publish to 1 if the extension has never been published, else to 0.
-first_publish=0
+# registry_state: what the registry says about $pkg now, as one line: missing,
+# "withdrawn <time>" or "live <version>". Fails on any other answer.
+registry_state() { python3 scripts/release-rules.py state "$pkg"; }
+# dry_run <allowed ruleId>...: one push dry run, then the warnings rule. If the
+# registry has no version, first_publish becomes 1 and no_version holds the
+# registry state: "missing" (a new name) or "withdrawn <time>" (our name, and
+# every version was withdrawn; the new version must be newer than all of them).
+first_publish=0; no_version=""
 dry_run() {
   local rule_result
-  first_publish=0
+  first_publish=0; no_version=""
   local cmd=(swamp extension push "$manifest" --dry-run --json)
   [ -n "$channel" ] && cmd+=(--channel "$channel")
   dry_result="$("${cmd[@]}")" || { echo "dry run failed — not pushing." >&2; exit 1; }
@@ -283,8 +276,14 @@ dry_run() {
   rule_result="$(printf '%s\n' "$dry_result" | python3 -c "$warnings_rule" "$@")" ||
     { echo "REFUSING: resolve the warnings or registry checks listed above, then rerun." >&2; exit 1; }
   if [ "$rule_result" = "first-publish" ]; then
-    not_in_registry ||
-      { echo "REFUSING: the dry run says never published, but the registry lookup above does not confirm it." >&2; exit 1; }
+    no_version="$(registry_state)" || no_version=""
+    case "$no_version" in
+      missing) ;;
+      "withdrawn "*)
+        python3 scripts/release-rules.py republish "$pkg" "$version" "${no_version#withdrawn }" ||
+          { echo "REFUSING: every version of $pkg was withdrawn, and $version is not a new version." >&2; exit 1; } ;;
+      *) echo "REFUSING: the dry run says never published, but the registry lookup does not confirm it." >&2; exit 1 ;;
+    esac
     first_publish=1
   fi
 }
@@ -333,6 +332,24 @@ awk '
   line ~ /^\*\*Threat model\.?\*\*[[:space:]]+[^[:space:]]/ { ok = 1 }
   END { exit bad || !ok }' "$name/README.md" ||
   { rm -f "$skeleton"; echo "REFUSING: $name/README.md has no Threat model section with text." >&2; exit 1; }
+# The review rule. Full: every fault that meets the stop rule blocks. Update of a
+# live version: an older fault that people already have is an old-fault row, not
+# a block (review/secrets-security-pass.md, "Update rule"). The live source comes
+# from the registry. If it is not available, the full rule applies. Line 1 of
+# each verdict names its rule; a verdict without that line used the full rule.
+rule_of() { sed -n '1s/^review-rule: update of live version \([0-9.]*\)$/\1/p' "$1"; }
+# rule_holds <verdict>: a PASS under the update rule is good only while that
+# version is live.
+rule_holds() {
+  local live now
+  live="$(rule_of "$1")"
+  [ -n "$live" ] || return 0
+  now="$(registry_state)" || now="unknown"
+  [ "$now" = "live $live" ] && return 0
+  echo "REFUSING: this PASS is for an update of live version $live, and the registry state is now: $now." >&2
+  echo "Delete the verdict to review again: rm $1" >&2
+  return 1
+}
 # One review per content hash. An unchanged extension keeps its verdict, and a
 # FAIL verdict is never rerun. Why existing verdicts stand after a reviewer
 # change: docs/publishing.md.
@@ -349,16 +366,32 @@ elif [ "$skip_review" -eq 1 ]; then
   echo "--skip-review given but no verdict exists for ${hash:0:12}…" >&2; exit 1
 else
   command -v codex >/dev/null || { rm -f "$skeleton"; echo "codex CLI not found" >&2; exit 1; }
+  rule="full"; live_source=""
+  if [ "$first_publish" -eq 0 ] && [ ${#apps[@]} -eq 0 ]; then
+    live="$(registry_state)" || live=""
+    if [ "${live#live }" != "$live" ] && [ "${live#live }" != "$version" ]; then
+      mkdir "$livedir/repo"
+      if live_source="$(python3 scripts/release-rules.py live-source "$pkg" "${live#live }" "$livedir/repo")"; then
+        rule="update of live version ${live#live }"
+      else live_source=""; fi
+    fi
+  fi
+  echo "review rule: $rule"
   prompt="$(mktemp)"
   {
     cat review/secrets-security-pass.md
-    printf '\n\n# INPUT\nextension: %s\nversion: %s\ncontent-hash: %s\ndate: %s\n\n' \
-      "$name" "$version" "$hash" "$(date +%F)"
+    printf '\n\n# INPUT\nextension: %s\nversion: %s\ncontent-hash: %s\ndate: %s\nreview-rule: %s\n\n' \
+      "$name" "$version" "$hash" "$(date +%F)" "$rule"
     for f in "${review_files[@]}"; do
       printf '=== FILE: %s ===\n' "$f"; cat "$leakdir/$f"; printf '\n=== END FILE ===\n\n'
     done
     if [ -n "$binaries" ]; then
       printf '=== BINARY INVENTORY (bytes not sent; each is byte-identical to the named file of a dependency at its bun.lock version; all are in the content hash) ===\n%s\n=== END BINARY INVENTORY ===\n\n' "$binaries"
+    fi
+    if [ -n "$live_source" ]; then
+      ( cd "$live_source" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+          printf '=== LIVE FILE: %s ===\n' "${f#./}"; cat "$f"; printf '\n=== END LIVE FILE ===\n\n'
+        done )
     fi
     if [ -n "$report_path" ]; then
       printf '=== ADVERSARIAL SKELETON ===\n'; cat "$skeleton"; printf '\n=== END ADVERSARIAL SKELETON ===\n'
@@ -378,6 +411,9 @@ else
   codex exec --model "$model" -c daybreak=true --cd "$root" -o "$verdict.tmp" - < "$prompt" >/dev/null
   rm -f "$prompt"
   [ -s "$verdict.tmp" ] || { rm -f "$verdict.tmp" "$skeleton"; echo "review produced no output" >&2; exit 1; }
+  { printf 'review-rule: %s\n' "$rule"; cat "$verdict.tmp"; } > "$verdict.part" && mv "$verdict.part" "$verdict.tmp"
+  old_faults="$(python3 scripts/release-rules.py old-faults "$verdict.tmp" ${live_source:+"$live_source"})" ||
+    { rm -f "$verdict.tmp" "$skeleton"; echo "REFUSING: the review used old-fault wrongly. Rerun." >&2; exit 1; }
   if [ -n "$report_path" ]; then
     mkdir -p "$(dirname "$report_path")"
     # The report is the last ```json block of the review. It must match the
@@ -429,6 +465,10 @@ with open(dest, "w") as f:
   fi
   mv "$verdict.tmp" "$verdict"
   echo "wrote $verdict"
+  if [ -n "$old_faults" ]; then
+    echo "OLD FAULTS, already in the live version. Add each one to TASKS.md:"
+    printf '%s\n' "$old_faults"
+  fi
 fi
 rm -f "$skeleton"
 # The verdict covers $hash only. Recheck it for a cached verdict too: a gate 2
@@ -440,7 +480,8 @@ hash_review="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manif
   exit 1
 }
 if grep -q -E '^verdict:[[:space:]]*PASS[[:space:]]*$' "$verdict"; then
-  echo "review: PASS"
+  rule_holds "$verdict" || exit 1
+  echo "review: PASS ($(sed -n '1s/^review-rule: //p' "$verdict"))"
 else
   echo "review did not PASS — see $verdict" >&2
   grep -E '^verdict:' "$verdict" >&2 || true
@@ -452,7 +493,10 @@ step "7/8 swamp extension push --dry-run (run 2, after the review)"
 dry_run adversarial-review-dimension-issue
 
 step "8/8 operator approval"
-[ "$first_publish" -eq 1 ] && echo "FIRST PUBLISH: this name becomes public ($pkg)"
+case "$no_version" in
+  missing) echo "FIRST PUBLISH: this name becomes public ($pkg)" ;;
+  "withdrawn "*) echo "REPUBLISH: every earlier version of $pkg was withdrawn (${no_version#withdrawn }); the name becomes public again" ;;
+esac
 echo "About to publish:"
 echo "  extension : $name  (version $version)"
 echo "  hash      : $hash"
@@ -485,11 +529,13 @@ hash_now="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest
   echo "content hash changed since the review (${hash:0:12}… → ${hash_now:0:12}…) — not pushing." >&2
   exit 1
 }
-# JP-GO was for a new name. Someone can take the name while the operator decides.
+# JP-GO was for this registry state. It can change while the operator decides.
 if [ "$first_publish" -eq 1 ]; then
-  not_in_registry ||
-    { echo "the registry lookup above no longer confirms a first publish — not pushing." >&2; exit 1; }
+  state_now="$(registry_state)" || state_now=""
+  [ "$state_now" = "$no_version" ] ||
+    { echo "the registry no longer confirms a first publish — not pushing." >&2; exit 1; }
 fi
+rule_holds "$verdict" || exit 1
 # Interactive push: no --json and no --yes. Swamp asks the operator to confirm
 # any remaining review issues, and its summary records what was accepted. A
 # warning that appears only now is never waived by a flag.

@@ -30,6 +30,14 @@ if [ "$1 $2" = "extension info" ]; then
   [ "$i" -ge 3 ] && STUB_INFO="${STUB_INFO_LATE:-${STUB_INFO:-}}"
   case "${STUB_INFO:-missing}" in
     missing) printf '{\n  "error": "Extension %s not found in the registry."\n}\n' "$3" >&2; exit 1 ;;
+    live) printf '{ "name": "%s", "author": { "username": "t" }, "latestVersion": "2026.1.1.0", "latestRc": null, "latestBeta": null }\n' "$3"; exit 0 ;;
+    live-next) printf '{ "name": "%s", "author": { "username": "t" }, "latestVersion": "2026.1.1.9", "latestRc": null, "latestBeta": null }\n' "$3"; exit 0 ;;
+    withdrawn|withdrawn-other|withdrawn-beta|withdrawn-late)
+      who=t; beta=null; at=2020-01-01T00:00:00.000Z
+      [ "$STUB_INFO" = withdrawn-other ] && who=someone
+      [ "$STUB_INFO" = withdrawn-beta ] && beta='"2026.1.1.0"'
+      [ "$STUB_INFO" = withdrawn-late ] && at=2099-01-01T00:00:00.000Z
+      printf '{ "name": "%s", "author": { "username": "%s" }, "latestVersion": null, "latestRc": null, "latestBeta": %s, "updatedAt": "%s" }\n' "$3" "$who" "$beta" "$at"; exit 0 ;;
     exists) printf '{ "name": "%s", "latestVersion": "2026.1.1.0" }\n' "$3"; exit 0 ;;
     offline) printf '{ "error": "Failed to look up info for %s: fetch failed" }\n' "$3" >&2; exit 1 ;;
     other-name) echo '{ "error": "Extension @t/other not found in the registry." }' >&2; exit 1 ;;
@@ -37,6 +45,17 @@ if [ "$1 $2" = "extension info" ]; then
     text) echo "not found" >&2; exit 1 ;;
     empty) exit 1 ;;
   esac
+fi
+# "swamp extension pull <name>@<version>": the live version, into this folder.
+if [ "$1 $2" = "extension pull" ]; then
+  [ "${STUB_PULL:-ok}" = fail ] && exit 1
+  n="${3%@*}"; v="${3##*@}"; d=".swamp/pulled-extensions/$n"; mkdir -p "$d/models"
+  [ "${STUB_PULL:-ok}" = wrong-version ] && v=2026.1.1.8
+  printf 'name: "%s"\nversion: %s\n' "$n" "$v" > "$d/manifest.yaml"
+  printf 'export const live = "code people have now";\n' > "$d/models/pubtest.ts"
+  [ "${STUB_PULL:-ok}" = binary ] && printf '\377\376' > "$d/models/x.bin"
+  [ "${STUB_PULL:-ok}" = unverified ] || printf '{ "integrity": "verified", "name": "%s", "version": "%s" }\n' "$n" "${3##*@}"
+  exit 0
 fi
 [ "$1 $2" = "extension push" ] || exit 0
 case " $* " in *" --dry-run "*) ;; *) echo "$*" > "$STUB_STATE/push.args"; exit 0 ;; esac
@@ -84,7 +103,7 @@ import json, os, re, sys
 prompt = open(sys.argv[1] + ".prompt").read()
 os.remove(sys.argv[1] + ".prompt")
 env = os.environ.get
-text = "# Secrets & Security Review\nverdict: %s\n\n## Findings\nnone\n" % env("STUB_VERDICT", "PASS")
+text = "# Secrets & Security Review\nverdict: %s\n\n## Findings\n%s\n" % (env("STUB_VERDICT", "PASS"), env("STUB_FINDING", "none"))
 m = re.search(r"=== ADVERSARIAL SKELETON ===\n(.*?)\n=== END ADVERSARIAL SKELETON ===", prompt, re.S)
 if m:
     rep = json.loads(m.group(1))
@@ -231,7 +250,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE
+  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING
   ext=pubtest
 }
 # run_publish <answer> <args...>: sets rc and out.
@@ -494,8 +513,8 @@ done
 
 new_case
 run_publish JP-GO
-check "a later publish does not say FIRST PUBLISH and makes no lookup" \
-  eval '[ $rc -eq 0 ] && pushed && ! has "FIRST PUBLISH" && ! grep -q "extension info" "$STUB_STATE/swamp.log"'
+check "a later publish does not say FIRST PUBLISH or REPUBLISH" \
+  eval '[ $rc -eq 0 ] && pushed && ! has "FIRST PUBLISH" && ! has "REPUBLISH"'
 
 # Each of these refuses in dry run 1, before the model call.
 while IFS='|' read -r what merge want; do
@@ -526,6 +545,115 @@ export STUB_DRY_ON=2 STUB_INFO=exists STUB_DRY_MERGE="{\"warnings\":{\"versionDr
 run_publish JP-GO
 check "an unconfirmed never-published in dry run 2 refuses" \
   eval '[ $rc -ne 0 ] && has "does not confirm it" && ! pushed'
+
+# Republish: our name, every version withdrawn, and a new version.
+withdrawn_merge="{\"warnings\":{\"versionDrift\":[$never]}}"
+new_case
+export STUB_INFO=withdrawn STUB_DRY_MERGE="$withdrawn_merge"
+run_publish JP-GO
+check "a republish after a withdrawal passes with the full rule" \
+  eval '[ $rc -eq 0 ] && pushed && has "REPUBLISH: every earlier version" && has "review: PASS (full)" && ! grep -q "extension pull" "$STUB_STATE/swamp.log"'
+
+for info in withdrawn-other withdrawn-beta; do
+  new_case
+  export STUB_INFO="$info" STUB_DRY_MERGE="$withdrawn_merge"
+  run_publish JP-GO
+  check "a republish with registry answer '$info' refuses" \
+    eval '[ $rc -ne 0 ] && has "does not confirm it" && [ "$(codex_calls)" = 0 ] && ! pushed'
+done
+
+new_case
+export STUB_INFO=withdrawn-late STUB_DRY_MERGE="$withdrawn_merge"
+run_publish JP-GO
+check "a republish of a version from before the withdrawal refuses" \
+  eval '[ $rc -ne 0 ] && has "older than the withdrawal" && [ "$(codex_calls)" = 0 ] && ! pushed'
+
+new_case
+export STUB_INFO=withdrawn STUB_DRY_MERGE="$withdrawn_merge"
+( cd "$case_dir" && git checkout -q -b old && mkdir moved && sed 's/2026.1.1.1/2026.1.2.1/' pubtest/manifest.yaml > moved/manifest.yaml &&
+  git add moved && git -c user.name=t -c user.email=t@example.com commit -q -m old && git checkout -q - )
+run_publish JP-GO
+check "a republish refuses when another branch and folder has a higher version" \
+  eval '[ $rc -ne 0 ] && has "Git has version 2026.1.2.1" && [ "$(codex_calls)" = 0 ] && ! pushed'
+
+for late in missing live withdrawn-late; do
+  new_case
+  export STUB_INFO=withdrawn STUB_INFO_LATE="$late" STUB_DRY_MERGE="$withdrawn_merge"
+  run_publish JP-GO
+  check "a republish refuses when the lookup after JP-GO answers '$late'" \
+    eval '[ $rc -ne 0 ] && has "no longer confirms a first publish" && ! pushed'
+done
+
+# Update rule: the live version is in the prompt, and old faults do not block.
+old_row='| 1 | old-fault | pubtest.ts:1 | same fault | `export const live = "code people have now";` | later |'
+new_case
+export STUB_INFO=live STUB_FINDING="$old_row"
+run_publish JP-GO
+check "an update passes with an old fault, and prints it for TASKS.md" \
+  eval '[ $rc -eq 0 ] && pushed && has "review: PASS (update of live version 2026.1.1.0)" && has "Add each one to TASKS.md" && has "$old_row"'
+check "the update prompt names the rule and holds the live source" \
+  eval 'grep -q "^review-rule: update of live version 2026.1.1.0$" "$STUB_STATE/prompt.txt" && grep -q "^=== LIVE FILE: models/pubtest.ts ===$" "$STUB_STATE/prompt.txt" && grep -q "code people have now" "$STUB_STATE/prompt.txt"'
+check "line 1 of the verdict names the rule" \
+  eval '[ "$(head -1 "$(verdict_file)")" = "review-rule: update of live version 2026.1.1.0" ]'
+
+new_case
+export STUB_INFO=live STUB_VERDICT=FAIL
+run_publish JP-GO
+check "a FAIL under the update rule exits at the review" eval '[ $rc -ne 0 ] && has "review did not PASS" && ! pushed'
+
+for pull in fail unverified wrong-version binary; do
+  new_case
+  export STUB_INFO=live STUB_PULL="$pull"
+  run_publish "" --review-only
+  check "the full rule applies when the live version is not usable ($pull)" \
+    eval '[ $rc -eq 0 ] && has "review: PASS (full)" && ! grep -q "LIVE FILE" <(sed -n "/^# INPUT/,\$p" "$STUB_STATE/prompt.txt")'
+done
+
+new_case
+export STUB_INFO=offline
+run_publish "" --review-only
+check "the full rule applies when the registry does not answer" eval '[ $rc -eq 0 ] && has "review: PASS (full)"'
+
+new_case
+ext=pubapp
+export STUB_INFO=live
+run_publish "" --review-only
+check "an extension with apps gets the full rule" eval '[ $rc -eq 0 ] && has "review: PASS (full)"'
+
+new_case
+export STUB_INFO=offline STUB_FINDING="$old_row"
+run_publish JP-GO
+check "an old fault under the full rule refuses; no verdict is kept" \
+  eval '[ $rc -ne 0 ] && has "the full rule applies" && [ -z "$(verdict_file)" ] && ! pushed'
+
+while IFS='~' read -r what row want; do
+  new_case
+  export STUB_INFO=live STUB_FINDING="$row"
+  run_publish JP-GO
+  check "an old fault $what refuses; no verdict is kept" \
+    eval '[ $rc -ne 0 ] && has "$want" && [ -z "$(verdict_file)" ] && ! pushed'
+done <<'CASES'
+that quotes code the live version does not have~| 1 | old-fault | x.ts:1 | f | `const invented = "not there";` | later |~quotes no code of the live version
+with no quote~| 1 | old-fault | x.ts:1 | f | see the live file | later |~quotes no code of the live version
+with a quote that is too short~| 1 | old-fault | x.ts:1 | f | `const` | later |~quotes no code of the live version
+that is a mechanical failure~| 1 | **old-fault** | x.ts:1 | MECHANICAL: f | `export const live = "code people have now";` | later |~always blocks
+CASES
+
+new_case
+export STUB_INFO=live
+run_publish "" --review-only
+for now in live-next withdrawn offline; do
+  export STUB_INFO="$now" STUB_INFO_LATE="$now"
+  run_publish JP-GO
+  check "a cached update PASS refuses when the registry now answers '$now'" \
+    eval '[ $rc -ne 0 ] && has "this PASS is for an update of live version 2026.1.1.0" && [ "$(codex_calls)" = 1 ] && ! pushed'
+done
+
+new_case
+export STUB_INFO=live STUB_INFO_LATE=live-next
+run_publish JP-GO
+check "an update PASS refuses when the live version changes at the JP-GO question" \
+  eval '[ $rc -ne 0 ] && has "operator approval" && has "the registry state is now: live 2026.1.1.9" && ! pushed'
 
 new_case
 run_publish no

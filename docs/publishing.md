@@ -43,6 +43,27 @@ Any new content hash gets the current reviewer. Change one byte of a published
 extension and it is reviewed afresh. That is the property that matters, and it
 is why the cache is keyed on content rather than on version.
 
+## Updates and republishing
+
+**2026-12-25 (Jason's decision: "Yes for slog-bog").** Two rules.
+
+- **Update of a live version.** The review compares the new version with the live
+  one, which it takes from the registry. An older fault that the live version
+  already has, and that the new version does not make worse, is an `old-fault`:
+  it goes to the task list and does not block. New or worse faults, a leak of a
+  secret, wrong data, and the fixed baseline still block. If the live version is
+  not available or the reviewer is not sure, the full rule applies. Reason: the
+  lmstudio update had 4 reviews that found 7, 2, 1 and 4 faults, almost all of
+  them in code that was already public. Each round kept the worse version live.
+- **Republish.** If every version of one of our names was withdrawn, the name can
+  be published again. The registry must confirm that the name is ours and has no
+  version in any channel. The new version must be higher than every version in
+  the Git history, or equal to one that was committed after the withdrawal. The
+  full rule applies, because nobody can install the old version.
+
+Line 1 of each verdict names its rule. A PASS under the update rule holds only
+while that version is live. An extension with apps always gets the full rule.
+
 ## Why the 2026-12-17 refactor
 
 reachy-mini 2026.12.12.6 used 6 security-review runs and 2 adversarial reviews.
