@@ -233,8 +233,9 @@ without this model.
 no npm package; `npm:zod@4` comes from Swamp.
 
 **The API key.** Marked sensitive, sent once over the authenticated WebSocket,
-and never logged. The host's error text from a login call is never surfaced,
-because that call carries the key. Every other remote string has the key
+and never logged. No error quotes text or values from the host, because they can
+hold a part of the key: an error names the call and its numeric code, and the
+TrueNAS middleware log has the reason. A stored remote string has the whole key
 removed, also when it is JSON-escaped, case-folded or split by invisible
 characters. The key must have the TrueNAS raw-key form: a numeric ID, a hyphen,
 and 64 alphanumeric characters. Anything else is refused before connecting,
@@ -255,10 +256,10 @@ going somewhere new. Set it in that case. Left unset, the key goes to whatever
 host `baseUrl` names.
 
 **Remote text.** Control, bidi and invisible characters are removed first, so
-text cannot drive a terminal or hide a key; then the key is removed; then the
-text is cut (200 code points for logs, errors and sweep findings). Unknown
-fields in an answer are dropped, so a TrueNAS release that adds one does not
-break the model.
+text cannot drive a terminal or hide a key; then the key is removed. Only alert
+text is ever cut, and `formattedTruncated` says so; every other stored string is
+complete. Unknown fields in an answer are dropped, so a TrueNAS release that
+adds one does not break the model.
 
 **Written data.** `discover` stores hostname, version, pool names and health,
 disk models and serial numbers, certificate names and CNs (which often reveal

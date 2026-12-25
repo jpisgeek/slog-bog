@@ -232,9 +232,9 @@ const boundedNonnegativeNumber = (
  * as its ONLY argument, and middlewared's own error prose habitually echoes
  * the argument that failed validation. Nothing in the JSON-RPC contract stops
  * a host -- a real one with a bad day, or one an operator was misdirected to
- * -- from putting the key back in `error.message`, which this model then puts
- * in a thrown Error that swamp logs. The README claims the key is never
- * logged; before this, that claim depended on the far end's discretion.
+ * -- from putting the key back in any text it sends. Error prose is therefore
+ * never surfaced at all (a part of a key cannot be matched). This covers the
+ * remote text that is stored.
  *
  * The length floor matters. A one- or two-character `apiKey` (a test fixture,
  * a misconfigured vault lookup returning a stray char) would otherwise match
@@ -1351,7 +1351,6 @@ function assertNoApiKeyInGeneratedName(name: string, apiKey: string): void {
  */
 function parsePercent(
   value: string | number | null | undefined,
-  safe: Safe,
 ): number {
   if (value === null || value === undefined) return -1;
   let n: number;
@@ -1365,16 +1364,16 @@ function parsePercent(
     // turn malformed remote input into a healthy measurement.
     if (!/^(?:\d+(?:\.\d+)?|\.\d+)%?$/.test(text)) {
       throw new Error(
-        `pool.query returned a fragmentation value that is not a 0-100 ` +
-          `percentage: ${safe(value, 64)}`,
+        "pool.query returned a fragmentation value that is not a 0-100 " +
+          "percentage",
       );
     }
     n = Number(text.replace(/%$/, ""));
   }
   if (!Number.isFinite(n) || n < 0 || n > 100) {
     throw new Error(
-      `pool.query returned a fragmentation value that is not a 0-100 ` +
-        `percentage: ${safe(value, 64)}`,
+      "pool.query returned a fragmentation value that is not a 0-100 " +
+        "percentage",
     );
   }
   return n;
@@ -1435,11 +1434,11 @@ function daysUntil(iso: string): number {
  *   - a bounded value this function can turn into a date -> canonical ISO.
  *   - anything else -> throw. Present but unreadable is drift, not absence.
  */
-function toIsoOrNull(value: unknown, safe: Safe): string | null {
+function toIsoOrNull(value: unknown): string | null {
   const fail = () =>
     new Error(
-      `certificate.query returned an expiry this model cannot read: ` +
-        `${safe(value, 64)}. Present-but-unreadable is contract drift; it is ` +
+      `certificate.query returned an expiry this model cannot read ` +
+        `(${typeof value}). Present-but-unreadable is contract drift; it is ` +
         `not reported as "no expiry", because a CSR reports that legitimately.`,
     );
   const fromEpoch = (ms: number): string => {
@@ -1477,11 +1476,10 @@ function toIsoOrNull(value: unknown, safe: Safe): string | null {
 function resolveCertificateExpiry(
   until: unknown,
   notAfter: unknown,
-  safe: Safe,
 ): string | null {
   const parsed = [until, notAfter]
     .filter((value) => value !== undefined)
-    .map((value) => toIsoOrNull(value, safe));
+    .map((value) => toIsoOrNull(value));
   const known = parsed.filter((value): value is string => value !== null);
   if (new Set(known).size > 1) {
     throw new Error(
@@ -1538,7 +1536,7 @@ function warnIfVersionUnsupported(
 type RpcFrame =
   | { kind: "notification" }
   | { kind: "result"; id: number; result: unknown }
-  | { kind: "error"; id: number; code: number; message: string }
+  | { kind: "error"; id: number; code: number }
   | { kind: "invalid"; id?: number; detail: string };
 
 /**
@@ -1570,7 +1568,7 @@ type RpcFrame =
  * call immediately when the id is usable, so the caller gets the protocol
  * fault instead of a timeout that misdescribes it.
  */
-function classifyFrame(raw: unknown, safe: Safe): RpcFrame {
+function classifyFrame(raw: unknown): RpcFrame {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     const what = raw === null
       ? "null"
@@ -1589,7 +1587,7 @@ function classifyFrame(raw: unknown, safe: Safe): RpcFrame {
       id: typeof m.id === "number" && Number.isSafeInteger(m.id)
         ? m.id
         : undefined,
-      detail: `frame declares jsonrpc ${safe(m.jsonrpc, 32)}, not "2.0"`,
+      detail: 'frame does not declare jsonrpc "2.0"',
     };
   }
   if (!("id" in m)) {
@@ -1623,7 +1621,7 @@ function classifyFrame(raw: unknown, safe: Safe): RpcFrame {
   if (typeof m.id !== "number" || !Number.isSafeInteger(m.id)) {
     return {
       kind: "invalid",
-      detail: `frame id is ${safe(m.id, 32)} (${typeof m.id}), not the ` +
+      detail: `frame id is a ${typeof m.id}, not the ` +
         `integer this client sends; the reply cannot be matched to a call`,
     };
   }
@@ -1652,7 +1650,7 @@ function classifyFrame(raw: unknown, safe: Safe): RpcFrame {
       return {
         kind: "invalid",
         id,
-        detail: `error member is ${safe(e, 32)} (${typeof e}), not an object`,
+        detail: `error member is a ${typeof e}, not an object`,
       };
     }
     const eo = e as Record<string, unknown>;
@@ -1660,7 +1658,7 @@ function classifyFrame(raw: unknown, safe: Safe): RpcFrame {
       return {
         kind: "invalid",
         id,
-        detail: `error.code is ${safe(eo.code, 32)}, not an integer`,
+        detail: `error.code is a ${typeof eo.code}, not an integer`,
       };
     }
     if (typeof eo.message !== "string") {
@@ -1670,7 +1668,7 @@ function classifyFrame(raw: unknown, safe: Safe): RpcFrame {
         detail: `error.message is ${typeof eo.message}, not a string`,
       };
     }
-    return { kind: "error", id, code: eo.code, message: eo.message };
+    return { kind: "error", id, code: eo.code };
   }
   if (!hasResult) {
     return {
@@ -1793,13 +1791,12 @@ class TrueNasRpc {
       let parsed: unknown;
       try {
         parsed = JSON.parse(ev.data);
-      } catch (e) {
-        this.#failAll(
-          `malformed frame: ${this.#safe((e as Error).message)}`,
-        );
+      } catch {
+        // The parser's own message quotes the text around the fault.
+        this.#failAll("malformed frame: not valid JSON");
         return;
       }
-      const frame = classifyFrame(parsed, this.#safe);
+      const frame = classifyFrame(parsed);
       if (frame.kind === "notification") return;
       if (frame.kind === "invalid") {
         // Fail the waiting call rather than letting it run out its timeout
@@ -1844,9 +1841,9 @@ class TrueNasRpc {
               // number- or date-shaped misconfiguration must not escape the
               // string-only credential boundary through a primitive field.
               ? "TrueNAS RPC authentication failed"
-              : `TrueNAS RPC ${waiter.method} failed (code ${frame.code}): ${
-                this.#safe(frame.message)
-              }`,
+              // Other prose can hold a part of the key too, so it stays out.
+              : `TrueNAS RPC ${waiter.method} failed (code ${frame.code}); ` +
+                "read the TrueNAS middleware log for the reason",
           ),
         );
       } else {
@@ -2201,14 +2198,12 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
     ] as const
   ) {
     if (!Array.isArray(raw)) {
-      // The type is the diagnostic fact; the payload is a bounded preview.
+      // The type is the diagnostic fact; the payload stays out.
       // This used to stringify the entire unexpected response into the
       // message, which put an unbounded amount of remote text -- hostnames,
       // share paths, alert prose -- into whatever log caught the throw.
       throw new Error(
-        `TrueNAS ${label} returned a non-array result (${typeof raw}): ${
-          safe(raw)
-        }`,
+        `TrueNAS ${label} returned a non-array result (${typeof raw})`,
       );
     }
   }
@@ -2282,9 +2277,9 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
   // was simply absent. UNKNOWN_NUMBER + metricsKnown separates the two.
   const metricsKnown = sys.cores != null && sys.physmem != null &&
     sys.uptime_seconds != null;
-  const hostname = safeOrUnknown(sys.hostname, safe, 128);
-  const version = safeOrUnknown(sys.version, safe, 64);
-  const systemModel = safeOrUnknown(sys.model, safe, 128);
+  const hostname = safeOrUnknown(sys.hostname, safe, MAX_RAW_FIELD_CHARS);
+  const version = safeOrUnknown(sys.version, safe, MAX_RAW_FIELD_CHARS);
+  const systemModel = safeOrUnknown(sys.model, safe, MAX_RAW_FIELD_CHARS);
   planned.push({
     kind: "system",
     name: "system",
@@ -2337,10 +2332,10 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
     // produces a visible alert an operator resolves, where erring toward
     // "healthy" produces silence over a degraded array.
     // A pool with no readable status is not healthy either, whatever the flag.
-    const poolStatus = safeOrUnknown(p.status, safe, 64);
+    const poolStatus = safeOrUnknown(p.status, safe, MAX_RAW_FIELD_CHARS);
     const healthy = p.healthy === true && poolStatus !== "UNKNOWN";
     if (!healthy) poolsUnhealthy++;
-    const poolName = safeOrUnknown(p.name, safe, 128);
+    const poolName = safeOrUnknown(p.name, safe, MAX_RAW_FIELD_CHARS);
     const poolIdentity = identityParts(["name", p.name], ["id", p.id]);
     const name = await instanceName(
       "pool",
@@ -2365,7 +2360,7 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
           ? Math.round((allocated / size) * 1000) / 10
           : 0,
         // Missing fragmentation is unknown; malformed values still throw.
-        fragmentationPercent: parsePercent(p.fragmentation ?? null, safe),
+        fragmentationPercent: parsePercent(p.fragmentation ?? null),
         capacityKnown,
       },
       tags: {
@@ -2392,7 +2387,7 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
       ? undefined
       : d.pool === null
       ? null
-      : safe(d.pool, 128) || undefined;
+      : safe(d.pool, MAX_RAW_FIELD_CHARS) || undefined;
     const poolKnown = normalizedPool !== undefined;
     const rawId = firstNonBlankIdentity(
       ["identifier", d.identifier],
@@ -2410,11 +2405,11 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
       name,
       fields: {
         generationId,
-        name: safeOrUnknown(d.devname, safe, 128),
-        serial: safeOrUnknown(d.serial, safe, 128),
-        model: safeOrUnknown(d.model, safe, 128),
+        name: safeOrUnknown(d.devname, safe, MAX_RAW_FIELD_CHARS),
+        serial: safeOrUnknown(d.serial, safe, MAX_RAW_FIELD_CHARS),
+        model: safeOrUnknown(d.model, safe, MAX_RAW_FIELD_CHARS),
         sizeBytes: sizeKnown ? d.size! : UNKNOWN_NUMBER,
-        type: safeOrUnknown(d.type, safe, 64),
+        type: safeOrUnknown(d.type, safe, MAX_RAW_FIELD_CHARS),
         pool: typeof normalizedPool === "string" ? normalizedPool : "",
         sizeKnown,
         poolKnown,
@@ -2426,7 +2421,7 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
           : normalizedPool === null
           ? "none"
           : normalizedPool,
-        type: safeOrUnknown(d.type, safe, 64),
+        type: safeOrUnknown(d.type, safe, MAX_RAW_FIELD_CHARS),
         sizeKnown: String(sizeKnown),
         poolKnown: String(poolKnown),
       },
@@ -2452,8 +2447,8 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
     // accepted rather than thrown on because one uninformative alert must not
     // cost the operator their pool health and certificate expiry, which came
     // off the same connection and are fine.
-    const klass = a.klass == null ? "" : safe(a.klass, 128);
-    const level = a.level == null ? "" : safe(a.level, 64);
+    const klass = a.klass == null ? "" : safe(a.klass, MAX_RAW_FIELD_CHARS);
+    const level = a.level == null ? "" : safe(a.level, MAX_RAW_FIELD_CHARS);
     const formatted = a.formatted == null
       ? ""
       : safe(a.formatted, MAX_STORED_REMOTE_CHARS);
@@ -2476,7 +2471,7 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
       name,
       fields: {
         generationId,
-        id: safe(rawId.value, 128),
+        id: safe(rawId.value, MAX_RAW_FIELD_CHARS),
         klass: klass || "UNKNOWN",
         level: level || "UNKNOWN",
         // The one stored field that is entirely remote prose. Kept in full
@@ -2522,7 +2517,7 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
     // Parse both aliases. A null/blank `until` must not mask a valid
     // `not_after`, and two different valid values are contract drift rather
     // than a choice this model is entitled to make.
-    const notAfter = resolveCertificateExpiry(c.until, c.not_after, safe);
+    const notAfter = resolveCertificateExpiry(c.until, c.not_after);
     const days = notAfter === null ? Number.NaN : daysUntil(notAfter);
     const isExpired = Number.isFinite(days) && days < 0;
     const soon = Number.isFinite(days) && days >= 0 && days <= g.certWarnDays;
@@ -2562,8 +2557,8 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
       name,
       fields: {
         generationId,
-        name: safeOrUnknown(c.name, safe, 128),
-        commonName: safeOrUnknown(commonName?.value, safe, 253),
+        name: safeOrUnknown(c.name, safe, MAX_RAW_FIELD_CHARS),
+        commonName: safeOrUnknown(commonName?.value, safe, MAX_RAW_FIELD_CHARS),
         notAfter: notAfter ?? "",
         daysRemaining: Number.isFinite(days) ? days : -9999,
         expiryKnown: Number.isFinite(days),
@@ -2799,13 +2794,16 @@ async function readChecked<T>(
       ok: false,
       error: e instanceof RpcFailure && e.methodNotFound
         ? "this TrueNAS release does not have the method"
-        : safe((e as Error).message),
+        : safe((e as Error).message, MAX_RAW_FIELD_CHARS),
     };
   }
   const r = schema.safeParse(raw);
   if (r.success) return { ok: true, data: r.data };
   // The path names the field that changed; the remote value stays out.
-  const path = safe(r.error.issues[0]?.path.join(".") || "(top level)", 64);
+  const path = safe(
+    r.error.issues[0]?.path.join(".") || "(top level)",
+    MAX_RAW_FIELD_CHARS,
+  );
   return { ok: false, error: `unexpected result shape at ${path}` };
 }
 
@@ -3295,7 +3293,13 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
     kind: z.infer<typeof UnmanagedFindingSchema>["kind"],
     name: string,
     detail: string,
-  ) => findings.push({ kind, name: safe(name), detail: safe(detail) });
+  ) =>
+    findings.push({
+      kind,
+      // Not cut: a finding must name its item in full. The inputs are bounded.
+      name: safe(name, MAX_RAW_FIELD_CHARS),
+      detail: safe(detail, MAX_STORED_REMOTE_CHARS),
+    });
   // A failed call or an unexpected shape is a finding, never a silent pass.
   const read = async <T>(
     label: string,
@@ -3502,7 +3506,7 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
     clean: findings.length === 0,
     findingCount: findings.length,
     findings,
-    apps: apps.map((name) => safe(name)),
+    apps: apps.map((name) => safe(name, MAX_RAW_FIELD_CHARS)),
     checked,
     skipped,
     limits: SWEEP_LIMITS,

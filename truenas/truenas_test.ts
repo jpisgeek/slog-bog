@@ -1200,7 +1200,7 @@ Deno.test("the hint is scoped to auth: a later RPC failure does not claim it", a
     },
   );
   assertEquals(err !== null, true);
-  assertEquals(err!.message.includes("pool is busy"), true);
+  assertEquals(err!.message.includes("pool is busy"), false);
   assertEquals(err!.message.includes(String(remoteCode)), true);
   assertEquals(err!.message.includes("auth.login_ex"), false);
 });
@@ -1307,9 +1307,9 @@ Deno.test("an oversized RPC error message is bounded the same way", async () => 
   // Same class, second instance: remote free text on the RPC error branch.
   assertEquals(err !== null, true);
   assertEquals(err!.message.length < 500, true);
-  assertEquals(err!.message.includes("truncated"), true);
+  assertEquals(err!.message.includes("yyy"), false);
   assertEquals(
-    err!.message.startsWith("TrueNAS RPC pool.query failed (code 11):"),
+    err!.message.startsWith("TrueNAS RPC pool.query failed (code 11);"),
     true,
   );
   assertEquals(err!.message.includes("11"), true);
@@ -1496,7 +1496,7 @@ Deno.test("control and bidi characters in an RPC error never reach the thrown me
   // what a human reads. Bounding the text addressed neither.
   assertEquals(CONTROL_RE.test(err!.message), false);
   assertEquals(INVISIBLE_RE.test(err!.message), false);
-  assertEquals(err!.message.includes("middle"), true);
+  assertEquals(err!.message.includes("pwned"), false);
 });
 
 Deno.test("stored alert text is screened and bounded, not stored as the box wrote it", async () => {
@@ -1581,7 +1581,7 @@ const safeForTest = (v: unknown, max?: number) =>
   __testOnly.safeRemoteText(v, TEST_KEY, max);
 
 Deno.test("classifyFrame refuses every frame shape the old cast accepted", () => {
-  const c = (raw: unknown) => __testOnly.classifyFrame(raw, safeForTest);
+  const c = (raw: unknown) => __testOnly.classifyFrame(raw);
   // `msg.id` on null threw a TypeError inside ws.onmessage, which sits in no
   // try/catch and is attached to no promise.
   assertEquals(c(null).kind, "invalid");
@@ -2023,7 +2023,7 @@ Deno.test("an unreadable certificate expiry throws instead of looking like a CSR
 });
 
 Deno.test("the certificate date shapes TrueNAS actually sends still parse", () => {
-  const t = (v: unknown) => __testOnly.toIsoOrNull(v, safeForTest);
+  const t = (v: unknown) => __testOnly.toIsoOrNull(v);
   assertEquals(t("2099-01-01T00:00:00Z"), "2099-01-01T00:00:00.000Z");
   assertEquals(t({ $date: 4070908800000 }), "2099-01-01T00:00:00.000Z");
   assertEquals(
@@ -3550,7 +3550,7 @@ Deno.test("a response without jsonrpc 2.0 is refused before records are written"
 });
 
 Deno.test("JSON-RPC notifications and errors are validated as distinct variants", () => {
-  const classify = (raw: unknown) => __testOnly.classifyFrame(raw, safeForTest);
+  const classify = (raw: unknown) => __testOnly.classifyFrame(raw);
   assertEquals(classify({ id: 1, result: [] }).kind, "invalid");
   assertEquals(
     classify({ jsonrpc: "2.0", result: [] }).kind,
@@ -4516,4 +4516,89 @@ Deno.test("unmanagedSweep: an approved tag does not hide another repository on t
     );
     assertEquals(data.clean, false);
   }
+});
+
+Deno.test("no error quotes a remote value, so a part of the key cannot escape", async () => {
+  const part = TEST_KEY.slice(0, 20);
+  for (
+    const over of [
+      { "pool.query": rpcError(-32001, `denied ${part}`) },
+      { "pool.query": part },
+      {
+        "pool.query": rawFrame((id) => ({
+          jsonrpc: "2.0",
+          id,
+          error: { code: part, message: "x" },
+        })),
+      },
+      { "pool.query": rawFrame((id) => ({ jsonrpc: part, id, result: [] })) },
+      { "pool.query": rawFrame(() => ({ jsonrpc: "2.0", id: part })) },
+      {
+        "pool.query": [{
+          name: "tank",
+          status: "ONLINE",
+          healthy: true,
+          fragmentation: part,
+        }],
+      },
+      { "certificate.query": [{ id: 1, name: "c", until: part }] },
+    ]
+  ) {
+    const err = await withFakeWs(
+      () =>
+        model.methods.discover.execute({}, ctxFor({ ...OK, timeoutSec: 2 }))
+          .then(() => null, (e: Error) => e),
+      { responder: respondWith(over) },
+    );
+    assertEquals(err !== null, true);
+    assertEquals(err!.message.includes(part), false, err!.message);
+    assertEquals(err!.message.includes("timed out"), false);
+  }
+  const data = await recordOf(
+    "inspectNetwork",
+    {},
+    fullWith({ "vm.query": rpcError(-32001, `denied ${part}`) }),
+  );
+  assertEquals(JSON.stringify(data).includes(part), false);
+});
+
+Deno.test("stored names are never cut", async () => {
+  const long = "n".repeat(1_000);
+  const rec = recorder();
+  await withFakeWs(
+    () => model.methods.discover.execute({}, ctxFor(OK, { recorder: rec })),
+    {
+      responder: respondWith({
+        "pool.query": [{ name: long, id: 1, status: "ONLINE", healthy: true }],
+        "alert.list": [{
+          uuid: "u",
+          klass: long,
+          level: long,
+          formatted: "f",
+          dismissed: false,
+        }],
+        "certificate.query": [{ id: 1, name: long, common: long, until: null }],
+      }),
+    },
+  );
+  const of = (type: string) => rec.written.find((w) => w.type === type)!.data;
+  assertEquals(of("pool").name, long);
+  assertEquals([of("alert").klass, of("alert").level], [long, long]);
+  assertEquals(
+    [of("certificate").name, of("certificate").commonName],
+    [long, long],
+  );
+  const sweep = await recordOf(
+    "unmanagedSweep",
+    SWEEP_ALL,
+    fullWith({
+      "docker.network.query": [{
+        name: long,
+        labels: { "com.docker.compose.project": long },
+      }],
+    }),
+  );
+  assertEquals(sweep.findings[0].name, long);
+  assertEquals(sweep.findings[0].detail.includes(long), true);
+  assertEquals(JSON.stringify(sweep).includes("truncated"), false);
 });

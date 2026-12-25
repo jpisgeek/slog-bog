@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/truenas",
+  "version": "2026.12.25.1",
+  "reviewedAt": "2026-12-25T19:10:34Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:1848 can expose an API key fragment in remote error prose; truenas/truenas.ts:2457 stores alert prose that may contain other credentials."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:1848 includes remote error prose that may contain an API key fragment."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:1848 surfaces partially redacted remote error text."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "issue",
+      "note": "truenas/README.md:120 states auth.login_ex has unit coverage only."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The extension exposes read methods and datastore writes; it does not manage TrueNAS objects."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:537 permits an unpinned destination by documented choice."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "data-access",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:3298 stores capped finding text without a truncation marker."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "issue",
+      "note": "truenas/README.md:120 states the newer login path has not been run against a real host."
+    }
+  ]
+}
