@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/truenas",
+  "version": "2026.12.25.1",
+  "reviewedAt": "2026-12-25T19:17:43Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:3319 stores unscreened read labels that can contain the API key."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "error-handling",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:3322 can accept a failed read while the sweep reports clean; skipped records the exception."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "issue",
+      "note": "truenas/README.md:120 states auth.login_ex has unit coverage only."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:3255 retains arbitrary Docker label values without validation."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:3255 uses z.unknown() for Docker label values."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The extension provides read-only inventory methods."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:537 makes destination pinning optional by documented design."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "data-access",
+      "verdict": "issue",
+      "note": "truenas/truenas.ts:3319 can persist an unscreened configured path in checked."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "issue",
+      "note": "truenas/README.md:120 states the replacement login method has not been tested live."
+    }
+  ]
+}
