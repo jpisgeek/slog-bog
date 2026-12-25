@@ -337,16 +337,16 @@ awk '
 # a block (review/secrets-security-pass.md, "Update rule"). The live source comes
 # from the registry. If it is not available, the full rule applies. Line 1 of
 # each verdict names its rule; a verdict without that line used the full rule.
-rule_of() { sed -n '1s/^review-rule: update of live version \([0-9.]*\)$/\1/p' "$1"; }
-# rule_holds <verdict>: a PASS under the update rule is good only while that
-# version is live.
+# rule_holds <verdict>: the line and the findings agree, and a PASS under the
+# update rule is good only while that version is live.
 rule_holds() {
-  local live now
-  live="$(rule_of "$1")"
-  [ -n "$live" ] || return 0
+  local used now
+  used="$(python3 scripts/release-rules.py rule "$1")" ||
+    { echo "REFUSING: cannot trust the rule of this verdict. Delete it to review again: rm $1" >&2; return 1; }
+  [ "$used" = "full" ] && return 0
   now="$(registry_state)" || now="unknown"
-  [ "$now" = "live $live" ] && return 0
-  echo "REFUSING: this PASS is for an update of live version $live, and the registry state is now: $now." >&2
+  [ "$now" = "live ${used#update }" ] && return 0
+  echo "REFUSING: this PASS is for an update of live version ${used#update }, and the registry state is now: $now." >&2
   echo "Delete the verdict to review again: rm $1" >&2
   return 1
 }
@@ -377,24 +377,28 @@ else
     fi
   fi
   echo "review rule: $rule"
+  # A random key in each border line, so no file can end its own block or add a
+  # false one.
+  key="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+  [ ${#key} -eq 32 ] || { rm -f "$skeleton"; echo "cannot make a border key" >&2; exit 1; }
   prompt="$(mktemp)"
   {
     cat review/secrets-security-pass.md
-    printf '\n\n# INPUT\nextension: %s\nversion: %s\ncontent-hash: %s\ndate: %s\nreview-rule: %s\n\n' \
-      "$name" "$version" "$hash" "$(date +%F)" "$rule"
+    printf '\n\n# INPUT\nextension: %s\nversion: %s\ncontent-hash: %s\ndate: %s\nreview-rule: %s\nborder-key: %s\n\n' \
+      "$name" "$version" "$hash" "$(date +%F)" "$rule" "$key"
     for f in "${review_files[@]}"; do
-      printf '=== FILE: %s ===\n' "$f"; cat "$leakdir/$f"; printf '\n=== END FILE ===\n\n'
+      printf '=== %s FILE: %s ===\n' "$key" "$f"; cat "$leakdir/$f"; printf '\n=== %s END FILE ===\n\n' "$key"
     done
     if [ -n "$binaries" ]; then
-      printf '=== BINARY INVENTORY (bytes not sent; each is byte-identical to the named file of a dependency at its bun.lock version; all are in the content hash) ===\n%s\n=== END BINARY INVENTORY ===\n\n' "$binaries"
+      printf '=== %s BINARY INVENTORY (bytes not sent; each is byte-identical to the named file of a dependency at its bun.lock version; all are in the content hash) ===\n%s\n=== %s END BINARY INVENTORY ===\n\n' "$key" "$binaries" "$key"
     fi
     if [ -n "$live_source" ]; then
       ( cd "$live_source" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
-          printf '=== LIVE FILE: %s ===\n' "${f#./}"; cat "$f"; printf '\n=== END LIVE FILE ===\n\n'
+          printf '=== %s LIVE FILE: %s ===\n' "$key" "${f#./}"; cat "$f"; printf '\n=== %s END LIVE FILE ===\n\n' "$key"
         done )
     fi
     if [ -n "$report_path" ]; then
-      printf '=== ADVERSARIAL SKELETON ===\n'; cat "$skeleton"; printf '\n=== END ADVERSARIAL SKELETON ===\n'
+      printf '=== %s ADVERSARIAL SKELETON ===\n' "$key"; cat "$skeleton"; printf '\n=== %s END ADVERSARIAL SKELETON ===\n' "$key"
     fi
   } > "$prompt"
   # The verdict is filed under $hash, so the prompt must hold exactly those
@@ -411,9 +415,14 @@ else
   codex exec --model "$model" -c daybreak=true --cd "$root" -o "$verdict.tmp" - < "$prompt" >/dev/null
   rm -f "$prompt"
   [ -s "$verdict.tmp" ] || { rm -f "$verdict.tmp" "$skeleton"; echo "review produced no output" >&2; exit 1; }
-  { printf 'review-rule: %s\n' "$rule"; cat "$verdict.tmp"; } > "$verdict.part" && mv "$verdict.part" "$verdict.tmp"
+  # Separate commands: set -e does not stop a failure on the left of &&.
+  printf 'review-rule: %s\n' "$rule" > "$verdict.part"
+  cat "$verdict.tmp" >> "$verdict.part"
+  mv "$verdict.part" "$verdict.tmp"
+  [ "$(head -n 1 "$verdict.tmp")" = "review-rule: $rule" ] ||
+    { rm -f "$verdict.tmp" "$skeleton"; echo "cannot write the rule line of the verdict" >&2; exit 1; }
   old_faults="$(python3 scripts/release-rules.py old-faults "$verdict.tmp" ${live_source:+"$live_source"})" ||
-    { rm -f "$verdict.tmp" "$skeleton"; echo "REFUSING: the review used old-fault wrongly. Rerun." >&2; exit 1; }
+    { rm -f "$verdict.tmp" "$skeleton"; echo "REFUSING: the findings of this review are not usable (see above). Rerun." >&2; exit 1; }
   if [ -n "$report_path" ]; then
     mkdir -p "$(dirname "$report_path")"
     # The report is the last ```json block of the review. It must match the

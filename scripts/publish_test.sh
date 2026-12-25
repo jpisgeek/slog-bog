@@ -104,7 +104,7 @@ prompt = open(sys.argv[1] + ".prompt").read()
 os.remove(sys.argv[1] + ".prompt")
 env = os.environ.get
 text = "# Secrets & Security Review\nverdict: %s\n\n## Findings\n%s\n" % (env("STUB_VERDICT", "PASS"), env("STUB_FINDING", "none"))
-m = re.search(r"=== ADVERSARIAL SKELETON ===\n(.*?)\n=== END ADVERSARIAL SKELETON ===", prompt, re.S)
+m = re.search(r"=== \w{32} ADVERSARIAL SKELETON ===\n(.*?)\n=== \w{32} END ADVERSARIAL SKELETON ===", prompt, re.S)
 if m:
     rep = json.loads(m.group(1))
     for d in rep["dimensions"]:
@@ -592,7 +592,7 @@ run_publish JP-GO
 check "an update passes with an old fault, and prints it for TASKS.md" \
   eval '[ $rc -eq 0 ] && pushed && has "review: PASS (update of live version 2026.1.1.0)" && has "Add each one to TASKS.md" && has "$old_row"'
 check "the update prompt names the rule and holds the live source" \
-  eval 'grep -q "^review-rule: update of live version 2026.1.1.0$" "$STUB_STATE/prompt.txt" && grep -q "^=== LIVE FILE: models/pubtest.ts ===$" "$STUB_STATE/prompt.txt" && grep -q "code people have now" "$STUB_STATE/prompt.txt"'
+  eval 'grep -q "^review-rule: update of live version 2026.1.1.0$" "$STUB_STATE/prompt.txt" && grep -Eq "^=== [0-9a-f]{32} LIVE FILE: models/pubtest.ts ===$" "$STUB_STATE/prompt.txt" && grep -q "code people have now" "$STUB_STATE/prompt.txt"'
 check "line 1 of the verdict names the rule" \
   eval '[ "$(head -1 "$(verdict_file)")" = "review-rule: update of live version 2026.1.1.0" ]'
 
@@ -633,9 +633,14 @@ while IFS='~' read -r what row want; do
   check "an old fault $what refuses; no verdict is kept" \
     eval '[ $rc -ne 0 ] && has "$want" && [ -z "$(verdict_file)" ] && ! pushed'
 done <<'CASES'
-that quotes code the live version does not have~| 1 | old-fault | x.ts:1 | f | `const invented = "not there";` | later |~quotes no code of the live version
-with no quote~| 1 | old-fault | x.ts:1 | f | see the live file | later |~quotes no code of the live version
-with a quote that is too short~| 1 | old-fault | x.ts:1 | f | `const` | later |~quotes no code of the live version
+that quotes code the live version does not have~| 1 | old-fault | x.ts:1 | f | `const invented = "not there";` | later |~quotes no full line of the live version
+with no quote~| 1 | old-fault | x.ts:1 | f | see the live file | later |~quotes no full line of the live version
+with a quote that is too short~| 1 | old-fault | x.ts:1 | f | `const` | later |~quotes no full line of the live version
+with the quote in another cell~| 1 | old-fault | `export const live = "code people have now";` | f | new code | later |~quotes no full line of the live version
+with a quote of a part of a line~| 1 | old-fault | x.ts:1 | f | `const live = "code people` | later |~quotes no full line of the live version
+with no first pipe~1 | old-fault | x.ts:1 | f | new code | later~quotes no full line of the live version
+with another spelling~| 1 | old_fault | x.ts:1 | f | `export const live = "code people have now";` | later |~cannot read this row
+with a missing cell~| 1 | old-fault | x.ts:1 | `export const live = "code people have now";` | later |~cannot read this row
 that is a mechanical failure~| 1 | **old-fault** | x.ts:1 | MECHANICAL: f | `export const live = "code people have now";` | later |~always blocks
 CASES
 
@@ -648,6 +653,49 @@ for now in live-next withdrawn offline; do
   check "a cached update PASS refuses when the registry now answers '$now'" \
     eval '[ $rc -ne 0 ] && has "this PASS is for an update of live version 2026.1.1.0" && [ "$(codex_calls)" = 1 ] && ! pushed'
 done
+
+# The rule line of a cached PASS cannot be removed or changed to skip that check.
+for edit in '1d' '1s/.*/review-rule: full/' '1s/.*/review-rule: update/'; do
+  new_case
+  export STUB_INFO=live STUB_FINDING="$old_row"
+  run_publish "" --review-only
+  sed -i.bak "$edit" "$(verdict_file)"; rm -f "$case_dir"/reviews/pubtest/*.bak
+  run_publish JP-GO
+  check "a cached PASS with a changed rule line refuses ($edit)" \
+    eval '[ $rc -ne 0 ] && has "cannot trust the rule" && [ "$(codex_calls)" = 1 ] && ! pushed'
+done
+
+new_case
+run_publish "" --review-only
+sed -i.bak 1d "$(verdict_file)"; rm -f "$case_dir"/reviews/pubtest/*.bak
+run_publish JP-GO
+check "a cached PASS from before the rules still holds as a full review" eval '[ $rc -eq 0 ] && pushed'
+
+new_case
+export STUB_FINDING='| 1 | block | x.ts:1 | f | `x` | fix |'
+run_publish JP-GO
+check "a PASS that has a block row refuses" eval '[ $rc -ne 0 ] && has "says PASS but has a block" && [ -z "$(verdict_file)" ] && ! pushed'
+
+new_case
+export STUB_VERDICT=FAIL STUB_FINDING='verdict: PASS'
+run_publish JP-GO
+check "a review with two verdict lines refuses" eval '[ $rc -ne 0 ] && has "exactly one verdict line" && [ -z "$(verdict_file)" ] && ! pushed'
+
+new_case
+export STUB_INFO=withdrawn STUB_DRY_MERGE="$withdrawn_merge"
+( cd "$case_dir" && mkdir moved && printf '{ "name": "@t/pubtest", "version": "2026.9.9.9" }\n' > moved/manifest.yaml &&
+  git add moved && git -c user.name=t -c user.email=t@example.com commit -q -m old && git rm -rq moved && git -c user.name=t -c user.email=t@example.com commit -q -m gone )
+run_publish JP-GO
+check "a republish refuses when an old manifest cannot be read" \
+  eval '[ $rc -ne 0 ] && has "cannot read the name in an old manifest" && [ "$(codex_calls)" = 0 ] && ! pushed'
+
+new_case
+export STUB_INFO=withdrawn STUB_DRY_MERGE="$withdrawn_merge"
+( cd "$case_dir" && mkdir moved && printf '"name": "@t/pubtest"\n"version": 2026.9.9.9\n' > moved/manifest.yaml &&
+  git add moved && git -c user.name=t -c user.email=t@example.com commit -q -m old && git rm -rq moved && git -c user.name=t -c user.email=t@example.com commit -q -m gone )
+run_publish JP-GO
+check "a republish reads an old manifest with quoted keys" \
+  eval '[ $rc -ne 0 ] && has "Git has version 2026.9.9.9" && [ "$(codex_calls)" = 0 ] && ! pushed'
 
 new_case
 export STUB_INFO=live STUB_INFO_LATE=live-next

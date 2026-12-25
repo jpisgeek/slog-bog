@@ -14,8 +14,11 @@
       Pull the live version from the registry into the folder, check it, and
       print the folder that holds its files. Exit 1 if anything is not as expected.
   release-rules.py old-faults <verdict file> [<live source folder>]
-      Check and print the old-fault rows of a review. Without the folder the
-      full rule applies, and one such row exits 1.
+      Check the findings table of a new review and print its old-fault rows.
+      Without the folder the full rule applies, and one such row exits 1.
+  release-rules.py rule <verdict file>
+      Print the rule of a stored verdict: "full" or "update <live version>".
+      Exit 1 if its first line and its findings do not agree.
 """
 import datetime
 import json
@@ -40,8 +43,9 @@ def number(version):
 
 
 def when(text):
+    whole = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z", text) if isinstance(text, str) else None
     try:
-        time = datetime.datetime.strptime(text.split(".")[0].rstrip("Z"), "%Y-%m-%dT%H:%M:%S")
+        time = datetime.datetime.strptime(whole.group(1), "%Y-%m-%dT%H:%M:%S")
     except (AttributeError, ValueError):
         stop("cannot read the time %r" % (text,))
     return time.replace(tzinfo=datetime.timezone.utc).timestamp()
@@ -72,7 +76,7 @@ def state(package):
 
 
 def manifest_field(text, field):
-    found = re.search(r"^%s:[ \t]*[\"']?([^\"'\s#]+)" % field, text, re.M)
+    found = re.search(r"^[\"']?%s[\"']?[ \t]*:[ \t]*[\"']?([^\"'\s#,}]+)" % field, text, re.M)
     return found.group(1) if found else None
 
 
@@ -100,7 +104,10 @@ def republish(package, version, withdrawn):
                 first[blob] = min(time, first.get(blob, time))
     for blob, time in first.items():
         text = git("cat-file", "blob", blob).decode(errors="replace")
-        if manifest_field(text, "name") != package:
+        name = manifest_field(text, "name")
+        if name is None and package in text:
+            stop("cannot read the name in an old manifest that mentions %s (blob %s)" % (package, blob[:12]))
+        if name != package:
             continue
         old = manifest_field(text, "version")
         if old is None:
@@ -163,21 +170,72 @@ def read_source(source):
     return {path: files[path] for path in sorted(files)}
 
 
-def old_faults(verdict, source=None):
-    squeeze = lambda text: re.sub(r"\s+", " ", text).strip()
+SEVERITIES = ("block", "follow-up", "note", "operator-decision", "old-fault")
+OLD_FAULT = re.compile(r"old[\s_-]*fault", re.I)
+
+
+def findings(verdict):
+    """The rows of the findings table, as lists of 6 cells. A row that cannot be read stops."""
     with open(verdict, encoding="utf-8") as f:
-        rows = [line.strip() for line in f
-                if re.match(r"\s*\|[^|]*\|[\s*`]*old[- ]fault[\s*`]*\|", line, re.I)]
+        text = f.read()
+    if len(re.findall(r"^\s*[*_]*verdict[*_]*\s*:", text, re.M | re.I)) != 1:
+        stop("the review must have exactly one verdict line")
+    part = re.search(r"^## Findings[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if not part or len(re.findall(r"^## Findings", text, re.M)) != 1:
+        stop("the review must have exactly one Findings section")
+    rows = []
+    for line in part.group(1).splitlines():
+        if "|" not in line:
+            continue
+        # A pipe inside backticks, or after a backslash, is not a cell border.
+        flat = re.sub(r"`[^`]*`", lambda q: q.group().replace("|", "\0"), line.strip()).replace("\\|", "\0")
+        cells = [cell.replace("\0", "|").strip() for cell in flat.strip("|").split("|")]
+        if all(re.fullmatch(r":?-+:?", cell) for cell in cells):
+            continue
+        if len(cells) > 1 and cells[1].strip("*` ").lower() == "severity":
+            continue
+        if len(cells) != 6 or cells[1].strip("*` ") not in SEVERITIES:
+            stop("cannot read this row of the findings: " + line.strip())
+        cells[1] = cells[1].strip("*` ")
+        rows.append(cells)
+    for line in text.replace(part.group(1), "", 1).splitlines():
+        if "|" in line and OLD_FAULT.search(line):
+            stop("an old-fault is outside the Findings section: " + line.strip())
+    if re.search(r"^verdict:\s*PASS\s*$", text, re.M) and any(row[1] == "block" for row in rows):
+        stop("the review says PASS but has a block")
+    return rows
+
+
+def old_faults(verdict, source=None):
+    rows = [row for row in findings(verdict) if row[1] == "old-fault"]
     if rows and source is None:
         stop("the review used old-fault, but the full rule applies")
-    live = [squeeze(text) for text in read_source(source).values()] if rows else []
+    squeeze = lambda text: re.sub(r"\s+", " ", text).strip()
+    live = {squeeze(line) for text in (read_source(source).values() if rows else ())
+            for line in text.splitlines()}
     for row in rows:
-        if "MECHANICAL:" in row:
-            stop("a MECHANICAL failure always blocks, it cannot be an old fault: " + row)
-        quotes = [squeeze(q.replace("\\|", "|")) for q in re.findall(r"`([^`]+)`", row)]
-        if not any(len(q) >= 12 and any(q in text for text in live) for q in quotes):
-            stop("an old-fault row quotes no code of the live version: " + row)
-    return rows
+        if "MECHANICAL:" in " ".join(row):
+            stop("a MECHANICAL failure always blocks, it cannot be an old fault: " + row[3])
+        quotes = [squeeze(q) for q in re.findall(r"`([^`]+)`", row[4])]
+        if not any(len(q) >= 12 and q in live for q in quotes):
+            stop("the evidence of an old-fault quotes no full line of the live version: " + row[3])
+    return ["| " + " | ".join(row) + " |" for row in rows]
+
+
+def rule(verdict):
+    with open(verdict, encoding="utf-8") as f:
+        text = f.read()
+    first = text.split("\n", 1)[0]
+    update = re.fullmatch(r"review-rule: update of live version (\d+(?:\.\d+)*)", first)
+    if update:
+        findings(verdict)
+        return "update " + update.group(1)
+    if first == "review-rule: full":
+        old_faults(verdict)
+    elif re.search(r"review-rule", text, re.I) or OLD_FAULT.search(text):
+        stop("the verdict does not name its rule on line 1")
+    # Else a verdict from before 2026-12-25. Those all used the full rule.
+    return "full"
 
 
 def main(args):
@@ -190,6 +248,8 @@ def main(args):
     elif args[:1] == ["old-faults"] and len(args) in (2, 3):
         for row in old_faults(*args[1:]):
             print(row)
+    elif args[:1] == ["rule"] and len(args) == 2:
+        print(rule(args[1]))
     else:
         sys.exit(__doc__)
 
