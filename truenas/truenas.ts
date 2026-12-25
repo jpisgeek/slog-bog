@@ -2974,13 +2974,20 @@ const NetworkSchema = z.object({
   })).nullable(),
 });
 
-/** Screen every string of a planned record. JSON structure is unchanged. */
-function screenDeep(value: unknown, safe: Safe): unknown {
-  if (typeof value === "string") return safe(value, MAX_RAW_FIELD_CHARS);
-  if (Array.isArray(value)) return value.map((v) => screenDeep(v, safe));
+/**
+ * Screen every string of a planned record. JSON structure is unchanged.
+ * `max` is over the longest string the record can hold, so nothing is cut.
+ */
+function screenDeep(
+  value: unknown,
+  safe: Safe,
+  max = MAX_RAW_FIELD_CHARS,
+): unknown {
+  if (typeof value === "string") return safe(value, max);
+  if (Array.isArray(value)) return value.map((v) => screenDeep(v, safe, max));
   if (value !== null && typeof value === "object") {
     return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [k, screenDeep(v, safe)]),
+      Object.entries(value).map(([k, v]) => [k, screenDeep(v, safe, max)]),
     );
   }
   return value;
@@ -3161,7 +3168,7 @@ const UnmanagedSweepArgsSchema = z.object({
   allowedContainers: z.array(z.string()).default([]).describe(
     "Approved TrueNAS container (LXC) names.",
   ),
-  containersRoot: z.string().regex(
+  containersRoot: z.string().max(MAX_RAW_FIELD_CHARS).regex(
     /^\/mnt(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._ -]+)+$/,
   ).optional().describe(
     "Folder that holds one folder per app, e.g. /mnt/<pool>/apps. A folder " +
@@ -3176,7 +3183,7 @@ const UnmanagedSweepArgsSchema = z.object({
     "middlewared",
   ]).describe("Entries allowed in /etc/cron.d."),
   hostUnitDirs: z.record(
-    z.string().regex(/^(?:\.|[A-Za-z0-9@_-][A-Za-z0-9@._-]*)$/),
+    z.string().max(255).regex(/^(?:\.|[A-Za-z0-9@_-][A-Za-z0-9@._-]*)$/),
     z.array(z.string()),
   ).default({}).describe(
     "Map of a folder in /etc/systemd/system (or `.` for that folder itself) " +
@@ -3252,7 +3259,9 @@ const SweepImageSchema = z.object({
 });
 const SweepNetworkSchema = z.object({
   name: SweepText,
-  labels: z.record(z.string(), z.unknown()).nullable(),
+  // Every other label is dropped.
+  labels: z.object({ "com.docker.compose.project": SweepText.optional() })
+    .nullable(),
 });
 const SweepCronSchema = z.object({
   id: z.number().int(),
@@ -3294,13 +3303,7 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
     kind: z.infer<typeof UnmanagedFindingSchema>["kind"],
     name: string,
     detail: string,
-  ) =>
-    findings.push({
-      kind,
-      // Not cut: a finding must name its item in full. The inputs are bounded.
-      name: safe(name, MAX_RAW_FIELD_CHARS),
-      detail: safe(detail, MAX_STORED_REMOTE_CHARS),
-    });
+  ) => findings.push({ kind, name, detail });
   // A failed call or an unexpected shape is a finding, never a silent pass.
   const read = async <T>(
     label: string,
@@ -3340,13 +3343,17 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
     apps = appRows?.map((app) => app.name).sort();
     const usedImages = new Set<string>();
     let appWithoutImages = false;
+    const stopped: string[] = [];
     for (const app of appRows ?? []) {
       const refs = [
         ...(app.active_workloads?.images ?? []),
         ...(app.active_workloads?.container_details ?? []).map((c) => c.image),
       ];
       refs.forEach((r) => usedImages.add(r));
-      if (refs.length === 0) {
+      if (refs.length === 0 && app.state === "STOPPED") {
+        // Normal for a stopped app: a gap in the evidence, not a finding.
+        stopped.push(app.name);
+      } else if (refs.length === 0) {
         appWithoutImages = true;
         add(
           "app-images-unknown",
@@ -3405,6 +3412,7 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
           usedRepos.add(imageRepo(ref));
         }
       }
+      let unjudged = 0;
       for (const img of images) {
         // An image an app references by its exact ID is in use.
         if (usedImages.has(img.id)) continue;
@@ -3416,7 +3424,9 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
           return !usedRepos.has(repo) && !a.allowedImageRepos.includes(repo) &&
             !a.allowedImageRepoPrefixes.some((p) => repo.startsWith(p));
         });
-        if (stray !== undefined) {
+        if (stray !== undefined && stopped.length > 0) {
+          unjudged++;
+        } else if (stray !== undefined) {
           add(
             "image",
             img.repo_tags.includes(stray) ? stray : imageRepo(stray),
@@ -3427,6 +3437,16 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
           );
         }
       }
+      if (unjudged > 0) {
+        skipped.push(`images: ${unjudged} of an unknown repository not judged`);
+      }
+    }
+
+    for (const name of stopped) {
+      skipped.push(
+        `images: app ${name} is stopped and reports no images, so an image ` +
+          "of an unknown repository is not a finding",
+      );
     }
 
     const cron = await read("cronjob.query", SweepCronSchema, "cronjob.query");
@@ -3514,16 +3534,22 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
   } finally {
     session.rpc.close();
   }
-  const data = UnmanagedSweepSchema.parse({
-    observedAt: new Date().toISOString(),
-    clean: findings.length === 0,
-    findingCount: findings.length,
-    findings,
-    apps: apps?.map((name) => safe(name, MAX_RAW_FIELD_CHARS)) ?? null,
-    checked,
-    skipped,
-    limits: SWEEP_LIMITS,
-  });
+  // One screen for the whole record: remote names, and the folder paths from
+  // the arguments that `checked`, `skipped` and `detail` repeat.
+  const data = UnmanagedSweepSchema.parse(screenDeep(
+    {
+      observedAt: new Date().toISOString(),
+      clean: findings.length === 0,
+      findingCount: findings.length,
+      findings,
+      apps: apps ?? null,
+      checked,
+      skipped,
+      limits: SWEEP_LIMITS,
+    },
+    safe,
+    MAX_STORED_REMOTE_CHARS,
+  ));
   throwIfAborted(ctx.signal, "before writing the sweep record");
   if (findings.length > 0) {
     ctx.logger.warning(

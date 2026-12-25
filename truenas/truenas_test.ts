@@ -4646,9 +4646,70 @@ Deno.test("unmanagedSweep: an image finding does not claim more than the apps re
     "unmanagedSweep",
     SWEEP_ALL,
     fullWith({
-      "app.query": [{ name: "web", state: "STOPPED", active_workloads: null }],
+      "app.query": [{ name: "web", state: "CRASHED", active_workloads: null }],
     }),
   );
   const image = data.findings.find((f: { kind: string }) => f.kind === "image");
   assertEquals(image.detail.includes("may use it"), true);
+});
+
+Deno.test("unmanagedSweep: a stopped app is named in skipped, and unknown images are not findings", async () => {
+  const data = await recordOf(
+    "unmanagedSweep",
+    SWEEP_ALL,
+    fullWith({
+      "app.query": [{ name: "web", state: "STOPPED", active_workloads: null }],
+    }),
+  );
+  assertEquals(data.findings, []);
+  assertEquals(
+    data.skipped.some((s: string) => s.includes("app web is stopped")),
+    true,
+  );
+  assertEquals(
+    data.skipped.includes("images: 1 of an unknown repository not judged"),
+    true,
+  );
+});
+
+Deno.test("unmanagedSweep: the key is removed from every stored field, also from argument paths", async () => {
+  const k = TEST_KEY;
+  const path = `/mnt/tank/${k}`;
+  const args = {
+    containersRoot: path,
+    hostUnitDirs: { [k]: [] },
+    acceptedReadFailures: [`filesystem.listdir /etc/systemd/system/${k}`],
+  };
+  const over = {
+    "docker.network.query": [
+      { name: k, labels: { "com.docker.compose.project": k, other: k } },
+      { name: `n${k}`, labels: null },
+    ],
+    "app.image.query": [
+      { id: IMG, repo_tags: [`${k}/x:1`], repo_digests: [] },
+    ],
+    "cronjob.query": [{ id: 1, description: k, user: k, enabled: true }],
+    "initshutdownscript.query": [
+      { id: 1, comment: k, when: k, type: k, enabled: true },
+    ],
+    "container.query": [{ name: k }],
+    [`filesystem.listdir ${path}`]: [{ name: k, type: "DIRECTORY" }],
+    "filesystem.listdir /etc/cron.d": [{ name: k, type: "FILE" }],
+    "filesystem.listdir /var/spool/cron/crontabs": [{ name: k, type: "FILE" }],
+    [`filesystem.listdir /etc/systemd/system/${k}`]: rpcError(-32001, k),
+  };
+  for (const state of ["STOPPED", "CRASHED"]) {
+    const data = await recordOf(
+      "unmanagedSweep",
+      args,
+      fullWith({
+        ...over,
+        "app.query": [{ name: k, state, active_workloads: null }],
+      }),
+    );
+    const stored = JSON.stringify(data);
+    assertEquals(stored.includes(k), false);
+    assertEquals(stored.includes("[REDACTED]"), true);
+    assertEquals(stored.includes("truncated"), false);
+  }
 });

@@ -155,9 +155,11 @@ is a `read-failed` finding, so it cannot pass as clean. To accept one, such as
 `container.query` on a release that does not have it, name it in
 `acceptedReadFailures`. When the app list cannot be read, `apps` is null and the
 checks that need it are skipped, so an installed app is not reported as
-unmanaged. Accepted failures and checks that are off are listed in `skipped`.
-Read `skipped` before you trust `clean`. The sweep lists folder entries and
-never reads a file.
+unmanaged. A stopped app reports no images. While one is stopped, `skipped`
+names it, and an image of an unknown repository is counted there and is not a
+finding. Accepted failures and checks that are off are listed in `skipped`. Read
+`skipped` before you trust `clean`. The sweep lists folder entries and never
+reads a file.
 
 **Dismissed alerts are still reported.** Certificate expiry is computed
 independently of TrueNAS's own alert state. A `CertificateIsExpiring` alert
