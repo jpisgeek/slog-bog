@@ -1380,6 +1380,37 @@ function parsePercent(
   return n;
 }
 
+/** Instance-name prefixes of the records `discover` may delete. */
+const PRUNED_PREFIXES = ["pool-", "disk-", "alert-", "cert-"];
+
+const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+
+/**
+ * True when the text names a day that exists. Date.parse turns 31 February
+ * into a day in March, so its answer alone does not show that the text was a
+ * date. Known forms: ISO 8601, "Thu, 01 Jan 2099 ..." and "Jan  1 ... 2099".
+ */
+function namesRealDay(text: string): boolean {
+  const iso = /^\s*(\d{4})-(\d{2})-(\d{2})(?!\d)/.exec(text);
+  const dayFirst =
+    /^\s*(?:[a-z]+,?\s+)?(\d{1,2})\s+([a-z]{3})[a-z]*\s+(\d{4})(?!\d)/i
+      .exec(text);
+  const monthFirst =
+    /^\s*(?:[a-z]+,?\s+)?([a-z]{3})[a-z]*\s+(\d{1,2}),?\s+(?:[\d:.]+\s+)?(?:[a-z]+\s+)?(\d{4})(?!\d)/i
+      .exec(text);
+  const month = (name: string) => MONTHS.indexOf(name.toLowerCase());
+  const [y, m, d] = iso
+    ? [+iso[1], +iso[2] - 1, +iso[3]]
+    : dayFirst
+    ? [+dayFirst[3], month(dayFirst[2]), +dayFirst[1]]
+    : monthFirst
+    ? [+monthFirst[3], month(monthFirst[1]), +monthFirst[2]]
+    : [0, -1, 0];
+  if (m < 0 || m > 11 || d < 1) return false;
+  // Day 0 of the next month is the last day of this one.
+  return d <= new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+}
+
 function daysUntil(iso: string): number {
   const then = Date.parse(iso);
   if (Number.isNaN(then)) return Number.NaN;
@@ -1421,7 +1452,7 @@ function toIsoOrNull(value: unknown, safe: Safe): string | null {
     if (text.length > MAX_RAW_FIELD_CHARS) throw fail();
     if (text.trim() === "") return null;
     const ms = Date.parse(text);
-    if (Number.isNaN(ms)) throw fail();
+    if (Number.isNaN(ms) || !namesRealDay(text)) throw fail();
     // Date.parse accepts trailing comments and, on V8, even NUL-suffixed
     // text. Store only the date it parsed, never the remote input around it.
     return fromEpoch(ms);
@@ -2305,10 +2336,11 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
     // unreadable health is not a healthy pool, and erring toward "unhealthy"
     // produces a visible alert an operator resolves, where erring toward
     // "healthy" produces silence over a degraded array.
-    const healthy = p.healthy === true;
+    // A pool with no readable status is not healthy either, whatever the flag.
+    const poolStatus = safeOrUnknown(p.status, safe, 64);
+    const healthy = p.healthy === true && poolStatus !== "UNKNOWN";
     if (!healthy) poolsUnhealthy++;
     const poolName = safeOrUnknown(p.name, safe, 128);
-    const poolStatus = safeOrUnknown(p.status, safe, 64);
     const poolIdentity = identityParts(["name", p.name], ["id", p.id]);
     const name = await instanceName(
       "pool",
@@ -2669,6 +2701,9 @@ async function discover(_args: unknown, ctx: DiscoverContext) {
   for (const rec of existing) {
     throwIfAborted(ctx.signal, "while pruning stale resources");
     if (live.has(rec.name)) continue;
+    // `network`, `unmanaged-sweep` and anything else stored for this model
+    // belong to another writer. Only these four kinds come and go here.
+    if (!PRUNED_PREFIXES.some((p) => rec.name.startsWith(p))) continue;
     if (protectedPrefixes.some((p) => rec.name.startsWith(p))) {
       keptStale++;
       continue;
@@ -2794,14 +2829,24 @@ const RawInterfaceSchema = z.object({
   aliases: z.array(RawAliasSchema),
   state: z.object({
     link_state: NetTextOrNull.optional(),
-    aliases: z.array(RawAliasSchema).optional(),
+    // Required: a missing list is not "no active address".
+    aliases: z.array(RawAliasSchema),
   }),
-  // Present only on an interface of the matching type.
+  // Present only on an interface of the matching type, and required there.
   bridge_members: NetTextList.optional(),
   lag_ports: NetTextList.optional(),
   vlan_parent_interface: NetTextOrNull.optional(),
   vlan_tag: z.number().int().nullable().optional(),
-});
+}).refine((i) => i.type !== "BRIDGE" || i.bridge_members !== undefined, {
+  path: ["bridge_members"],
+}).refine((i) => i.type !== "LINK_AGGREGATION" || i.lag_ports !== undefined, {
+  path: ["lag_ports"],
+}).refine(
+  (i) =>
+    i.type !== "VLAN" ||
+    (i.vlan_parent_interface != null && i.vlan_tag != null),
+  { path: ["vlan_parent_interface"] },
+);
 const RawRouteSchema = z.object({
   network: NetText,
   netmask: NetText,
@@ -2860,7 +2905,8 @@ const AliasSchema = z.object({
 });
 const NetworkSchema = z.object({
   observedAt: z.string(),
-  /** False when any read failed. The matching fields are then null. */
+  /** False when any read failed, or an app that is not stopped reports no
+   * workloads. The matching fields are then null. */
   complete: z.boolean(),
   unavailable: z.array(z.object({ read: z.string(), error: z.string() })),
   /** Network changes that are saved but not applied. */
@@ -2926,7 +2972,7 @@ const NetworkSchema = z.object({
       hostPort: z.number(),
       containerPort: z.number(),
       protocol: z.string(),
-    })),
+    })).nullable(),
   })).nullable(),
 });
 
@@ -2984,6 +3030,16 @@ async function inspectNetwork(_args: unknown, ctx: ReadContext) {
     const apps = await read(z.array(RawAppPortsSchema), "app.query", [[], {
       select: ["name", "state", "active_workloads"],
     }]);
+    // A stopped app has no workloads. For any other state, their absence is
+    // missing evidence, not "no published ports".
+    for (const app of apps ?? []) {
+      if (app.active_workloads === null && app.state !== "STOPPED") {
+        unavailable.push({
+          read: "app.query",
+          error: `app ${app.name} (state ${app.state}) reports no workloads`,
+        });
+      }
+    }
     record = {
       observedAt: new Date().toISOString(),
       complete: unavailable.length === 0,
@@ -2998,7 +3054,7 @@ async function inspectNetwork(_args: unknown, ctx: ReadContext) {
         ipv4Dhcp: i.ipv4_dhcp,
         ipv6Auto: i.ipv6_auto,
         configuredAddresses: addresses(i.aliases),
-        activeAddresses: addresses(i.state.aliases ?? []),
+        activeAddresses: addresses(i.state.aliases),
         bridgeMembers: i.bridge_members ?? [],
         lagPorts: i.lag_ports ?? [],
         vlanParent: i.vlan_parent_interface ?? null,
@@ -3045,14 +3101,15 @@ async function inspectNetwork(_args: unknown, ctx: ReadContext) {
       apps: apps?.map((a) => ({
         name: a.name,
         state: a.state,
-        ports: (a.active_workloads?.used_ports ?? []).flatMap((p) =>
-          p.host_ports.map((h) => ({
-            hostIp: h.host_ip,
-            hostPort: h.host_port,
-            containerPort: p.container_port,
-            protocol: p.protocol,
-          }))
-        ),
+        ports: a.active_workloads &&
+          a.active_workloads.used_ports.flatMap((p) =>
+            p.host_ports.map((h) => ({
+              hostIp: h.host_ip,
+              hostPort: h.host_port,
+              containerPort: p.container_port,
+              protocol: p.protocol,
+            }))
+          ),
       })) ?? null,
     };
   } finally {
@@ -3338,17 +3395,18 @@ async function unmanagedSweep(args: unknown, ctx: ReadContext) {
       for (const img of images) {
         // An image an app references by its exact ID is in use.
         if (usedImages.has(img.id)) continue;
-        const repos = [...img.repo_tags, ...img.repo_digests].map(imageRepo);
-        // No tag and no digest: the residue of a rebuild. See SWEEP_LIMITS.
-        if (repos.length === 0) continue;
-        const known = repos.some((r) =>
-          usedRepos.has(r) || a.allowedImageRepos.includes(r) ||
-          a.allowedImageRepoPrefixes.some((p) => r.startsWith(p))
-        );
-        if (!known) {
+        // Every repository the image is tagged for must be known: one approved
+        // tag does not vouch for the others. No tag and no digest is the
+        // residue of a rebuild; see SWEEP_LIMITS.
+        const stray = [...img.repo_tags, ...img.repo_digests].find((ref) => {
+          const repo = imageRepo(ref);
+          return !usedRepos.has(repo) && !a.allowedImageRepos.includes(repo) &&
+            !a.allowedImageRepoPrefixes.some((p) => repo.startsWith(p));
+        });
+        if (stray !== undefined) {
           add(
             "image",
-            img.repo_tags[0] ?? repos[0],
+            img.repo_tags.includes(stray) ? stray : imageRepo(stray),
             `Image ${img.id.slice(7, 19)} is of a repository no TrueNAS app ` +
               `uses`,
           );

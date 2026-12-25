@@ -839,7 +839,9 @@ Deno.test("prune: stale records of a kind that IS reported are still deleted", a
 
 Deno.test("prune: datastore names are deleted exactly but never copied into logs", async () => {
   const rec = recorder();
-  const hostileName = `stale-${TEST_KEY}-${String.fromCharCode(0x1b)}secret`;
+  const hostileName = `alert-stale-${TEST_KEY}-${
+    String.fromCharCode(0x1b)
+  }secret`;
   await withFakeWs(() =>
     model.methods.discover.execute(
       {},
@@ -1979,7 +1981,18 @@ Deno.test("an absent fragmentation is unknown", async () => {
 
 Deno.test("an unreadable certificate expiry throws instead of looking like a CSR", async () => {
   for (
-    const bad of ["not-a-date", true, { weird: 1 }, "2026-13-45T99:99:99Z"]
+    const bad of [
+      "not-a-date",
+      true,
+      { weird: 1 },
+      "2026-13-45T99:99:99Z",
+      // Date.parse moves each of these to March.
+      "2028-02-31T00:00:00Z",
+      "2027-02-29",
+      "Thu, 31 Feb 2028 00:00:00 GMT",
+      "Thu Feb 31 00:00:00 2028",
+      { $date: "2028-02-31T00:00:00Z" },
+    ]
   ) {
     const rec = recorder();
     await withFakeWs(
@@ -2444,7 +2457,11 @@ Deno.test("cancellation during planning aborts before the first datastore write"
     () =>
       model.methods.discover.execute(
         {},
-        ctxFor(OK, { signal: ac.signal, recorder: rec, existing: ["stale"] }),
+        ctxFor(OK, {
+          signal: ac.signal,
+          recorder: rec,
+          existing: ["alert-stale"],
+        }),
       ).then(() => null, (e: Error) => e),
     { responder },
   );
@@ -2460,7 +2477,7 @@ Deno.test("cancellation after the incomplete marker cannot leave a healthy summa
   const ctx = ctxFor(OK, {
     signal: ac.signal,
     recorder: rec,
-    existing: ["stale"],
+    existing: ["alert-stale"],
   });
   const write = ctx.writeResource;
   ctx.writeResource = async (...args: unknown[]) => {
@@ -2489,7 +2506,7 @@ Deno.test("cancellation during prune stops further deletes and withholds summary
   const ctx = ctxFor(OK, {
     signal: ac.signal,
     recorder: rec,
-    existing: ["stale-one", "stale-two"],
+    existing: ["alert-one", "alert-two"],
   });
   const remove = ctx.dataRepository.delete;
   ctx.dataRepository.delete = async (...args: unknown[]) => {
@@ -2505,7 +2522,7 @@ Deno.test("cancellation during prune stops further deletes and withholds summary
   );
   assertEquals(err !== null, true);
   assertEquals(err!.message.includes("aborted"), true);
-  assertEquals(rec.deleted, ["stale-one"]);
+  assertEquals(rec.deleted, ["alert-one"]);
   assertEquals(
     rec.written.some((w) =>
       w.type === "summary" && w.data.generationComplete === false
@@ -2517,7 +2534,7 @@ Deno.test("cancellation during prune stops further deletes and withholds summary
 
 Deno.test("a failed datastore write leaves a linked incomplete generation", async () => {
   const rec = recorder();
-  const ctx = ctxFor(OK, { recorder: rec, existing: ["stale"] });
+  const ctx = ctxFor(OK, { recorder: rec, existing: ["alert-stale"] });
   const write = ctx.writeResource;
   ctx.writeResource = async (...args: unknown[]) => {
     if (args[0] === "pool") throw new Error("simulated datastore failure");
@@ -3735,6 +3752,37 @@ Deno.test("screened-empty system and pool strings use UNKNOWN, never ordinary bl
   assertEquals(pool.tags.status, "UNKNOWN");
   assertEquals(summary.data.hostname, "UNKNOWN");
   assertEquals(summary.data.version, "UNKNOWN");
+  assertEquals(pool.data.healthy, false);
+  assertEquals(summary.data.poolsUnhealthy, 1);
+});
+
+Deno.test("a pool with a null status is not healthy, whatever its flag says", async () => {
+  const rec = recorder();
+  await withFakeWs(
+    () => model.methods.discover.execute({}, ctxFor(OK, { recorder: rec })),
+    {
+      responder: respondWith({
+        "pool.query": [{ name: "tank", id: 1, status: null, healthy: true }],
+      }),
+    },
+  );
+  const pool = rec.written.find((w) => w.type === "pool")!;
+  assertEquals(pool.data.healthy, false);
+  assertEquals(completedSummary(rec).data.poolsUnhealthy, 1);
+});
+
+Deno.test("prune: discover keeps the records of the other methods", async () => {
+  const rec = recorder();
+  await withFakeWs(() =>
+    model.methods.discover.execute(
+      {},
+      ctxFor(OK, {
+        recorder: rec,
+        existing: ["network", "unmanaged-sweep", "report-x", "alert-gone"],
+      }),
+    )
+  );
+  assertEquals(rec.deleted, ["alert-gone"]);
 });
 
 Deno.test("published source and examples contain no internal identifiers", async () => {
@@ -4405,5 +4453,67 @@ Deno.test("unmanagedSweep: folder arguments cannot leave their root", () => {
   assertEquals(parse({ hostUnitDirs: { ".": [] } }), true);
   for (const dir of ["..", "../x", "a/b", ""]) {
     assertEquals(parse({ hostUnitDirs: { [dir]: [] } }), false, dir);
+  }
+});
+
+Deno.test("inspectNetwork: missing evidence is null and incomplete, never an empty list", async () => {
+  // deno-lint-ignore no-explicit-any
+  const [bridge] = fullResponder("interface.query", []) as any[];
+  const { bridge_members: _, ...noMembers } = bridge;
+  for (
+    const [row, path] of [
+      [{ ...bridge, state: {} }, "0.state.aliases"],
+      [noMembers, "0.bridge_members"],
+      [{ ...noMembers, type: "LINK_AGGREGATION" }, "0.lag_ports"],
+      [{ ...noMembers, type: "VLAN" }, "0.vlan_parent_interface"],
+    ]
+  ) {
+    const data = await recordOf(
+      "inspectNetwork",
+      {},
+      fullWith({ "interface.query": [row] }),
+    );
+    assertEquals(data.interfaces, null);
+    assertEquals(data.complete, false);
+    assertEquals(data.unavailable, [{
+      read: "interface.query",
+      error: `unexpected result shape at ${path}`,
+    }]);
+  }
+  for (const [state, complete] of [["RUNNING", false], ["STOPPED", true]]) {
+    const data = await recordOf(
+      "inspectNetwork",
+      {},
+      fullWith({
+        "app.query": [{ name: "web", state, active_workloads: null }],
+      }),
+    );
+    assertEquals(data.apps, [{ name: "web", state, ports: null }]);
+    assertEquals(data.complete, complete);
+    assertEquals(data.unavailable.length, complete ? 0 : 1);
+  }
+});
+
+Deno.test("unmanagedSweep: an approved tag does not hide another repository on the same image", async () => {
+  const id = "sha256:" + "b".repeat(64);
+  for (
+    const [tags, digests, name] of [
+      [["example/web:1", "other/tool:2"], [], "other/tool:2"],
+      [["example/web:1"], ["other/tool@" + id], "other/tool"],
+    ]
+  ) {
+    const data = await recordOf(
+      "unmanagedSweep",
+      SWEEP_ALL,
+      fullWith({
+        "app.image.query": [{ id, repo_tags: tags, repo_digests: digests }],
+      }),
+    );
+    assertEquals(
+      // deno-lint-ignore no-explicit-any
+      data.findings.map((f: any) => [f.kind, f.name]),
+      [["image", name]],
+    );
+    assertEquals(data.clean, false);
   }
 });

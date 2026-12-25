@@ -136,18 +136,19 @@ permission.
 **`inspectNetwork`: a failed read is null, not empty.** Each read stands alone.
 When one fails, or its answer does not have the expected shape, its field is
 `null`, `unavailable` names the read and the reason, and `complete` is false.
-Gate on `complete`. An empty `sshInterfaces`, `smbAddresses` or `nfsAddresses`
-list means the service listens on every address.
+The same applies to `ports` of an app that is not stopped but reports no
+workloads. Gate on `complete`. An empty `sshInterfaces`, `smbAddresses` or
+`nfsAddresses` list means the service listens on every address.
 
 **`unmanagedSweep`: what it can see.** The TrueNAS API has no method that lists
 every Docker container. The sweep reads the traces that a hand-run service
 leaves: Compose networks whose project is not an installed app, other Docker
-networks, and images from a repository no app uses. It also lists cron jobs,
-init scripts, TrueNAS containers, `/etc/cron.d`, user crontabs, and, when you
-name them, app folders and systemd folders. Anything not in your allowlist
-arguments is a finding. A container that runs an image some app also uses, on
-the default bridge network, leaves no trace; the record's `limits` field repeats
-this.
+networks, and images with a tag or digest from a repository no app uses. It also
+lists cron jobs, init scripts, TrueNAS containers, `/etc/cron.d`, user crontabs,
+and, when you name them, app folders and systemd folders. Anything not in your
+allowlist arguments is a finding. A container that runs an image some app also
+uses, on the default bridge network, leaves no trace; the record's `limits`
+field repeats this.
 
 **`unmanagedSweep`: `clean` is only about what was checked.** A read that fails
 is a `read-failed` finding, so it cannot pass as clean. To accept one, such as
@@ -177,21 +178,22 @@ and type; and certificate name or common name. Pool rows are stricter: the
 stable identity), and `status` and `healthy` are mandatory.
 
 **An alert with nothing in it is not an ordinary alert.** When an alert's
-`klass`, `level` or `formatted` is null or blank, the class and level read
+`klass`, `level` or `formatted` is null or blank, a missing class or level reads
 `UNKNOWN`, `contentKnown` is false, `summary.alertsContentUnknown` counts it,
 and the run is flagged `discoveryDegraded`.
 
 **Malformed is not absent either.** In `discover`, a value that is present but
 cannot be read fails the whole run: a fragmentation that is not a 0-100
-percentage, a certificate expiry that is not a date, two expiry fields that
+percentage, a certificate expiry that is not a real date, two expiry fields that
 disagree, a missing mandatory field, a row with no stable identifier, or two
 rows with the same derived name.
 
 **Limits on the answer.** A message over 4,000,000 characters is refused before
-it is parsed; the runtime itself refuses one over about 64 MiB. A list over
-5,000 rows is refused. A raw string over 1,024 UTF-16 code units (65,536 for
-alert text) fails the read. Stored alert text is cut after 4,096 Unicode code
-points, with a suffix.
+it is parsed; the runtime itself refuses one over about 64 MiB. An answer that
+is a list of over 5,000 rows is refused; lists inside a row have only the
+message limit. A raw string over 1,024 UTF-16 code units (65,536 for alert text)
+fails the read. Stored alert text is cut after 4,096 Unicode code points, with a
+suffix.
 
 **Nothing is written until nothing can throw, and `summary` is the commit
 marker.** `discover` checks every answer and every planned record before the
@@ -206,7 +208,8 @@ disks sets `summary.discoveryDegraded` plus `poolsReportedEmpty` or
 `disksReportedEmpty`, and logs a warning. Those records are not pruned, because
 an empty pool list is what a pool still importing after a reboot looks like. If
 you really removed the last pool or disk, delete its record by hand. Alerts and
-certificates are pruned when TrueNAS stops reporting them.
+certificates are pruned when TrueNAS stops reporting them. `discover` never
+deletes the records of the other two methods.
 
 **Instance names.** `system`, `summary`, `network` and `unmanaged-sweep` are
 fixed names. The rest are `<prefix>-<slug>-<32 hex digits>`, with prefixes
