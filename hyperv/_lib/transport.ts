@@ -20,13 +20,13 @@ export const GlobalArgsSchema = z.object({
         "expression so no machine identity lands in a tracked file.",
     )
     .meta({ sensitive: true }),
-  user: z
+  sshUser: z
     .string()
     .min(1)
     .max(64)
     .regex(
       USERLIKE,
-      "user must be a plain login name: no @, whitespace, or leading dash",
+      "sshUser must be a plain login name: no @, whitespace, or leading dash",
     )
     .describe(
       "Login user for SSH. Also vault-sourced; on Windows this is frequently " +
@@ -37,11 +37,26 @@ export const GlobalArgsSchema = z.object({
   // Bounded so AbortSignal.timeout always gets a finite, supported delay.
   // No method needs more: those that wait longer pass their own timeoutSec,
   // and the longest (provisionWindows, 1800 + 300) stays under it.
-  timeoutSec: z.number().int().min(1).max(3600).default(30).describe(
+  sshTimeoutSec: z.number().int().min(1).max(3600).default(30).describe(
     "Seconds each SSH call may take, 1 to 3600. Methods with their own " +
       "timeoutSec use that instead.",
   ),
 });
+
+export const SSH_ARGUMENTS_UPGRADE = {
+  toVersion: "2026.12.26.3",
+  description: "Rename user and timeoutSec to sshUser and sshTimeoutSec",
+  upgradeAttributes(old: Record<string, unknown>): Record<string, unknown> {
+    const { user, timeoutSec, ...next } = old;
+    if ("user" in old && !("sshUser" in next)) next.sshUser = user;
+    if ("timeoutSec" in old && !("sshTimeoutSec" in next)) {
+      next.sshTimeoutSec = typeof timeoutSec === "number" && timeoutSec > 3600
+        ? 3600
+        : timeoutSec;
+    }
+    return next;
+  },
+};
 
 export type Ctx = {
   signal: AbortSignal;
@@ -75,7 +90,7 @@ export type Ctx = {
  * slightly different than you thought" is not a survivable failure mode.
  */
 export function sshArgs(
-  g: { host: string; user: string; port: number; timeoutSec: number },
+  g: z.infer<typeof GlobalArgsSchema>,
   remote: string,
 ): string[] {
   return [
@@ -85,7 +100,7 @@ export function sshArgs(
     // `--` so a destination can never be read as an option, belt to the
     // regex's braces.
     "--",
-    `${g.user}@${g.host}`,
+    `${g.sshUser}@${g.host}`,
     `powershell -NoProfile -NonInteractive -EncodedCommand ${remote}`,
   ];
 }
@@ -144,7 +159,7 @@ function connectionOptions(g: z.infer<typeof GlobalArgsSchema>) {
     "-o",
     "ClearAllForwardings=yes",
     "-o",
-    `ConnectTimeout=${Math.min(g.timeoutSec, 10)}`,
+    `ConnectTimeout=${Math.min(g.sshTimeoutSec, 10)}`,
   ];
 }
 
@@ -164,7 +179,7 @@ export function scpArgs(
     String(g.port),
     "--",
     localPath,
-    `${g.user}@${g.host}:${path}.partial`,
+    `${g.sshUser}@${g.host}:${path}.partial`,
   ];
 }
 
@@ -262,11 +277,15 @@ export const MAX_ARGV_COMMAND = 8000;
 
 /** Run a PowerShell command with optional JSON request data over SSH stdin. */
 export async function runPowerShell(
-  g: z.infer<typeof GlobalArgsSchema>,
+  options: z.infer<typeof GlobalArgsSchema> & { timeoutSec?: number },
   ps: string,
   signal: AbortSignal,
   input?: StdinRequest,
 ): Promise<string> {
+  const g = {
+    ...options,
+    sshTimeoutSec: options.timeoutSec ?? options.sshTimeoutSec,
+  };
   const request = input === undefined ? undefined : invocation(g, input);
   if (request === undefined) {
     // The Windows sshd hands the command to cmd.exe, which refuses anything
@@ -284,7 +303,7 @@ export async function runPowerShell(
       );
     }
   }
-  const timedOut = AbortSignal.timeout((g.timeoutSec + 10) * 1000);
+  const timedOut = AbortSignal.timeout((g.sshTimeoutSec + 10) * 1000);
   // swamp-quality-ignore deno-command: ssh is the only transport to the Hyper-V host; the argv comes from sshArgs (fixed options, no shell), and the program name is a literal
   const cmd = new Deno.Command("ssh", {
     args: request?.argv ?? sshArgs(g, encodeCommand(ps)),
@@ -363,7 +382,7 @@ export async function runPowerShell(
     }
     if (timedOut.aborted) {
       throw new Error(
-        `timed out locally after ${g.timeoutSec + 10}s waiting for the host`,
+        `timed out locally after ${g.sshTimeoutSec + 10}s waiting for the host`,
       );
     }
   }

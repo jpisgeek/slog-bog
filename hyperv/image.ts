@@ -16,7 +16,12 @@ import {
   WindowsPath,
 } from "./_lib/text.ts";
 import type { Ctx } from "./_lib/transport.ts";
-import { GlobalArgsSchema, runPowerShell, scpArgs } from "./_lib/transport.ts";
+import {
+  GlobalArgsSchema,
+  runPowerShell,
+  scpArgs,
+  SSH_ARGUMENTS_UPGRADE,
+} from "./_lib/transport.ts";
 import { hostAnswersChecks, logged } from "./_lib/records.ts";
 import { withHostWork } from "./_lib/host_state.ts";
 
@@ -421,7 +426,10 @@ export async function uploadImage(
 ) {
   const { localPath, destPath, sha256, timeoutSec } = UploadImageArgsSchema
     .parse(input);
-  const g = { ...GlobalArgsSchema.parse(ctx.globalArgs), timeoutSec };
+  const g = {
+    ...GlobalArgsSchema.parse(ctx.globalArgs),
+    sshTimeoutSec: timeoutSec,
+  };
   const start = performance.now();
   const signal = AbortSignal.any([
     ctx.signal,
@@ -557,10 +565,10 @@ export const IMAGE_MUTATING_METHODS = [
  */
 export const model = {
   type: "@jpisgeek/hyperv/image",
-  version: "2026.12.26.2",
+  version: "2026.12.26.3",
   globalArguments: GlobalArgsSchema,
   checks: hostAnswersChecks(IMAGE_MUTATING_METHODS),
-  upgrades: [],
+  upgrades: [SSH_ARGUMENTS_UPGRADE],
   resources: IMAGE_RESOURCES,
   methods: IMAGE_METHODS,
 };

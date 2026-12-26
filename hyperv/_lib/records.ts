@@ -265,7 +265,7 @@ export async function hostAnswersCheck(
   }
   try {
     const out = await runPowerShell(
-      { ...g.data, timeoutSec: Math.min(g.data.timeoutSec, 30) },
+      { ...g.data, sshTimeoutSec: Math.min(g.data.sshTimeoutSec, 30) },
       "@(Get-VMHost).Count",
       // Swamp's check context has no cancel signal today (globalArgs,
       // definition, methodName, repoDir, logger, dataRepository, modelType,

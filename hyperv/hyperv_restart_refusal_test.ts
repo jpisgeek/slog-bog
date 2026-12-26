@@ -209,7 +209,12 @@ async function refuse(c: Case, marker: string, reason: string) {
   const silent = () => {};
   let writes = 0;
   const ctx = {
-    globalArgs: { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 },
+    globalArgs: {
+      host: "hv.example",
+      sshUser: "admin",
+      port: 22,
+      sshTimeoutSec: 30,
+    },
     signal: new AbortController().signal,
     logger: { info: silent, warning: silent, debug: silent, error: silent },
     writeResource: (spec: string, id: string) => {

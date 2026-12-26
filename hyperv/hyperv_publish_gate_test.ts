@@ -31,18 +31,27 @@ Deno.test("the last upgrade targets the behavior's version", () => {
 Deno.test("a stored timeoutSec over 3600 is clamped and then parses", () => {
   const old = { host: "hv.example", user: "admin", port: 22, timeoutSec: 7200 };
   const next = run(old);
-  assertEquals(next, { ...old, timeoutSec: 3600 });
-  assertEquals(GlobalArgsSchema.parse(next).timeoutSec, 3600);
+  assertEquals(next, {
+    host: old.host,
+    sshUser: old.user,
+    port: old.port,
+    sshTimeoutSec: 3600,
+  });
+  assertEquals(GlobalArgsSchema.parse(next).sshTimeoutSec, 3600);
   assertEquals(old.timeoutSec, 7200, "the input is not mutated");
 });
 
-Deno.test("anything else passes through unchanged", () => {
+Deno.test("a current definition passes through unchanged", () => {
   for (
     const old of [
-      { host: "hv.example", user: "admin" },
-      { host: "hv.example", user: "admin", timeoutSec: 30 },
-      { host: "hv.example", user: "admin", timeoutSec: 3600 },
-      { host: "hv.example", user: "admin", timeoutSec: "${{ inputs.t }}" },
+      { host: "hv.example", sshUser: "admin" },
+      { host: "hv.example", sshUser: "admin", sshTimeoutSec: 30 },
+      { host: "hv.example", sshUser: "admin", sshTimeoutSec: 3600 },
+      {
+        host: "hv.example",
+        sshUser: "admin",
+        sshTimeoutSec: "${{ inputs.t }}",
+      },
     ]
   ) {
     assertEquals(run(old), old);
@@ -182,7 +191,7 @@ async function withFakeSsh<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const HOST = { host: "secret-host.example", user: "secret-user" };
+const HOST = { host: "secret-host.example", sshUser: "secret-user" };
 
 Deno.test("the host-answers check is live, and runs only before changing methods", () => {
   const check = model.checks["host-answers"];

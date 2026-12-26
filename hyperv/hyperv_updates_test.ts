@@ -522,7 +522,12 @@ Deno.test("not offered is not a failure; an update left selected is", () => {
 
 // --- updatesInstall: the method ----------------------------------------------
 
-const GLOBAL = { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 };
+const GLOBAL = {
+  host: "hv.example",
+  sshUser: "admin",
+  port: 22,
+  sshTimeoutSec: 30,
+};
 const HOST = PRE.host;
 
 async function runInstall(reply: unknown, written: unknown[]) {

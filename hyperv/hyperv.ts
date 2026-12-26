@@ -45,7 +45,7 @@
  * three are resolved PowerShell-side rather than decoded here from a table
  * that drifts as Microsoft adds values.
  */
-import { GlobalArgsSchema } from "./_lib/transport.ts";
+import { GlobalArgsSchema, SSH_ARGUMENTS_UPGRADE } from "./_lib/transport.ts";
 import { hostAnswersChecks, VM_RESOURCE } from "./_lib/records.ts";
 import { HOST_METHODS, HOST_RESOURCES } from "./host.ts";
 import { IMAGE_METHODS, IMAGE_RESOURCES } from "./image.ts";
@@ -85,7 +85,7 @@ export const MUTATING_METHODS = [
  */
 export const model = {
   type: "@jpisgeek/hyperv",
-  version: "2026.12.26.2",
+  version: "2026.12.26.3",
   globalArguments: GlobalArgsSchema,
   /**
    * Swamp runs these before the methods named in appliesTo. Checks receive
@@ -146,6 +146,7 @@ export const model = {
         old: Record<string, unknown>,
       ): Record<string, unknown> => old,
     },
+    SSH_ARGUMENTS_UPGRADE,
   ],
 
   resources: {

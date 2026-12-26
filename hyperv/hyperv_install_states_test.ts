@@ -347,9 +347,9 @@ async function runRow(row: Row) {
       {
         globalArgs: {
           host: "hv.example",
-          user: "admin",
+          sshUser: "admin",
           port: 22,
-          timeoutSec: 30,
+          sshTimeoutSec: 30,
         },
         signal: new AbortController().signal,
         logger: {

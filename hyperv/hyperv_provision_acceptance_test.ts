@@ -576,7 +576,10 @@ Deno.test("renderSetupComplete refuses keys the schema refuses", () => {
 // on stdin, inside the ssh channel.
 // ---------------------------------------------------------------------------
 
-const G = GlobalArgsSchema.parse({ host: "10.0.0.5", user: "Administrator" });
+const G = GlobalArgsSchema.parse({
+  host: "10.0.0.5",
+  sshUser: "Administrator",
+});
 const OTHER_PASSWORD = "Quartz-Fennel-77-orbit";
 
 function b64Utf8(s: string): string {

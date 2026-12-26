@@ -342,13 +342,13 @@ Deno.test("schemas reject empty names rather than passing them to the host", () 
 });
 
 Deno.test("global args default the transport but demand an identity", () => {
-  const g = GlobalArgsSchema.parse({ host: "h", user: "u" });
+  const g = GlobalArgsSchema.parse({ host: "h", sshUser: "u" });
   assertEquals(g.port, 22);
-  assertEquals(g.timeoutSec, 30);
-  // host and user are vault-sourced and have no safe default.
-  assertThrows(() => GlobalArgsSchema.parse({ user: "u" }));
+  assertEquals(g.sshTimeoutSec, 30);
+  // host and sshUser are vault-sourced and have no safe default.
+  assertThrows(() => GlobalArgsSchema.parse({ sshUser: "u" }));
   assertThrows(() => GlobalArgsSchema.parse({ host: "h" }));
-  assertThrows(() => GlobalArgsSchema.parse({ host: "", user: "u" }));
+  assertThrows(() => GlobalArgsSchema.parse({ host: "", sshUser: "u" }));
 });
 
 Deno.test("switch types cover the enum Hyper-V actually returns", () => {
@@ -474,7 +474,7 @@ Deno.test("host strings that would redirect the connection are refused", () => {
     ]
   ) {
     assertEquals(
-      GlobalArgsSchema.safeParse({ host: bad, user: "admin" }).success,
+      GlobalArgsSchema.safeParse({ host: bad, sshUser: "admin" }).success,
       false,
     );
   }
@@ -483,7 +483,7 @@ Deno.test("host strings that would redirect the connection are refused", () => {
 Deno.test("ordinary hosts still parse", () => {
   for (const ok of ["hv1", "hv-01.lan", "10.0.0.5", "[fe80::1]"]) {
     assertEquals(
-      GlobalArgsSchema.safeParse({ host: ok, user: "admin" }).success,
+      GlobalArgsSchema.safeParse({ host: ok, sshUser: "admin" }).success,
       true,
     );
   }
@@ -492,7 +492,7 @@ Deno.test("ordinary hosts still parse", () => {
 Deno.test("user strings that would smuggle an option are refused", () => {
   for (const bad of ["-oProxyCommand=x", "a b", "u@h", ""]) {
     assertEquals(
-      GlobalArgsSchema.safeParse({ host: "hv1", user: bad }).success,
+      GlobalArgsSchema.safeParse({ host: "hv1", sshUser: bad }).success,
       false,
     );
   }
@@ -850,7 +850,7 @@ Deno.test("the destination cannot be rewritten by ambient ssh config", () => {
   // different machine, which for a model carrying delete is the whole
   // ballgame. Both are pinned on the command line.
   const args = sshArgs(
-    { host: "hv1", user: "admin", port: 22, timeoutSec: 30 },
+    { host: "hv1", sshUser: "admin", port: 22, sshTimeoutSec: 30 },
     "BASE64",
   ).join(" ");
   assertStringIncludes(args, "HostName=hv1");
@@ -859,7 +859,7 @@ Deno.test("the destination cannot be rewritten by ambient ssh config", () => {
 
 Deno.test("the transport refuses everything it should, by property", () => {
   const args = sshArgs(
-    { host: "hv1", user: "admin", port: 2222, timeoutSec: 30 },
+    { host: "hv1", sshUser: "admin", port: 2222, sshTimeoutSec: 30 },
     "BASE64",
   );
   const opt = (name: string) => {
@@ -930,12 +930,18 @@ Deno.test("the embedded PowerShell carries no backtick", async () => {
 
 // --- security review round 11 --------------------------------------------
 
-Deno.test("identity includes the account, not just host and port", () => {
+Deno.test("identity includes the account, not just host and port", async () => {
   // Hyper-V shows an unprivileged account a subset, so two configurations
   // differing only by user expose different inventories and must not
   // overwrite each other.
-  const a = targetKey({ host: "hv1", user: "admin", port: 22 });
-  const b = targetKey({ host: "hv1", user: "readonly", port: 22 });
+  const a = targetKey({ host: "hv1", sshUser: "admin", port: 22 });
+  // Values from 8d7a6ba, before the SSH argument rename.
+  assertEquals(a, "admin@hv1:22");
+  assertEquals(
+    await resourceId(a, "vm", "vm1"),
+    "vm--admin-hv1-22--vm1-7b0345e7db07f055acd91404991d307baab2a5ee34361b637307535ad279d332",
+  );
+  const b = targetKey({ host: "hv1", sshUser: "readonly", port: 22 });
   assertEquals(a === b, false);
 });
 
@@ -1524,25 +1530,25 @@ Deno.test("failed VM creation removes only the empty directory it created", () =
 
 Deno.test("the global timeout is bounded so every SSH call has a finite deadline", () => {
   assertEquals(
-    GlobalArgsSchema.parse({ host: "h", user: "u", timeoutSec: 3600 })
-      .timeoutSec,
+    GlobalArgsSchema.parse({ host: "h", sshUser: "u", sshTimeoutSec: 3600 })
+      .sshTimeoutSec,
     3600,
   );
   for (const bad of [0, -1, 3601, 1e9, Number.MAX_SAFE_INTEGER, 1.5]) {
     assertThrows(() =>
-      GlobalArgsSchema.parse({ host: "h", user: "u", timeoutSec: bad })
+      GlobalArgsSchema.parse({ host: "h", sshUser: "u", sshTimeoutSec: bad })
     );
   }
   // The largest per-call override any method passes (provisionWindows: its
   // own 1800 maximum plus 300) also stays within the global bound.
-  const max = GlobalArgsSchema.shape.timeoutSec.unwrap().maxValue;
+  const max = GlobalArgsSchema.shape.sshTimeoutSec.unwrap().maxValue;
   assertEquals(max, 3600);
   assert(1800 + 300 <= max!);
 });
 
 Deno.test("guestExec's user is sensitive, like the host login", () => {
   assertEquals(GuestExecArgsSchema.shape.user.meta()?.sensitive, true);
-  assertEquals(GlobalArgsSchema.shape.user.meta()?.sensitive, true);
+  assertEquals(GlobalArgsSchema.shape.sshUser.meta()?.sensitive, true);
 });
 
 Deno.test("image identity folds case as Windows does, without merging different files", async () => {
@@ -1631,9 +1637,9 @@ Deno.test("discover writes nothing when two VMs share a name", async () => {
         (model.methods.discover.execute as any)({}, {
           globalArgs: {
             host: "hv.example",
-            user: "admin",
+            sshUser: "admin",
             port: 22,
-            timeoutSec: 30,
+            sshTimeoutSec: 30,
           },
           signal: new AbortController().signal,
           logger: { info() {}, warning() {} },
@@ -1741,7 +1747,7 @@ Deno.test("the host-answers check forwards a cancel signal when it has one", asy
   const c = new AbortController();
   c.abort();
   const r = await hostAnswersCheck(
-    { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 },
+    { host: "hv.example", sshUser: "admin", port: 22, sshTimeoutSec: 30 },
     c.signal,
   );
   assertEquals(r.pass, false);
@@ -1890,9 +1896,9 @@ Deno.test("discover stores a state Hyper-V does not define as unrecognised-state
     await (model.methods.discover.execute as any)({}, {
       globalArgs: {
         host: "hv.example",
-        user: "admin",
+        sshUser: "admin",
         port: 22,
-        timeoutSec: 30,
+        sshTimeoutSec: 30,
       },
       signal: new AbortController().signal,
       logger: { info() {}, warning() {} },

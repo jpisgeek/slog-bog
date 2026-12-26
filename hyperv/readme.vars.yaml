@@ -14,10 +14,12 @@ example: |
   globalArguments:
     # Source both from a vault so no machine identity lands in a tracked file.
     host: ${{ vault.get(<your-vault>, <your-host-address-item>) }}
-    user: ${{ vault.get(<your-vault>, <your-host-user-item>) }}
+    sshUser: ${{ vault.get(<your-vault>, <your-host-user-item>) }}
     port: 22
-    timeoutSec: 30
+    sshTimeoutSec: 30
 caveats: |
+  The global arguments user and timeoutSec are now sshUser and sshTimeoutSec; Swamp moves stored values by itself (upgrade to 2026.12.26.3).
+
   **What is new in 2026.12.26.2.** The package has four types beside
   `@jpisgeek/hyperv`: `/host`, `/vm`, `/image` and `/updates`. They have the
   same methods, arguments and guards as the old type, which still works
@@ -36,7 +38,7 @@ caveats: |
   the `.vhdx` on the host before you run `provisionLinux`.
 
   **Which type to use.** For a new setup, make one definition for each type
-  you need, with the same global arguments (host, user, port, timeoutSec). Each
+  you need, with the same global arguments (host, sshUser, port, sshTimeoutSec). Each
   definition is its own Swamp instance with its own lock, so a long
   `updatesInstall` no longer blocks VM methods.
 
@@ -223,7 +225,7 @@ security: |
   names within the model, `updates-scan`, `updates-install`, `host-restart`
   and `host-boot`, and carry no target.) Each inventory ID
   is built as `<kind>--<target>--<name>[--<name>]-<sha256>`, where `<target>`
-  is the slugged `user@host:port` you configured — **including the login
+  is the slugged `sshUser@host:port` you configured — **including the login
   user**, which is therefore readable in every inventory resource ID. The user is part
   of identity because Hyper-V shows an unprivileged account a subset of what a
   privileged one sees, so two configurations differing only by account see
@@ -376,6 +378,17 @@ typeCaveats:
     package page. Its methods are the same definitions as theirs.
 
     **Change history.**
+
+    **Change notes (2026.12.26.3).**
+
+    The global arguments user and timeoutSec are now sshUser and sshTimeoutSec; Swamp moves stored values by itself (upgrade to 2026.12.26.3).
+    Swamp adds the global arguments before it checks a method's arguments.
+    The old names could supply the SSH login as the guest login or replace
+    a method's timeout with 30 seconds. Methods keep `user` and `timeoutSec`.
+
+    For example, `attachIso` now gets its default of 1800 seconds for the
+    attachment when you omit `timeoutSec`. The `detachIso` method uses
+    `sshTimeoutSec` for each SSH call.
 
     **Change notes (2026.12.26.2).**
 
@@ -659,7 +672,7 @@ typeCaveats:
       host-supplied VM name.
     - **`guestExec`'s `user` is marked sensitive**, like the host login, so
       Swamp redacts the guest account name.
-    - **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
+    - **The global `sshTimeoutSec` is capped at 3600 seconds.** A larger value is
       refused instead of leaving SSH calls without a usable timeout. An
       existing behavior that stores a larger number is lowered to 3600 by
       Swamp's upgrade the first time it runs on this version.

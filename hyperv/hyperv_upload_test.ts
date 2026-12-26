@@ -11,9 +11,9 @@ import { scpArgs, sshArgs } from "./_lib/transport.ts";
 
 const globalArgs = {
   host: "hv.example",
-  user: "admin",
+  sshUser: "admin",
   port: 2222,
-  timeoutSec: 60,
+  sshTimeoutSec: 60,
 };
 const args = {
   localPath: "/tmp/cloud image.vhdx",

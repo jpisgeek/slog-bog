@@ -370,9 +370,9 @@ export function frameParts(parts: string[]): string {
  * overwrite each other's records.
  */
 export function targetKey(
-  g: { host: string; user: string; port: number },
+  g: { host: string; sshUser: string; port: number },
 ): string {
-  return `${g.user}@${g.host}:${g.port}`;
+  return `${g.sshUser}@${g.host}:${g.port}`;
 }
 
 /** Hex SHA-256 via Web Crypto, so no dependency is added for one hash. */

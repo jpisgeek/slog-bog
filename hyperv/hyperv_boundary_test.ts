@@ -17,6 +17,11 @@ import {
 } from "jsr:@std/assert@1.0.13";
 import { model, waitClock } from "./hyperv.ts";
 
+import { model as host } from "./host.ts";
+import { model as vm } from "./vm.ts";
+import { model as image } from "./image.ts";
+import { model as updates } from "./updates.ts";
+
 type Json = Record<string, unknown>;
 type Step = Json;
 type Case = {
@@ -27,7 +32,12 @@ type Case = {
 
 const MARK = "INJECTED-7f3a";
 
-const GLOBAL = { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 };
+const GLOBAL = {
+  host: "hv.example",
+  sshUser: "admin",
+  port: 22,
+  sshTimeoutSec: 30,
+};
 const ADMIN_FIXTURE = "Fixture-Admin-Value-42!";
 
 const STATE = (state: string | null): Json => ({ state });
@@ -584,35 +594,32 @@ Deno.test("every method is covered by a boundary case", () => {
   assertEquals(CASES.length, 27);
 });
 
-/** The four globals, without timeoutSec for a method that has its own. */
-function withGlobals(c: Case): Json {
-  const shape = (model.methods[c.method].arguments as unknown as {
-    shape?: Record<string, unknown>;
-  }).shape ?? {};
-  const { timeoutSec, ...rest } = GLOBAL;
-  return "timeoutSec" in shape ? rest : { ...rest, timeoutSec };
-}
-
 Deno.test("every method accepts its arguments with the model's globals added", () => {
-  // Swamp merges the global arguments (host, user, port, timeoutSec) into the
-  // method arguments before it validates them; a strict top level refused
-  // them live (provisionLinux, 2026-12-26).
-  //
-  // Some methods have their own timeoutSec (for example provisionWindows,
-  // updatesInstall, restartHost, waitHost, uploadImage, resizeDisk). The
-  // method's own value wins: updatesInstall
-  // (minimum 300 then) ran live on 2026-12-24 with the global default 30 and
-  // passed. So those keep their own value here.
-  for (const c of CASES) {
-    const schema = model.methods[c.method].arguments;
-    const parsed = schema.safeParse({ ...withGlobals(c), ...c.args });
-    assert(parsed.success, `${c.method} refuses the globals`);
-    for (const key of Object.keys(withGlobals(c))) {
-      if (key in c.args) continue;
-      assertFalse(
-        key in (parsed.data as Record<string, unknown>),
-        `${c.method} keeps ${key}`,
-      );
+  // Swamp merges globals before validation. A shared name can supply a
+  // missing argument or replace a method default, even on a non-strict schema.
+  for (const m of [model, host, vm, image, updates]) {
+    const globals = m.globalArguments.parse(GLOBAL);
+    for (const [name, method] of Object.entries(m.methods)) {
+      const c = CASES.find((c) => c.method === name)!;
+      const schema = method.arguments;
+      const label = m.type + "." + name;
+      const shape = (schema as unknown as {
+        shape: Record<string, { parse(value: unknown): unknown }>;
+      }).shape;
+      for (const key of Object.keys(m.globalArguments.shape)) {
+        assertFalse(key in shape, label + " shares " + key);
+      }
+      const args = { ...c.args };
+      delete args.timeoutSec;
+      const parsed = schema.safeParse({ ...globals, ...args });
+      assert(parsed.success, label + " refuses the globals");
+      const data = parsed.data as Json;
+      for (const key of Object.keys(globals)) {
+        assertFalse(key in data, label + " keeps " + key);
+      }
+      if ("timeoutSec" in shape) {
+        assertEquals(data.timeoutSec, shape.timeoutSec.parse(undefined), label);
+      }
     }
   }
 });
@@ -620,7 +627,7 @@ Deno.test("every method accepts its arguments with the model's globals added", (
 for (const c of CASES) {
   Deno.test(`${c.method}: the globals in the arguments do not reach the host`, async () => {
     sent = [];
-    await run({ ...c, args: { ...withGlobals(c), ...c.args } }, c.replies);
+    await run({ ...c, args: { ...GLOBAL, ...c.args } }, c.replies);
     for (const text of sent) assertFalse(text.includes(GLOBAL.host));
   });
 }

@@ -42,6 +42,7 @@ import type { Ctx } from "./_lib/transport.ts";
 import {
   GlobalArgsSchema,
   runPowerShell,
+  SSH_ARGUMENTS_UPGRADE,
   UPDATE_REFUSALS,
 } from "./_lib/transport.ts";
 
@@ -1078,10 +1079,10 @@ export const HOST_MUTATING_METHODS = ["restartHost"] as const;
  */
 export const model = {
   type: "@jpisgeek/hyperv/host",
-  version: "2026.12.26.2",
+  version: "2026.12.26.3",
   globalArguments: GlobalArgsSchema,
   checks: hostAnswersChecks(HOST_MUTATING_METHODS),
-  upgrades: [],
+  upgrades: [SSH_ARGUMENTS_UPGRADE],
   resources: HOST_RESOURCES,
   methods: HOST_METHODS,
 };

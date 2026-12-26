@@ -18,7 +18,7 @@ Deno.test("each new type is named under @jpisgeek/hyperv and shares the version"
     assertEquals(m.type, `@jpisgeek/hyperv/${area}`);
     assertEquals(m.version, old.version);
     assertEquals(m.globalArguments, old.globalArguments);
-    assertEquals(m.upgrades, []);
+    assertEquals(m.upgrades.length, 1);
   }
 });
 
@@ -137,4 +137,27 @@ Deno.test("the host-answers check covers each type's changing methods, and only 
     [...old.checks["host-answers"].appliesTo].sort(),
     [...MUTATING_METHODS].sort(),
   );
+});
+
+Deno.test("all five types move stored SSH arguments without replacing new values", () => {
+  const base = { host: "hv.example", port: 2222 };
+  const vault = "${{ vault.get('example', 'login') }}";
+  for (const m of [old, ...Object.values(TYPES)]) {
+    const step = m.upgrades.at(-1)!;
+    assertEquals(step.toVersion, "2026.12.26.3");
+    const move = step.upgradeAttributes;
+    assertEquals(move(base), base);
+    assertEquals(move({ ...base, user: vault, timeoutSec: 45 }), {
+      ...base,
+      sshUser: vault,
+      sshTimeoutSec: 45,
+    });
+    const current = { ...base, sshUser: "admin", sshTimeoutSec: 90 };
+    assertEquals(move({ ...current, user: vault, timeoutSec: 7200 }), current);
+    assertEquals(move({ timeoutSec: 7200 }), { sshTimeoutSec: 3600 });
+    assertEquals(move({ timeoutSec: "${{ inputs.t }}" }), {
+      sshTimeoutSec: "${{ inputs.t }}",
+    });
+    assertEquals(move({ user: "admin" }), { sshUser: "admin" });
+  }
 });

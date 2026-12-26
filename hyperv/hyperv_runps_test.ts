@@ -7,7 +7,7 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1";
 import { runPowerShell } from "./hyperv.ts";
 
-const G = { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 };
+const G = { host: "hv.example", sshUser: "admin", port: 22, sshTimeoutSec: 30 };
 
 type Active = "stdout" | "stderr" | "stdin";
 
@@ -117,7 +117,7 @@ for (const active of ["stdout", "stderr", "stdin"] as const) {
       await assertRejects(
         () => run,
         Error,
-        `timed out locally after ${G.timeoutSec + 10}s waiting for the host`,
+        `timed out locally after ${G.sshTimeoutSec + 10}s waiting for the host`,
       );
     }, timer);
   });

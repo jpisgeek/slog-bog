@@ -52,7 +52,10 @@ const KEY_A =
 const ADMIN_FIXTURE = "Zebra-Plum-42-correct";
 const OTP = "Kq7-Vt2_Mx9.Rb4!Hn6#Pz3%Wc8+Ld5=";
 const NONCE = "0123456789abcdef0123456789abcdef";
-const G = GlobalArgsSchema.parse({ host: "10.0.0.5", user: "Administrator" });
+const G = GlobalArgsSchema.parse({
+  host: "10.0.0.5",
+  sshUser: "Administrator",
+});
 
 const ARGS = {
   vmName: "e2e-win01",
@@ -562,7 +565,7 @@ Deno.test("every argument that can carry a secret is marked sensitive", () => {
     true,
   );
   assertEquals(model.globalArguments.shape.host.meta()?.sensitive, true);
-  assertEquals(model.globalArguments.shape.user.meta()?.sensitive, true);
+  assertEquals(model.globalArguments.shape.sshUser.meta()?.sensitive, true);
 });
 
 Deno.test("exec output is dropped unless stored, and scrubbed when it is", () => {

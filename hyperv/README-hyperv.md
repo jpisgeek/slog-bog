@@ -4,16 +4,16 @@
 
 Part of
 [@jpisgeek/hyperv](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README.md)
-`2026.12.26.2`. Install, credentials, security and an example are on that page.
+`2026.12.26.3`. Install, credentials, security and an example are on that page.
 
 ## Arguments
 
-| argument     | type    | required | default | description                                                                                                                 |
-| ------------ | ------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `host`       | string  | yes      |         | Address of the Hyper-V host's SSH server. Source it from a vault expression so no machine identity lands in a tracked file. |
-| `user`       | string  | yes      |         | Login user for SSH. Also vault-sourced; on Windows this is frequently an account whose name differs from the fleet default. |
-| `port`       | integer | no       | `22`    |                                                                                                                             |
-| `timeoutSec` | integer | no       | `30`    | Seconds each SSH call may take, 1 to 3600. Methods with their own timeoutSec use that instead.                              |
+| argument        | type    | required | default | description                                                                                                                 |
+| --------------- | ------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `host`          | string  | yes      |         | Address of the Hyper-V host's SSH server. Source it from a vault expression so no machine identity lands in a tracked file. |
+| `sshUser`       | string  | yes      |         | Login user for SSH. Also vault-sourced; on Windows this is frequently an account whose name differs from the fleet default. |
+| `port`          | integer | no       | `22`    |                                                                                                                             |
+| `sshTimeoutSec` | integer | no       | `30`    | Seconds each SSH call may take, 1 to 3600. Methods with their own timeoutSec use that instead.                              |
 
 ## Methods
 
@@ -402,6 +402,18 @@ package page. Its methods are the same definitions as theirs.
 
 **Change history.**
 
+**Change notes (2026.12.26.3).**
+
+The global arguments user and timeoutSec are now sshUser and sshTimeoutSec;
+Swamp moves stored values by itself (upgrade to 2026.12.26.3). Swamp adds the
+global arguments before it checks a method's arguments. The old names could
+supply the SSH login as the guest login or replace a method's timeout with 30
+seconds. Methods keep `user` and `timeoutSec`.
+
+For example, `attachIso` now gets its default of 1800 seconds for the attachment
+when you omit `timeoutSec`. The `detachIso` method uses `sshTimeoutSec` for each
+SSH call.
+
 **Change notes (2026.12.26.2).**
 
 - `attachIso` verifies and mounts an ISO. `detachIso` removes the DVD drive.
@@ -668,7 +680,7 @@ package page. Its methods are the same definitions as theirs.
   host-supplied VM name.
 - **`guestExec`'s `user` is marked sensitive**, like the host login, so Swamp
   redacts the guest account name.
-- **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
+- **The global `sshTimeoutSec` is capped at 3600 seconds.** A larger value is
   refused instead of leaving SSH calls without a usable timeout. An existing
   behavior that stores a larger number is lowered to 3600 by Swamp's upgrade the
   first time it runs on this version.

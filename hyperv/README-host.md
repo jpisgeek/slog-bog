@@ -4,16 +4,16 @@
 
 Part of
 [@jpisgeek/hyperv](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README.md)
-`2026.12.26.2`. Install, credentials, security and an example are on that page.
+`2026.12.26.3`. Install, credentials, security and an example are on that page.
 
 ## Arguments
 
-| argument     | type    | required | default | description                                                                                                                 |
-| ------------ | ------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `host`       | string  | yes      |         | Address of the Hyper-V host's SSH server. Source it from a vault expression so no machine identity lands in a tracked file. |
-| `user`       | string  | yes      |         | Login user for SSH. Also vault-sourced; on Windows this is frequently an account whose name differs from the fleet default. |
-| `port`       | integer | no       | `22`    |                                                                                                                             |
-| `timeoutSec` | integer | no       | `30`    | Seconds each SSH call may take, 1 to 3600. Methods with their own timeoutSec use that instead.                              |
+| argument        | type    | required | default | description                                                                                                                 |
+| --------------- | ------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `host`          | string  | yes      |         | Address of the Hyper-V host's SSH server. Source it from a vault expression so no machine identity lands in a tracked file. |
+| `sshUser`       | string  | yes      |         | Login user for SSH. Also vault-sourced; on Windows this is frequently an account whose name differs from the fleet default. |
+| `port`          | integer | no       | `22`    |                                                                                                                             |
+| `sshTimeoutSec` | integer | no       | `30`    | Seconds each SSH call may take, 1 to 3600. Methods with their own timeoutSec use that instead.                              |
 
 ## Methods
 

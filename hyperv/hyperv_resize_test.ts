@@ -105,9 +105,9 @@ async function run(reply: unknown, writes: unknown[], options: {
         modelId: "test",
         globalArgs: {
           host: "hv.example",
-          user: "admin",
+          sshUser: "admin",
           port: 22,
-          timeoutSec: 30,
+          sshTimeoutSec: 30,
         },
         logger: { info() {}, warning() {} },
         writeResource(spec, _id, data) {

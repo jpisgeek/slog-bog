@@ -10,7 +10,7 @@ not a periodic sweep. Lifecycle methods mutate, and each destructive one makes
 the caller name what it is about to destroy. There is no REST or JSON-RPC
 surface for Hyper-V, so PowerShell is the API and SSH is how it is reached.
 
-**Version** `2026.12.26.2` · **License** MIT · **Source**
+**Version** `2026.12.26.3` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/hyperv
 
 ## Install
@@ -37,12 +37,15 @@ One page for each type: its arguments, methods and the data it writes.
 globalArguments:
   # Source both from a vault so no machine identity lands in a tracked file.
   host: ${{ vault.get(<your-vault>, <your-host-address-item>) }}
-  user: ${{ vault.get(<your-vault>, <your-host-user-item>) }}
+  sshUser: ${{ vault.get(<your-vault>, <your-host-user-item>) }}
   port: 22
-  timeoutSec: 30
+  sshTimeoutSec: 30
 ```
 
 ## Caveats
+
+The global arguments user and timeoutSec are now sshUser and sshTimeoutSec;
+Swamp moves stored values by itself (upgrade to 2026.12.26.3).
 
 **What is new in 2026.12.26.2.** The package has four types beside
 `@jpisgeek/hyperv`: `/host`, `/vm`, `/image` and `/updates`. They have the same
@@ -63,7 +66,7 @@ each type's page; the old type's page has the full change history.
 `.vhdx` on the host before you run `provisionLinux`.
 
 **Which type to use.** For a new setup, make one definition for each type you
-need, with the same global arguments (host, user, port, timeoutSec). Each
+need, with the same global arguments (host, sshUser, port, sshTimeoutSec). Each
 definition is its own Swamp instance with its own lock, so a long
 `updatesInstall` no longer blocks VM methods.
 
@@ -242,7 +245,7 @@ opaque. (The four update resources are the exception: they have fixed names
 within the model, `updates-scan`, `updates-install`, `host-restart` and
 `host-boot`, and carry no target.) Each inventory ID is built as
 `<kind>--<target>--<name>[--<name>]-<sha256>`, where `<target>` is the slugged
-`user@host:port` you configured — **including the login user**, which is
+`sshUser@host:port` you configured — **including the login user**, which is
 therefore readable in every inventory resource ID. The user is part of identity
 because Hyper-V shows an unprivileged account a subset of what a privileged one
 sees, so two configurations differing only by account see different inventories

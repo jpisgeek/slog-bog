@@ -22,6 +22,7 @@ import {
   encodeCommand,
   GlobalArgsSchema,
   runPowerShell,
+  SSH_ARGUMENTS_UPGRADE,
 } from "./_lib/transport.ts";
 
 // ---------------------------------------------------------------------------
@@ -974,10 +975,10 @@ export const UPDATES_MUTATING_METHODS = ["updatesInstall"] as const;
  */
 export const model = {
   type: "@jpisgeek/hyperv/updates",
-  version: "2026.12.26.2",
+  version: "2026.12.26.3",
   globalArguments: GlobalArgsSchema,
   checks: hostAnswersChecks(UPDATES_MUTATING_METHODS),
-  upgrades: [],
+  upgrades: [SSH_ARGUMENTS_UPGRADE],
   resources: UPDATES_RESOURCES,
   methods: UPDATES_METHODS,
 };

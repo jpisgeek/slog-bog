@@ -11,7 +11,7 @@ import {
   VmNameArgs,
 } from "./_lib/records.ts";
 import { SafeName } from "./_lib/text.ts";
-import { GlobalArgsSchema } from "./_lib/transport.ts";
+import { GlobalArgsSchema, SSH_ARGUMENTS_UPGRADE } from "./_lib/transport.ts";
 import {
   AttachIsoArgs,
   changeIso,
@@ -286,10 +286,10 @@ export const VM_MUTATING_METHODS = [
  */
 export const model = {
   type: "@jpisgeek/hyperv/vm",
-  version: "2026.12.26.2",
+  version: "2026.12.26.3",
   globalArguments: GlobalArgsSchema,
   checks: hostAnswersChecks(VM_MUTATING_METHODS),
-  upgrades: [],
+  upgrades: [SSH_ARGUMENTS_UPGRADE],
   resources: VM_RESOURCES,
   methods: VM_METHODS,
 };

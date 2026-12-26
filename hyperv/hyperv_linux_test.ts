@@ -95,7 +95,7 @@ Deno.test("provisionLinux drops unknown top-level keys, as Swamp adds the global
       { secureBootTemplate: "MicrosoftWindows" },
       { newDiskGb: 80 },
       { isoPath: "C:\\iso\\x.iso" },
-      { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 },
+      { host: "hv.example", sshUser: "admin", port: 22, sshTimeoutSec: 30 },
     ]
   ) {
     const parsed = ProvisionLinuxArgsSchema.parse({ ...ARGS, ...extra });

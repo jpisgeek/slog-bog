@@ -278,7 +278,7 @@ Deno.test("deleteDisk's script sends null for an empty ParentPath", async () => 
 // delete now goes over stdin, and runPowerShell refuses a long argument
 // command locally instead of letting a host reject it.
 
-const G = { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 };
+const G = { host: "hv.example", sshUser: "admin", port: 22, sshTimeoutSec: 30 };
 
 Deno.test("the deleteDisks script is too long for the Windows command line", () => {
   const remote = sshArgs(G, encodeCommand(withDisks)).at(-1)!;
