@@ -931,10 +931,10 @@ export async function waitForStableBoot(
     let o: BootObservation;
     try {
       const s = await poll();
-      const pending = anyRestartPending(s.restartPending);
       if (noneReadable(s.restartPending)) {
         throw new Error("waitHost: restart-signal-unknown");
       }
+      const pending = anyRestartPending(s.restartPending);
       last = s;
       o = {
         at: now(),

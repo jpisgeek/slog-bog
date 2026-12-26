@@ -880,9 +880,6 @@ export async function updatesInstall(
     checkInstallResult(args.updates, reply.resultJson)
   );
   const summary = summariseInstall(result.items);
-  if (noneReadable(reply.host.restartPending)) {
-    throw new Error("updatesInstall: restart-signal-unknown. " + SCAN_AGAIN);
-  }
   const facts = restartFacts(reply.host.restartPending);
   const record = UpdateInstallSchema.parse({
     targetDigest: await targetDigest(g),
@@ -938,6 +935,9 @@ export async function updatesInstall(
       "updatesInstall: the install failed on the host; the record lists " +
         "each update's outcome. " + SCAN_AGAIN,
     );
+  }
+  if (noneReadable(reply.host.restartPending)) {
+    throw new Error("updatesInstall: restart-signal-unknown. " + SCAN_AGAIN);
   }
   ctx.logger.info(
     "updatesInstall: {installed} installed, {withErrors} with errors, {failed} failed, {notOffered} not offered",

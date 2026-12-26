@@ -1688,7 +1688,9 @@ Deno.test("gpuState stores unknown lists separately from empty lists", async () 
 });
 
 Deno.test("SSH restart signals retain null and require a readable signal", async () => {
-  for (const method of ["updatesInstall", "restartHost", "waitHost"]) {
+  for (
+    const method of ["updatesScan", "updatesInstall", "restartHost", "waitHost"]
+  ) {
     const c = CASES.find((c) => c.method === method)!;
     const replies = structuredClone(c.replies);
     const signals = replies.filter((_, i) => i === 0 || method === "waitHost")
@@ -1731,6 +1733,61 @@ Deno.test("SSH restart signals retain null and require a readable signal", async
       assertEquals((pending.restartPendingDetail as Json).updateAgent, null);
     }
     for (const s of signals) for (const key of Object.keys(s)) s[key] = null;
-    await assertRejects(() => run(c, replies), Error, "restart-signal-unknown");
+    const writes: unknown[] = [];
+    if (method === "updatesScan") {
+      await run(c, replies, writes);
+    } else {
+      await assertRejects(
+        () => run(c, replies, writes),
+        Error,
+        method === "waitHost"
+          ? "waitHost: restart-signal-unknown"
+          : "restart-signal-unknown",
+      );
+    }
+    if (method.startsWith("updates")) {
+      assertEquals(writes.length, 1);
+      const saved = writes[0] as Json;
+      assertEquals(saved.restartPending, false);
+      assertEquals(
+        (saved.restartSignalsUnread as Json[]).map((x) => x.signal).sort(),
+        Object.keys(signals[0]).sort(),
+      );
+    }
   }
+});
+
+Deno.test("updatesInstall records unread signals before reporting a host failure", async () => {
+  const c = CASES.find((c) => c.method === "updatesInstall")!;
+  const replies = structuredClone(c.replies);
+  const signals = (replies[0].host as Json).restartPending as Json;
+  for (const key of Object.keys(signals)) signals[key] = null;
+  replies[0].resultJson = JSON.stringify({
+    error: "install-failed",
+    hresult: -1,
+    rebootRequired: false,
+    items: [{
+      ...TASK_RESULT.items[0],
+      outcome: "selected",
+      resultCode: null,
+      hresult: null,
+      rebootRequired: false,
+    }],
+  });
+  const writes: unknown[] = [];
+  await assertRejects(
+    () => run(c, replies, writes),
+    Error,
+    "the install failed on the host",
+  );
+  assertEquals(writes.length, 1);
+  assertEquals((writes[0] as Json).error, "install-failed");
+  replies[0].resultJson = JSON.stringify(TASK_RESULT);
+  const installed: unknown[] = [];
+  await assertRejects(
+    () => run(c, replies, installed),
+    Error,
+    "updatesInstall: restart-signal-unknown",
+  );
+  assertEquals((installed[0] as Json).restartPending, true);
 });

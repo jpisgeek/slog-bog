@@ -17,6 +17,7 @@ import {
 } from "./_lib/text.ts";
 import type { Ctx } from "./_lib/transport.ts";
 import {
+  classifyRemote,
   encodeCommand,
   GlobalArgsSchema,
   runPowerShell,
@@ -193,6 +194,7 @@ $mountedIso = $false
 $mountedVhd = $false
 $created = $false
 $complete = $false
+$backup = $null
 $stage = 'mount-iso'
 try {
   try {
@@ -274,15 +276,20 @@ try {
   if ($exists) {
     $attached = (Get-VHD -Path $output).Attached
     if ($attached -isnot [bool] -or $attached -or (Find-AttachedDisk $output)) { throw 'image is attached' }
-    [IO.File]::Replace($temp, $output, [System.Management.Automation.Language.NullString]::Value)
+    $backup = Join-Path $folder ([Guid]::NewGuid().ToString('N') + '.bak')
+    [IO.File]::Replace($temp, $output, $backup)
   } else {
     [IO.File]::Move($temp, $output)
   }
   $complete = $true
+  if ($backup -and [IO.File]::Exists($output)) { [IO.File]::Delete($backup) }
 } catch {
+  if ($backup -and -not [IO.File]::Exists($output) -and [IO.File]::Exists($backup)) {
+    [IO.File]::Move($backup, $output)
+  }
   throw ('win-image-stage:' + $stage)
 } finally {
-  if ($created -and -not $complete) { Remove-Item -LiteralPath $temp }
+  if ($created -and -not $complete -and [IO.File]::Exists($output)) { [IO.File]::Delete($temp) }
 }
 $record | ConvertTo-Json -Compress
 `,
@@ -479,8 +486,17 @@ async function withUploadSlot(
     args: sshArgs(g, encodeCommand(HoldUpload)),
     stdin: "piped",
     stdout: "piped",
-    stderr: "null",
+    stderr: "piped",
   }).spawn();
+  // Drain stderr throughout the transfer. Keep only a bounded prefix for classification.
+  let diagnostic = "";
+  const drained = child.stderr.pipeThrough(new TextDecoderStream()).pipeTo(
+    new WritableStream<string>({
+      write(chunk) {
+        diagnostic += chunk.slice(0, 8192 - diagnostic.length);
+      },
+    }),
+  ).catch(() => {});
   const ended = child.status.then(() => lost.abort("holder"));
   const reader = child.stdout.getReader();
   const stopWaiting = () => {
@@ -497,11 +513,11 @@ async function withUploadSlot(
     if (value?.length === 1 && value[0] === 3) {
       throw new Error("host-restart-running");
     }
-    if (value?.length !== 1 || value[0] !== 1 || lost.signal.aborted) {
-      throw new Error("upload holder failed");
+    if (value?.length === 1 && value[0] === 1 && !lost.signal.aborted) {
+      await transfer(signal, lost.signal);
+      checkUpload(lost.signal);
+      return;
     }
-    await transfer(signal, lost.signal);
-    checkUpload(lost.signal);
   } finally {
     cancel.removeEventListener("abort", stopWaiting);
     const timer = setTimeout(() => {
@@ -517,6 +533,13 @@ async function withUploadSlot(
       clearTimeout(timer);
     }
   }
+  await drained;
+  const code = classifyRemote(diagnostic);
+  throw new Error(
+    code === "unclassified" || code === "no-stderr"
+      ? "upload holder failed"
+      : code,
+  );
 }
 
 export async function uploadImage(

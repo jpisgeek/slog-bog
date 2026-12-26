@@ -23,7 +23,12 @@ caveats: |
   A mismatch or omission stops the build (`image-replace-confirmation-required`).
   The host builds a temporary VHDX beside the target. It replaces the old
   image only after dismount, size and validity checks and a fresh attachment check.
-  Allow space for both files. A failed build removes its temporary file.
+  Allow space for both files. A failure, timeout or cut session can leave
+  a temporary `<guid>.vhdx` (possibly mounted) and a `<guid>.bak` beside the target.
+  Wait for the build to stop. Identify its files on the host. If the target
+  is missing, restore the backup to the target path. Keep the temporary disk
+  until you verify the target. If necessary, dismount the temporary disk with
+  `Dismount-VHD -Path`. Use `Remove-Item -LiteralPath` on each verified leftover.
 
   The global arguments user and timeoutSec are now sshUser and sshTimeoutSec; Swamp moves stored values by itself (upgrade to 2026.12.26.3).
   The upgrade changes stored definitions only, so edit scripts that pass `--global-arg user=` or `--global-arg timeoutSec=` and expressions that read the old global names by hand.
@@ -290,8 +295,8 @@ security: |
     so `confirmDiscardSince` must repeat the checkpoint name.
   - Deleting a **running** VM cuts its power: this path has no graceful
     shutdown, and the guest filesystem takes the same risk as pulling the
-    plug. It is refused unless `confirmForcePowerOff` is set, so the power cut
-    is a decision rather than a side effect of the delete.
+    plug. Deletion requires `confirmForcePowerOff` in any state other than Off,
+    including Saved.
 
   When `deleteDisks` is used, each file is removed and then verified absent,
   and any disk that survives fails the method. Failures are reported by
@@ -415,7 +420,12 @@ typeCaveats:
     A mismatch or omission stops the build (`image-replace-confirmation-required`).
     The host builds a temporary VHDX beside the target. It replaces the old
     image only after dismount, size and validity checks and a fresh attachment check.
-    Allow space for both files. A failed build removes its temporary file.
+    Allow space for both files. A failure, timeout or cut session can leave
+    a temporary `<guid>.vhdx` (possibly mounted) and a `<guid>.bak` beside the target.
+    Wait for the build to stop. Identify its files on the host. If the target
+    is missing, restore the backup to the target path. Keep the temporary disk
+    until you verify the target. If necessary, dismount the temporary disk with
+    `Dismount-VHD -Path`. Use `Remove-Item -LiteralPath` on each verified leftover.
 
     The global arguments user and timeoutSec are now sshUser and sshTimeoutSec; Swamp moves stored values by itself (upgrade to 2026.12.26.3).
     The upgrade changes stored definitions only, so edit scripts that pass `--global-arg user=` or `--global-arg timeoutSec=` and expressions that read the old global names by hand.
@@ -928,7 +938,11 @@ typeCaveats:
     work slot from before reservation through scp, verification, rename and
     any cleanup. Closing its input releases the slot. If the process dies
     before release, Windows keeps the slot taken until the last handle
-    closes. Let other work finish. A lost holder stops the transfer and
+    closes. If the client sleeps, loses power or loses its network connection,
+    the holder can stay alive until sshd detects the loss. Default TCP keepalive
+    settings can delay this for a long time. `restartHost` refuses during that
+    time. After you confirm the upload has stopped, identify and end its
+    PowerShell holder process on the host. A lost holder stops the transfer and
     can leave a partial file. Check for a leftover `.partial`
     after a lost connection, and check whether `destPath` already exists: a
     finish that timed out can still complete on the host. A leftover
@@ -974,7 +988,10 @@ typeCaveats:
        reason `install result unreadable`. A false `restartPending` leaves
        that result unknown. The list is empty when all were read. Windows can deny access to
        `updateAgent` over SSH. The methods use the readable signals.
-       If none can be read, install, restart and wait stop with
+       If none can be read, `updatesScan` records false (no readable signal set)
+       and lists all unread signals. `updatesInstall` records the result first.
+       Only a true `rebootRequired` sets the flag in this case. Host install
+       errors take priority. Otherwise install, restart and wait stop with
        `restart-signal-unknown`. The separate restart marker guard still applies.
     2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it
        is given, as SYSTEM in a one-time scheduled task, and accepts the

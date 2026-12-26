@@ -283,9 +283,15 @@ Deno.test("image build checks the dismounted temporary disk before replacement",
       "Dismount-VHD -Path $temp",
       "Test-VHD -Path $temp",
       "Find-AttachedDisk $output",
-      "[IO.File]::Replace($temp, $output",
+      "$backup = Join-Path $folder ([Guid]::NewGuid().ToString('N') + '.bak')",
+      "[IO.File]::Replace($temp, $output, $backup)",
       "$complete = $true",
-      "if ($created -and -not $complete) { Remove-Item -LiteralPath $temp }",
+      "if ($backup -and [IO.File]::Exists($output)) { [IO.File]::Delete($backup) }",
+      "} catch {",
+      "if ($backup -and -not [IO.File]::Exists($output) -and [IO.File]::Exists($backup)) {",
+      "[IO.File]::Move($backup, $output)",
+      "} finally {",
+      "if ($created -and -not $complete -and [IO.File]::Exists($output)) { [IO.File]::Delete($temp) }",
     ]
   ) {
     pos = script.indexOf(token, pos + 1);

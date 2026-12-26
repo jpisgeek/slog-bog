@@ -38,6 +38,7 @@ export async function readHypervSource(): Promise<string> {
 export function fakeHolder(code = 1, closed = () => {}) {
   const done = Promise.withResolvers<{ success: boolean; code: number }>();
   return {
+    stderr: new Blob([]).stream(),
     stdout: new Blob([new Uint8Array([code])]).stream(),
     status: done.promise,
     stdin: new WritableStream({

@@ -31,7 +31,7 @@ export const DeleteArgsSchema = z.object({
       "to take on trust.",
   ),
   confirmForcePowerOff: z.boolean().default(false).describe(
-    "Required when the VM is RUNNING. Deleting a running machine cuts its " +
+    "Required in any state other than Off, including Saved. Deleting a running machine cuts its " +
       "power -- there is no graceful shutdown in this path and the guest " +
       "filesystem takes the same risk as pulling the plug. Deletion of a " +
       "running VM is refused unless this is set, so the power-off is a " +

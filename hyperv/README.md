@@ -49,7 +49,12 @@ add `confirmReplace` and copy `outputPath` exactly, including case. A mismatch
 or omission stops the build (`image-replace-confirmation-required`). The host
 builds a temporary VHDX beside the target. It replaces the old image only after
 dismount, size and validity checks and a fresh attachment check. Allow space for
-both files. A failed build removes its temporary file.
+both files. A failure, timeout or cut session can leave a temporary
+`<guid>.vhdx` (possibly mounted) and a `<guid>.bak` beside the target. Wait for
+the build to stop. Identify its files on the host. If the target is missing,
+restore the backup to the target path. Keep the temporary disk until you verify
+the target. If necessary, dismount the temporary disk with `Dismount-VHD -Path`.
+Use `Remove-Item -LiteralPath` on each verified leftover.
 
 The global arguments user and timeoutSec are now sshUser and sshTimeoutSec;
 Swamp moves stored values by itself (upgrade to 2026.12.26.3). The upgrade
@@ -315,9 +320,8 @@ acknowledgement that repeats the target's name:
   That loss is silent — Hyper-V does not warn and there is no undo — so
   `confirmDiscardSince` must repeat the checkpoint name.
 - Deleting a **running** VM cuts its power: this path has no graceful shutdown,
-  and the guest filesystem takes the same risk as pulling the plug. It is
-  refused unless `confirmForcePowerOff` is set, so the power cut is a decision
-  rather than a side effect of the delete.
+  and the guest filesystem takes the same risk as pulling the plug. Deletion
+  requires `confirmForcePowerOff` in any state other than Off, including Saved.
 
 When `deleteDisks` is used, each file is removed and then verified absent, and
 any disk that survives fails the method. Failures are reported by position,

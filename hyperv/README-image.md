@@ -70,7 +70,11 @@ semicolons, single quotes, dollar signs, backticks or percent signs. Keep both
 folders stable during transfer. One SSH session holds a host work slot from
 before reservation through scp, verification, rename and any cleanup. Closing
 its input releases the slot. If the process dies before release, Windows keeps
-the slot taken until the last handle closes. Let other work finish. A lost
+the slot taken until the last handle closes. If the client sleeps, loses power
+or loses its network connection, the holder can stay alive until sshd detects
+the loss. Default TCP keepalive settings can delay this for a long time.
+`restartHost` refuses during that time. After you confirm the upload has
+stopped, identify and end its PowerShell holder process on the host. A lost
 holder stops the transfer and can leave a partial file. Check for a leftover
 `.partial` after a lost connection, and check whether `destPath` already exists:
 a finish that timed out can still complete on the host. A leftover `.partial`

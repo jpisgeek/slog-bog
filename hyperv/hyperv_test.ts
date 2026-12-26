@@ -517,7 +517,7 @@ Deno.test("deleting a running VM needs the power-off acknowledged", () => {
   };
   assertStringIncludes(
     args.properties.confirmForcePowerOff.description,
-    "RUNNING",
+    "any state other than Off",
   );
   // Off by default: the acknowledgement has to be an act, not an inheritance.
   assertEquals(

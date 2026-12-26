@@ -106,7 +106,7 @@ async function exercise(
   class FakeCommand {
     constructor(public cmd: string, public options: Deno.CommandOptions) {}
     spawn() {
-      if (this.cmd === "ssh" && this.options.stderr === "null") {
+      if (this.cmd === "ssh" && !closed && !held) {
         assertEquals(calls, []);
         held = true;
         const code = typeof replies[0] === "number"
@@ -118,6 +118,8 @@ async function exercise(
         });
         return {
           ...holder,
+          stderr: new Blob([code === 0 ? String(replies.shift()) : ""])
+            .stream(),
           status: Promise.race([holder.status, disconnect.promise]),
         };
       }
@@ -348,6 +350,16 @@ Deno.test("the scp command has a documented quality exception", async () => {
   );
 });
 Deno.test("holder refuses before reservation or scp", async () => {
+  for (
+    const [message, code] of [
+      ["Permission denied", "permission-denied"],
+      ["Host key verification failed", "host-key-refused"],
+      ["Connection refused", "connection-failed"],
+      ["unknown", "upload holder failed"],
+    ]
+  ) {
+    assertEquals((await exercise([0, message], code)).calls, []);
+  }
   assertEquals((await exercise([2], "host-work-full")).calls, []);
   assertEquals((await exercise([3], "host-restart-running")).calls, []);
 });
