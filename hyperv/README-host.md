@@ -78,9 +78,10 @@ any instance holds a slot. Windows updates are scanned and installed by
 `@jpisgeek/hyperv/updates`; the restart and the wait for a stable boot are here.
 See that type's page for the whole update procedure.
 
-**Network adapters.** `discover` records up to 64 adapters per VM. Each entry
-has a MAC address, switch name and the IPv4 addresses Hyper-V reports, excluding
-link-local addresses.
+**Network adapters.** `discover` records up to 128 adapters per VM, more than
+Hyper-V allows; a VM reported with more would fail the whole discovery. Each
+entry has a MAC address, switch name and the IPv4 addresses Hyper-V reports,
+excluding link-local addresses.
 
 **discover** also records each VM's `id` and `diskPaths` (the files its drives
 are attached to now; on a checkpointed VM these are the `.avhdx` files), and the

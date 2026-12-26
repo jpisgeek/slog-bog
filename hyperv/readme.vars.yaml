@@ -756,7 +756,9 @@ typeCaveats:
     `@jpisgeek/hyperv/updates`; the restart and the wait for a stable boot are
     here. See that type's page for the whole update procedure.
 
-    **Network adapters.** `discover` records up to 64 adapters per VM.
+    **Network adapters.** `discover` records up to 128 adapters per VM, more
+    than Hyper-V allows; a VM reported with more would fail the whole
+    discovery.
     Each entry has a MAC address, switch name and the IPv4 addresses Hyper-V
     reports, excluding link-local addresses.
 
@@ -768,12 +770,13 @@ typeCaveats:
     **Upload.** `uploadImage` checks SHA-256 locally and on the host. Use
     OpenSSH 8.7 or later with SFTP and an existing folder under VirtualMachinePath.
     The path cannot pass through a mounted folder, junction or symbolic link
-    (`upload-reparse-path`). Avoid ampersands, semicolons, single quotes,
-    dollar signs, backticks and percent signs in the destination path.
+    (`upload-reparse-path`). The destination path cannot contain ampersands,
+    semicolons, single quotes, dollar signs, backticks or percent signs.
     Keep both folders stable during transfer. Host work covers the checks
     and rename. A restart can interrupt scp. Check for a leftover `.partial`
-    after a lost connection. It blocks retries and `deleteDisk` cannot remove
-    it. Confirm that the upload has stopped and the file belongs to it.
+    after a lost connection, and check whether `destPath` already exists: a
+    finish that timed out can still complete on the host. A leftover
+    `.partial` blocks retries and `deleteDisk` cannot remove it. Confirm that the upload has stopped and the file belongs to it.
     Delete the leftover file by hand on the host before retrying.
 
     **Host work.** `buildWindowsImage` and `deleteDisk` hold a slot in a

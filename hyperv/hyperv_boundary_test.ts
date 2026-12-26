@@ -1224,7 +1224,7 @@ Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv
     empty,
     empty,
   ]);
-  for (const count of [12, 64]) {
+  for (const count of [12, 68, 128]) {
     const result = await run(c, withAdapters(Array(count).fill(nic)));
     assertEquals(
       ((result.written[1] as Json).adapters as unknown[]).length,
@@ -1234,7 +1234,7 @@ Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv
   for (
     const bad of [
       undefined,
-      Array(65).fill(nic),
+      Array(129).fill(nic),
       [{ ...nic, MacAddress: "bad" }],
       [{ ...nic, SwitchName: undefined }],
       [{ ...nic, IPAddresses: undefined }],

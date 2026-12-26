@@ -94,7 +94,7 @@ export const PsVmRow = z.object({
       SwitchName: z.union([SafeName, z.literal("")]).nullable(),
       IPAddresses: z.array(RemoteText(256)),
     }).strict(),
-  ).max(64),
+  ).max(128),
   DiskPaths: z.array(RemoteText(4096).min(1)).max(256),
   State: RemoteText(64).min(1),
   Status: RemoteText(256),
