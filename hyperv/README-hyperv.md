@@ -285,7 +285,9 @@ Delete a VM. DESTRUCTIVE: confirmName must exactly equal vmName. Disks are LEFT
 IN PLACE unless deleteDisks is set, matching Hyper-V's default. With
 deleteDisks, a base image behind a differencing disk makes it refuse
 (base-disk-in-chain) unless allowBaseDisk is set. For a differencing VM, leave
-disks in place and use deleteDisk on its child.
+disks in place and use deleteDisk on its child. Afterwards it removes the VM's
+own folder (named like the VM) when that folder holds no file, so the name can
+be used again.
 
 | argument               | type    | required | default | description                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ---------------------- | ------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
