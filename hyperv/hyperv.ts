@@ -46,11 +46,75 @@
  * that drifts as Microsoft adds values.
  */
 import { GlobalArgsSchema, SSH_ARGUMENTS_UPGRADE } from "./_lib/transport.ts";
-import { hostAnswersChecks, VM_RESOURCE } from "./_lib/records.ts";
-import { HOST_METHODS, HOST_RESOURCES } from "./host.ts";
-import { IMAGE_METHODS, IMAGE_RESOURCES } from "./image.ts";
-import { UPDATES_METHODS, UPDATES_RESOURCES } from "./updates.ts";
-import { VM_METHODS, VM_RESOURCES } from "./vm.ts";
+import {
+  hostAnswersChecks,
+  logged,
+  VM_RESOURCE,
+  VmNameArgs,
+} from "./_lib/records.ts";
+import {
+  discover,
+  DiscoverArgsSchema,
+  gpuState,
+  HOST_RESOURCES,
+  restartHost,
+  RestartHostArgsSchema,
+  waitHost,
+  WaitHostArgsSchema,
+} from "./host.ts";
+import {
+  BuildImageArgsSchema,
+  buildWindowsImage,
+  deleteDisk,
+  DeleteDiskArgsSchema,
+  IMAGE_RESOURCES,
+  uploadImage,
+  UploadImageArgsSchema,
+} from "./image.ts";
+import {
+  UPDATES_RESOURCES,
+  updatesInstall,
+  UpdatesInstallArgsSchema,
+  updatesScan,
+  UpdatesScanArgsSchema,
+} from "./updates.ts";
+import {
+  AttachIsoArgs,
+  changeIso,
+  checkpoint,
+  CheckpointArgsSchema,
+  consoleThumbnail,
+  CreateBareVmArgsSchema,
+  createVm,
+  DeleteArgsSchema,
+  deleteVm,
+  DetachIsoArgs,
+  guestExec,
+  GuestExecArgsSchema,
+  provisionLinux,
+  ProvisionLinuxArgsSchema,
+  provisionWindows,
+  ProvisionWindowsArgsSchema,
+  removeCheckpoint,
+  RemoveCheckpointArgsSchema,
+  resizeDisk,
+  ResizeDiskArgs,
+  RestoreArgsSchema,
+  restoreCheckpoint,
+  setMemory,
+  SetMemoryArgs,
+  setNetworkAdapter,
+  SetNetworkAdapterArgs,
+  setProcessor,
+  SetProcessorArgs,
+  start,
+  stop,
+  StopArgsSchema,
+  ThumbnailArgs,
+  VM_RESOURCES,
+  waitReady,
+  WaitReadyArgsSchema,
+} from "./vm.ts";
 
 /** Methods that change the host or a guest; the live check runs before these. */
 export const MUTATING_METHODS = [
@@ -174,33 +238,206 @@ export const model = {
   },
 
   methods: {
-    updatesScan: UPDATES_METHODS.updatesScan,
-    updatesInstall: UPDATES_METHODS.updatesInstall,
-    restartHost: HOST_METHODS.restartHost,
-    waitHost: HOST_METHODS.waitHost,
-    buildWindowsImage: IMAGE_METHODS.buildWindowsImage,
-    uploadImage: IMAGE_METHODS.uploadImage,
-    createVm: VM_METHODS.createVm,
-    provisionWindows: VM_METHODS.provisionWindows,
-    provisionLinux: VM_METHODS.provisionLinux,
-    waitReady: VM_METHODS.waitReady,
-    consoleThumbnail: VM_METHODS.consoleThumbnail,
-    guestExec: VM_METHODS.guestExec,
-    deleteDisk: IMAGE_METHODS.deleteDisk,
-    gpuState: HOST_METHODS.gpuState,
-    discover: HOST_METHODS.discover,
-    setProcessor: VM_METHODS.setProcessor,
-    setMemory: VM_METHODS.setMemory,
-    setNetworkAdapter: VM_METHODS.setNetworkAdapter,
-    resizeDisk: VM_METHODS.resizeDisk,
-    attachIso: VM_METHODS.attachIso,
-    detachIso: VM_METHODS.detachIso,
-    start: VM_METHODS.start,
-    stop: VM_METHODS.stop,
-    checkpoint: VM_METHODS.checkpoint,
-    restoreCheckpoint: VM_METHODS.restoreCheckpoint,
-    removeCheckpoint: VM_METHODS.removeCheckpoint,
-    delete: VM_METHODS.delete,
+    updatesScan: {
+      description: "Read-only: list pending software updates (ID, revision, " +
+        "KB, title, severity, reboot behaviour), the OS build, last boot " +
+        "time, whether a restart is pending, leftover install tasks, and " +
+        "whether restartHost would refuse on boot order or VM states (it " +
+        "takes no lock, so it cannot see an install starting at the same " +
+        "moment). Changes nothing.",
+      arguments: UpdatesScanArgsSchema,
+      execute: logged("updatesScan", updatesScan),
+    },
+    updatesInstall: {
+      description: "Install exactly the named updates, by updateId and " +
+        "revision, as SYSTEM in a one-time task, in one SSH connection. " +
+        "Approving an update accepts its license terms: the task accepts " +
+        "the EULA of each approved update that has one, and of no other. " +
+        "Never restarts. An update no longer offered, or offered at a new " +
+        "revision, is recorded and skipped. Tries to remove the task and its " +
+        "folder afterwards, also after a failure, unless the task still " +
+        "runs; cleanupComplete false reports a removal that failed.",
+      arguments: UpdatesInstallArgsSchema,
+      execute: logged("updatesInstall", updatesInstall),
+    },
+    restartHost: {
+      description: "Restart the host. Refuses, with nothing changed, unless " +
+        "Windows Boot Manager is first in the UEFI boot order (not checked " +
+        "on BIOS), no install task runs, and every VM is Off or Saved or " +
+        "named in shutdownVms. Named VMs are shut down gracefully first; " +
+        "if a later step fails, they stay off, and the record names them " +
+        "when the host's reply arrives and can be used (otherwise the error " +
+        "says to check them). " +
+        "Returns once the restart is requested; follow with waitHost.",
+      arguments: RestartHostArgsSchema,
+      execute: logged("restartHost", restartHost),
+    },
+    waitHost: {
+      description: "Read-only: wait until the host has booted after " +
+        "sinceBootTime, kept the same boot time for stableSec, and reports " +
+        "no pending restart. Safe to run again.",
+      arguments: WaitHostArgsSchema,
+      execute: logged("waitHost", waitHost),
+    },
+    buildWindowsImage: {
+      description: "Build a generic Windows image from an exact ISO edition.",
+      arguments: BuildImageArgsSchema,
+      execute: logged("buildWindowsImage", buildWindowsImage),
+    },
+    uploadImage: {
+      description: "Upload a local VHDX and verify its SHA-256 before rename.",
+      arguments: UploadImageArgsSchema,
+      execute: logged("uploadImage", uploadImage),
+    },
+    createVm: {
+      description:
+        "Create a stopped Generation 2 VM from a prepared disk image, with no guest setup. Secure Boot is on; for a Linux image set secureBootTemplate. For a configured Windows guest use provisionWindows. For a differencing child, leave disks in place when deleting the VM, then remove only its child with deleteDisk.",
+      arguments: CreateBareVmArgsSchema,
+      execute: logged("createVm", createVm),
+    },
+    provisionWindows: {
+      description:
+        "Create, boot and configure a Windows guest in one run. Setup uses a random one-time administrator password, rotated to adminPassword and proven rejected before success; adminPassword is never written to a guest file or passed to a cmdlet in plain text. A failure before the rotation is verified removes the VM and its disk; if that cleanup fails, the one-time password may still work on that disk, so the disk must be deleted.",
+      arguments: ProvisionWindowsArgsSchema,
+      execute: logged("provisionWindows", provisionWindows),
+    },
+    provisionLinux: {
+      description:
+        "Create a stopped Generation 2 VM from a Linux disk image, with a " +
+        "cloud-init NoCloud seed disk (seed.vhdx, FAT32, label CIDATA) that holds" +
+        " the host name, one user with SSH public keys and no password, and " +
+        "optional packages. secureBoot is required: on uses the " +
+        "MicrosoftUEFICertificateAuthority template, off turns Secure Boot off " +
+        "for this VM. nestedVirtualization exposes the processor's virtualization" +
+        " extensions. Memory is static and automatic checkpoints are off. A " +
+        "failure removes the VM, its system disk and its seed disk. With diskMode" +
+        " copy (the default; the base image must have no parent), delete with " +
+        "deleteDisks removes both disks; with differencing, see the diskMode " +
+        "argument.",
+      arguments: ProvisionLinuxArgsSchema,
+      execute: logged("provisionLinux", provisionLinux),
+    },
+    waitReady: {
+      description: "Wait for heartbeat, IPv4, and the optional TCP port. " +
+        "addressFrom kvp-or-neighbor also reads the host's neighbour table " +
+        "by MAC address when the guest reports no address.",
+      arguments: WaitReadyArgsSchema,
+      execute: logged("waitReady", waitReady),
+    },
+    consoleThumbnail: {
+      description:
+        "Capture a running VM's console as a base64 PNG of at most 2 MiB. The screen may show secrets.",
+      arguments: ThumbnailArgs,
+      execute: logged("consoleThumbnail", consoleThumbnail),
+    },
+    guestExec: {
+      description: "Execute a PowerShell script inside the VM. Output is " +
+        "stored only when storeOutput is set.",
+      arguments: GuestExecArgsSchema,
+      execute: logged("guestExec", guestExec),
+    },
+    deleteDisk: {
+      description: "Remove one unattached disk after exact confirmation.",
+      arguments: DeleteDiskArgsSchema,
+      execute: logged("deleteDisk", deleteDisk),
+    },
+    gpuState: {
+      description:
+        "Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU devices. " +
+        "A missing Hyper-V command leaves its list empty, as does a query with no results. " +
+        "A command that fails stops the read. Capacity totals are decimal strings or null when unavailable.",
+      arguments: DiscoverArgsSchema,
+      execute: logged("gpuState", gpuState),
+    },
+    discover: {
+      description: "Read-only sweep of the Hyper-V host, its VMs, and its " +
+        "virtual switches. Writes one resource each and never mutates.",
+      arguments: DiscoverArgsSchema,
+      execute: logged("discover", discover),
+    },
+    setProcessor: {
+      description:
+        "Change the CPU count (1 to 64), nested virtualization, or both on an Off VM. Enabling nesting requires static memory and no checkpoints. It sets the automatic stop action to ShutDown.",
+      arguments: SetProcessorArgs,
+      execute: logged("setProcessor", setProcessor),
+    },
+    setMemory: {
+      description:
+        "Set static startup memory (1 to 256 GiB) on an Off VM. Refuse a VM that uses dynamic memory.",
+      arguments: SetMemoryArgs,
+      execute: logged("setMemory", setMemory),
+    },
+    setNetworkAdapter: {
+      description:
+        "Set MAC address spoofing on one adapter by MAC address, even while the VM runs. Read the setting back. Spoofing removes a network protection: enable it only for a trusted guest that needs it, for example one that runs its own VMs on the same network.",
+      arguments: SetNetworkAdapterArgs,
+      execute: logged("setNetworkAdapter", setNetworkAdapter),
+    },
+    resizeDisk: {
+      description:
+        "Grow a fixed or dynamic VHDX on an Off VM without checkpoints. The guest partition and file system do not grow here. On most Linux cloud images, cloud-init runs growpart on the next boot.",
+      arguments: ResizeDiskArgs,
+      execute: logged("resizeDisk", resizeDisk),
+    },
+    attachIso: {
+      description:
+        "Verify an ISO and add a DVD drive to a stopped Generation 2 VM without a DVD drive. Optionally boot from it first.",
+      arguments: AttachIsoArgs,
+      execute: logged("attachIso", (input, ctx) => changeIso(input, ctx, true)),
+    },
+    detachIso: {
+      description:
+        "Remove the only DVD drive from a stopped VM. If it boots first, move the first hard disk ahead of it.",
+      arguments: DetachIsoArgs,
+      execute: logged(
+        "detachIso",
+        (input, ctx) => changeIso(input, ctx, false),
+      ),
+    },
+    start: {
+      description: "Start a VM. No-op if already running; verifies by " +
+        "reading the state back rather than trusting the cmdlet's exit.",
+      arguments: VmNameArgs,
+      execute: logged("start", start),
+    },
+    stop: {
+      description: "Stop a VM. Graceful by default, which needs the guest's " +
+        "Shutdown integration service responding. force cuts power instead " +
+        "and risks the guest filesystem; it warns when used.",
+      arguments: StopArgsSchema,
+      execute: logged("stop", stop),
+    },
+    checkpoint: {
+      description: "Take a checkpoint. Verifies the checkpoint actually " +
+        "appeared afterwards -- a zero exit is not proof it exists.",
+      arguments: CheckpointArgsSchema,
+      execute: logged("checkpoint", checkpoint),
+    },
+    restoreCheckpoint: {
+      description: "Roll a VM back to a checkpoint. DESTRUCTIVE: everything " +
+        "since that checkpoint is discarded, silently and with no undo, so " +
+        "confirmDiscardSince must repeat the checkpoint name.",
+      arguments: RestoreArgsSchema,
+      execute: logged("restoreCheckpoint", restoreCheckpoint),
+    },
+    removeCheckpoint: {
+      description: "Delete a checkpoint, merging its differencing disk. " +
+        "Does not change the running state of the VM.",
+      arguments: RemoveCheckpointArgsSchema,
+      execute: logged("removeCheckpoint", removeCheckpoint),
+    },
+    delete: {
+      description: "Delete a VM. DESTRUCTIVE: confirmName must exactly " +
+        "equal vmName. Disks are LEFT IN PLACE unless deleteDisks is set, " +
+        "matching Hyper-V's default. With deleteDisks, a base image behind a " +
+        "differencing disk makes it refuse (base-disk-in-chain) unless " +
+        "allowBaseDisk is set. For a differencing VM, leave disks in place " +
+        "and use deleteDisk on its child. Afterwards it removes the VM's own " +
+        "folder (named like the VM) when that folder holds no file, so the " +
+        "name can be used again.",
+      arguments: DeleteArgsSchema,
+      execute: logged("delete", deleteVm),
+    },
   },
 };
 

@@ -25,7 +25,8 @@ const record = {
 };
 
 Deno.test("resizeDisk requires exact confirmation, a VHDX and whole GiB", () => {
-  assert(method === old.methods.resizeDisk);
+  assert(method.description === old.methods.resizeDisk.description);
+  assert(method.arguments === old.methods.resizeDisk.arguments);
   assert(VM_MUTATING_METHODS.includes("resizeDisk"));
   assert(MUTATING_METHODS.includes("resizeDisk"));
   for (const sizeGb of [1, 4096]) {

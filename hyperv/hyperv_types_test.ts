@@ -1,9 +1,4 @@
-/**
- * The four types beside @jpisgeek/hyperv: host, vm, image and updates. They
- * share one set of method definitions with the old type, so each method has
- * the same description, arguments, guards and handler in both, and every old
- * method is in exactly one new type.
- */
+/** The registry reads each type from its own file. Check both listings. */
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import { model as old, MUTATING_METHODS } from "./hyperv.ts";
 import { model as host } from "./host.ts";
@@ -22,17 +17,43 @@ Deno.test("each new type is named under @jpisgeek/hyperv and shares the version"
   }
 });
 
-Deno.test("every old method is in exactly one new type, as the same definition", () => {
+Deno.test("every old method is in exactly one new type, with the same schema and handler", async () => {
+  // logged returns a fresh closure. Compare its full call, including the
+  // attach/detach flag, and check where the old type imports the handler.
+  const source = (name: string) =>
+    Deno.readTextFile(new URL(`./${name}.ts`, import.meta.url));
+  const legacy = await source("hyperv");
+  function call(text: string, name: string) {
+    const match = text.match(
+      new RegExp(
+        `\\n +${name}: \\{[^}]*?execute:\\s*(logged\\([^}]+?\\)),\\s*\\}`,
+      ),
+    );
+    assert(match, name);
+    return match[1].replace(/\s+/g, " ").replace("logged( ", "logged(").replace(
+      ", )",
+      ")",
+    );
+  }
   const seen = new Map<string, string>();
   for (const [area, m] of Object.entries(TYPES)) {
+    const current = await source(area);
     for (const [name, def] of Object.entries(m.methods)) {
       assert(!seen.has(name), `${name} is in ${seen.get(name)} and ${area}`);
       seen.set(name, area);
-      // The same object: description, arguments and handler cannot drift.
-      assert(
-        (old.methods as Record<string, unknown>)[name] === def,
-        `${area}.${name} differs from the old type's`,
-      );
+      const original = old.methods[name as keyof typeof old.methods];
+      assertEquals(original.description, def.description, name);
+      assert(original.arguments === def.arguments, name);
+      const wrapper = call(current, name);
+      assertEquals(call(legacy, name), wrapper, name);
+      const handler = wrapper.match(
+        /^logged\("\w+", (?:\(input, ctx\) => )?(\w+)/,
+      )?.[1];
+      assert(handler, name);
+      const imports = legacy.split(`} from "./${area}.ts";`)[0].split(
+        "import {",
+      ).at(-1)!;
+      assert(imports.split(",").map((s) => s.trim()).includes(handler), name);
     }
   }
   assertEquals([...seen.keys()].sort(), Object.keys(old.methods).sort());
@@ -116,7 +137,6 @@ Deno.test("each type's resources are the old definitions its methods write", () 
 });
 
 Deno.test("the host-answers check covers each type's changing methods, and only those", () => {
-  assert(vm.methods.consoleThumbnail === old.methods.consoleThumbnail);
   assert(
     ![...MUTATING_METHODS].some((name: string) => name === "consoleThumbnail"),
   );

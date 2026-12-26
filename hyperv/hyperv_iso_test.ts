@@ -16,7 +16,8 @@ const { attachIso, detachIso } = model.methods;
 
 Deno.test("ISO methods require exact confirmation and change both types", () => {
   for (const name of ["attachIso", "detachIso"] as const) {
-    assert(model.methods[name] === old.methods[name]);
+    assert(model.methods[name].description === old.methods[name].description);
+    assert(model.methods[name].arguments === old.methods[name].arguments);
     assert(VM_MUTATING_METHODS.includes(name));
     assert(MUTATING_METHODS.includes(name));
     const schema = model.methods[name].arguments;

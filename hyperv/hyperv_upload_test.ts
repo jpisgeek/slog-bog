@@ -49,7 +49,14 @@ Deno.test("uploadImage validates paths, digest and timeout and changes both type
     assert(!UploadImageArgsSchema.safeParse({ ...args, ...bad }).success);
   }
   for (const type of [model, old]) {
-    assert(type.methods.uploadImage === model.methods.uploadImage);
+    assert(
+      type.methods.uploadImage.description ===
+        model.methods.uploadImage.description,
+    );
+    assert(
+      type.methods.uploadImage.arguments ===
+        model.methods.uploadImage.arguments,
+    );
     assert(type.checks["host-answers"].appliesTo.includes("uploadImage"));
     assert(type.resources.upload.schema === UploadSchema);
   }
