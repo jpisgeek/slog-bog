@@ -69,6 +69,14 @@ example: |
   #   swamp model method run robot look --input direction=left \
   #     --input approved=look:left
 caveats: >-
+  **Change notes (2026.12.26.1).** Five small fixes, no new arguments:
+  cancelling a `speak` now stops the macOS `say` process at once; every
+  method logs its start and end; a temporary speech folder that cannot be
+  removed gives a warning; if the sound ledger cannot be saved after an
+  upload, the record names the uploaded file; and only HTTP 200 counts as a
+  completed delete of an old sound.
+
+
   `baseUrl` must name the robot by numeric IP address: a loopback, private
   (RFC 1918), CGNAT (shared address space) or IPv6 unique-local address.
   Every host name (`localhost` included), and public, link-local,

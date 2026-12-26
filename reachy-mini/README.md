@@ -10,7 +10,7 @@ named scalar fields. The write methods `move`, `express`, `look`, `antennas`,
 you turn them on: each needs `writesEnabled: true`, the exact entry in
 `allowedWrites`, and `approved=<that entry>` on every run.
 
-**Version** `2026.12.12.6` · **License** MIT · **Source**
+**Version** `2026.12.26.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/reachy-mini
 
 ## Install
@@ -206,6 +206,12 @@ globalArguments:
 ```
 
 ## Caveats
+
+**Change notes (2026.12.26.1).** Five small fixes, no new arguments: cancelling
+a `speak` now stops the macOS `say` process at once; every method logs its start
+and end; a temporary speech folder that cannot be removed gives a warning; if
+the sound ledger cannot be saved after an upload, the record names the uploaded
+file; and only HTTP 200 counts as a completed delete of an old sound.
 
 `baseUrl` must name the robot by numeric IP address: a loopback, private (RFC
 1918), CGNAT (shared address space) or IPv6 unique-local address. Every host

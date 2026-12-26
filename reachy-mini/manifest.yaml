@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@jpisgeek/reachy-mini"
-version: 2026.12.12.6
+version: 2026.12.26.1
 description: >
   Read the status, health and update drift of a Reachy Mini robot (Pollen
   Robotics / Hugging Face) through its daemon's local HTTP API, and drive it through gated write

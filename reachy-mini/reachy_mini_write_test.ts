@@ -1225,6 +1225,7 @@ Deno.test("the 2026.12.12.1 to 2026.12.12.2 upgrade is a no-op and old arguments
     "2026.12.12.4",
     "2026.12.12.5",
     "2026.12.12.6",
+    "2026.12.26.1",
   ]);
   equal(model.upgrades.at(-1)?.toVersion, model.version);
   // A 2026.12.12.1 definition: baseUrl and allowInsecureHttp only.

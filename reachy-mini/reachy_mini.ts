@@ -2212,7 +2212,7 @@ type StatusContext = {
   writeResource(spec: string, instance: string, data: Status): Promise<unknown>;
 };
 
-/** Swamp model for a Pollen Robotics / Hugging Face Reachy Mini daemon: status reads, and gated writes that are off by default. */
+/** The part of the method context that logged() uses. */
 type InfoLog = {
   logger?: {
     info?: (message: string, properties: Record<string, string>) => void;
@@ -2237,9 +2237,10 @@ function logged(
   };
 }
 
+/** Swamp model for a Pollen Robotics / Hugging Face Reachy Mini daemon: status reads, and gated writes that are off by default. */
 export const model = {
   type: "@jpisgeek/reachy-mini",
-  version: "2026.12.12.6",
+  version: "2026.12.26.1",
   upgrades: [
     {
       toVersion: "2026.12.12.2",
@@ -2269,6 +2270,11 @@ export const model = {
       toVersion: "2026.12.12.6",
       description:
         "Add the read-only health method. No new arguments; allowedWrites may hold up to 128 entries",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.26.1",
+      description: "Five small fixes to speak and logging. No argument changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
