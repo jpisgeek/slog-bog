@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/reachy-mini",
+  "version": "2026.12.26.1",
+  "reviewedAt": "2026-12-26T12:34:37Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "error-handling",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:1347: Concurrent speak runs can store an inaccurate budget and reuse an upload name."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "na",
+      "note": "Tests are outside the published file set."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:1347: Budget and ledger updates are not atomic across concurrent runs."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:291: Documented partial reply validation leaves some fields unchecked."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:291: The documented daemon reply schema accepts unchecked backend content."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The extension does not define a CRUD interface."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:1347: Concurrent runs can pass the same budget check."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:807: Different inputs share action, expression or speech instance names."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": ""
+    }
+  ]
+}
