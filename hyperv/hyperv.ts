@@ -280,7 +280,8 @@ export const model = {
       execute: logged("waitHost", waitHost),
     },
     buildWindowsImage: {
-      description: "Build a generic Windows image from an exact ISO edition.",
+      description:
+        "Build a generic Windows image from an exact ISO edition. For rebuild, set confirmReplace to outputPath exactly.",
       arguments: BuildImageArgsSchema,
       execute: logged("buildWindowsImage", buildWindowsImage),
     },

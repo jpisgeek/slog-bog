@@ -401,6 +401,14 @@ Deno.test("updatesInstall: every state gives the stored record and text the tabl
     assertEquals(rec.failed, refs(e.failed), `${row.state}: failed`);
     assertEquals(rec.unknown, refs(e.unknown), `${row.state}: unknown`);
     assertEquals(rec.unchecked, refs(e.unchecked), `${row.state}: unchecked`);
+    assertEquals(
+      rec.restartSignalsUnread.filter((r: { signal: string }) =>
+        r.signal === "installResult"
+      ),
+      e.rebootRequired === null
+        ? [{ signal: "installResult", reason: "install result unreadable" }]
+        : [],
+    );
     assertEquals(rec.rebootRequired, e.rebootRequired, `${row.state}: reboot`);
     assertEquals(rec.restartPending, e.restartPending, `${row.state}: pending`);
     assertEquals(rec.error, e.error, `${row.state}: error`);

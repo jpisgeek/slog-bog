@@ -1,3 +1,4 @@
+import { fakeHolder } from "./test_source.ts";
 /**
  * Exercise both sides of the restart guard through the real handlers.
  * hyperv_host_work_test.ts checks the guard bodies as text.
@@ -158,10 +159,6 @@ const work: Case[] = [
       confirmPath: "C:\\VMs\\vm1\\child.avhdx",
     },
   },
-  {
-    method: "uploadImage",
-    args: UPLOAD,
-  },
 ];
 
 // Count every spawn, including unexpected calls whose errors a handler catches.
@@ -171,9 +168,14 @@ async function refuse(c: Case, marker: string, reason: string) {
   const before = c.before ?? [];
   const failure = before.length + (c.uploadStep ? 1 : 0);
   const finish = c.uploadStep === "FinishUpload";
+  let holder = false;
   class FakeCommand {
     constructor(private cmd: string) {}
     spawn() {
+      if (c.uploadStep && !holder) {
+        holder = true;
+        return fakeHolder();
+      }
       const index = calls.push(this.cmd) - 1;
       const failed = this.cmd === "scp"
         ? !finish
@@ -249,10 +251,10 @@ async function refuse(c: Case, marker: string, reason: string) {
       const cleanup = scripts[calls.length - 1];
       assert(cleanup.includes("Remove-Item -LiteralPath $partial"));
       assert(
-        cleanup.startsWith(WORK_START),
+        !cleanup.startsWith(WORK_START),
       );
       if (finish) {
-        assert(scripts[failure].startsWith(WORK_START));
+        assert(!scripts[failure].startsWith(WORK_START));
         assert(scripts[failure].includes("[IO.File]::Move($partial, $dest)"));
       }
     } else {

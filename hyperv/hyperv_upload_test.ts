@@ -1,3 +1,4 @@
+import { fakeHolder } from "./test_source.ts";
 import {
   assert,
   assertEquals,
@@ -98,9 +99,29 @@ async function exercise(
   const records: unknown[] = [];
   const controller = new AbortController();
   const silent = () => {};
+  let held = false, closed = false;
+  const disconnect = Promise.withResolvers<
+    { success: boolean; code: number }
+  >();
   class FakeCommand {
     constructor(public cmd: string, public options: Deno.CommandOptions) {}
     spawn() {
+      if (this.cmd === "ssh" && this.options.stderr === "null") {
+        assertEquals(calls, []);
+        held = true;
+        const code = typeof replies[0] === "number"
+          ? Number(replies.shift())
+          : 1;
+        const holder = fakeHolder(code, () => {
+          held = false;
+          closed = true;
+        });
+        return {
+          ...holder,
+          status: Promise.race([holder.status, disconnect.promise]),
+        };
+      }
+      assert(held);
       calls.push(this.cmd);
       const reply = replies.shift();
       if (reply === reserved && replies[0] === "after reservation") {
@@ -111,6 +132,19 @@ async function exercise(
         this.cmd === "scp" &&
         (reply === "cancel" || reply === "cancel during transfer")
       ) controller.abort();
+      if (reply === "holder lost") {
+        const signal = this.options.signal!;
+        disconnect.resolve({ success: false, code: 1 });
+        return {
+          status: new Promise((resolve) =>
+            signal.addEventListener(
+              "abort",
+              () => resolve({ success: false }),
+              { once: true },
+            )
+          ),
+        };
+      }
       if (reply === "timeout") {
         deadline.abort(new DOMException("timeout", "TimeoutError"));
       }
@@ -166,7 +200,9 @@ async function exercise(
           error.message,
           gone ? "partial gone" : "partial not confirmed gone",
         );
-        assertStringIncludes(scripts.at(-1)!, "Remove-Item -LiteralPath");
+        if (failure !== "upload holder lost") {
+          assertStringIncludes(scripts.at(-1)!, "Remove-Item -LiteralPath");
+        }
       }
     } else {
       await run();
@@ -181,6 +217,7 @@ async function exercise(
       });
     }
     assertEquals(replies, []);
+    if (calls.length || failure?.startsWith("host-")) assert(closed);
     return { calls, scripts };
   } finally {
     AbortSignal.timeout = timeout;
@@ -309,4 +346,18 @@ Deno.test("the scp command has a documented quality exception", async () => {
     /\/\/ swamp-quality-ignore deno-command: .+\n\s*const child = new Deno\.Command\("scp"/
       .test(source),
   );
+});
+Deno.test("holder refuses before reservation or scp", async () => {
+  assertEquals((await exercise([2], "host-work-full")).calls, []);
+  assertEquals((await exercise([3], "host-restart-running")).calls, []);
+});
+
+Deno.test("loss of the holder aborts scp and prevents unguarded remote work", async () => {
+  const result = await exercise(
+    [reserved, "holder lost"],
+    "upload holder lost",
+    "abc",
+    false,
+  );
+  assertEquals(result.calls, ["ssh", "scp"]);
 });

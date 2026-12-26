@@ -19,15 +19,17 @@ Part of
 
 #### `buildWindowsImage`
 
-Build a generic Windows image from an exact ISO edition.
+Build a generic Windows image from an exact ISO edition. For rebuild, set
+confirmReplace to outputPath exactly.
 
-| argument     | type    | required | default | description |
-| ------------ | ------- | -------- | ------- | ----------- |
-| `isoPath`    | string  | yes      |         |             |
-| `edition`    | string  | yes      |         |             |
-| `outputPath` | string  | yes      |         |             |
-| `sizeGb`     | integer | no       | `64`    |             |
-| `rebuild`    | boolean | no       | `false` |             |
+| argument         | type    | required | default | description                                                      |
+| ---------------- | ------- | -------- | ------- | ---------------------------------------------------------------- |
+| `isoPath`        | string  | yes      |         |                                                                  |
+| `edition`        | string  | yes      |         |                                                                  |
+| `outputPath`     | string  | yes      |         |                                                                  |
+| `sizeGb`         | integer | no       | `64`    |                                                                  |
+| `rebuild`        | boolean | no       | `false` | Build a new image. Requires confirmReplace equal to outputPath.  |
+| `confirmReplace` | string  | no       |         | For rebuild, repeat outputPath exactly to authorize replacement. |
 
 #### `uploadImage`
 
@@ -65,13 +67,27 @@ Remove one unattached disk after exact confirmation.
 cannot pass through a mounted folder, junction or symbolic link
 (`upload-reparse-path`). The destination path cannot contain ampersands,
 semicolons, single quotes, dollar signs, backticks or percent signs. Keep both
-folders stable during transfer. Host work covers the checks and rename. A
-restart can interrupt scp. Check for a leftover `.partial` after a lost
-connection, and check whether `destPath` already exists: a finish that timed out
-can still complete on the host. A leftover `.partial` blocks retries and
-`deleteDisk` cannot remove it. Confirm that the upload has stopped and the file
-belongs to it. Delete the leftover file by hand on the host before retrying.
+folders stable during transfer. One SSH session holds a host work slot from
+before reservation through scp, verification, rename and any cleanup. Closing
+its input releases the slot. If the process dies before release, Windows keeps
+the slot taken until the last handle closes. Let other work finish. A lost
+holder stops the transfer and can leave a partial file. Check for a leftover
+`.partial` after a lost connection, and check whether `destPath` already exists:
+a finish that timed out can still complete on the host. A leftover `.partial`
+blocks retries and `deleteDisk` cannot remove it. Confirm that the upload has
+stopped and the file belongs to it. Delete the leftover file by hand on the host
+before retrying.
 
-**Host work.** `buildWindowsImage` and `deleteDisk` hold a slot in a host-wide
-count while they run, so `restartHost` (in `@jpisgeek/hyperv/host`) refuses
-until they end.
+To check whether the semaphore exists on the host without taking a slot, run
+this read-only PowerShell probe. True means a handle exists. It does not tell
+you how many slots are taken.
+
+```powershell
+$work = $null
+try { [System.Threading.Semaphore]::TryOpenExisting('Global\swamp-hyperv-work', [ref]$work) }
+finally { if ($work) { $work.Dispose() } }
+```
+
+**Host work.** `uploadImage`, `buildWindowsImage` and `deleteDisk` hold a slot
+in a host-wide count while they run, so `restartHost` (in
+`@jpisgeek/hyperv/host`) refuses until they end.

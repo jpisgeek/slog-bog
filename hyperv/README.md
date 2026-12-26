@@ -44,6 +44,13 @@ globalArguments:
 
 ## Caveats
 
+**Renamed or changed arguments.** For `buildWindowsImage` with `rebuild: true`,
+add `confirmReplace` and copy `outputPath` exactly, including case. A mismatch
+or omission stops the build (`image-replace-confirmation-required`). The host
+builds a temporary VHDX beside the target. It replaces the old image only after
+dismount, size and validity checks and a fresh attachment check. Allow space for
+both files. A failed build removes its temporary file.
+
 The global arguments user and timeoutSec are now sshUser and sshTimeoutSec;
 Swamp moves stored values by itself (upgrade to 2026.12.26.3). The upgrade
 changes stored definitions only, so edit scripts that pass `--global-arg user=`
@@ -99,11 +106,11 @@ definition is its own Swamp instance with its own lock, so a long
   same. Filter by definition or by type.
 - **Different instances can act on one host at the same time.** The host guards
   the dangerous pair: long VM and image work (create, provision, delete,
-  checkpoints, image build, disk delete, `resizeDisk`, `attachIso` and the
-  reserve and finish steps of `uploadImage`) holds a slot in a host-wide count,
-  and `restartHost` refuses (`vm-work-running`) while a slot is taken. Work
-  started during a restart refuses with `host-restart-running`; more than 64
-  parallel jobs refuse with `host-work-full`.
+  checkpoints, image build, disk delete, `resizeDisk`, `attachIso` and all
+  remote steps of `uploadImage`) holds a slot in a host-wide count, and
+  `restartHost` refuses (`vm-work-running`) while a slot is taken. Work started
+  during a restart refuses with `host-restart-running`; more than 64 parallel
+  jobs refuse with `host-work-full`.
 
 **Authentication is public-key only, and left to ssh.** Load an identity the
 target authorizes before running anything here — from an agent, or from your own
@@ -171,8 +178,9 @@ expressions for the Windows setup and PowerShell Direct passwords. These methods
 carry sensitive inputs over SSH stdin using a fixed launcher.
 
 **What is written.** Inventory and lifecycle records include capacity, state,
-checkpoint metadata, and virtual disk paths. `consoleThumbnail` stores a picture
-of the VM console for seven days. It can show secrets on the screen.
+checkpoint metadata, and virtual disk paths. `discover` stores adapter MAC
+addresses and IPv4 addresses. `consoleThumbnail` stores a picture of the VM
+console for seven days. It can show secrets on the screen.
 
 PowerShell Direct stores the supplied script's exit status, and its bounded
 output only when `storeOutput` is set. Stored output can hold secrets or

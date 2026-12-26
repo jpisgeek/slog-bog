@@ -72,11 +72,13 @@ other update. Read `eulaAccepted` in the scan before you approve.
    restart signal that the host let us read is set. A positive installer result
    also counts. The scan, install, restart preflight and final wait poll store
    each host signal in `restartPendingDetail` as true, false or null (unknown).
-   `restartSignalsUnread` lists each null signal and a fixed reason. It is empty
-   when all were read. Windows can deny access to `updateAgent` over SSH. The
-   methods use the readable signals. If none can be read, install, restart and
-   wait stop with `restart-signal-unknown`. The separate restart marker guard
-   still applies.
+   `restartSignalsUnread` lists each null signal and a fixed reason. If
+   `rebootRequired` is null, the install lists `installResult` with reason
+   `install result unreadable`. A false `restartPending` leaves that result
+   unknown. The list is empty when all were read. Windows can deny access to
+   `updateAgent` over SSH. The methods use the readable signals. If none can be
+   read, install, restart and wait stop with `restart-signal-unknown`. The
+   separate restart marker guard still applies.
 2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it is
    given, as SYSTEM in a one-time scheduled task, and accepts the license terms
    of those updates only. The task's script is in its own arguments, so SYSTEM

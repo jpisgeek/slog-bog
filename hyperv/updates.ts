@@ -3,7 +3,6 @@
  */
 import { z } from "npm:zod@4";
 import {
-  anyRestartPending,
   blockingVms,
   BootOrderVerdict,
   HistoricalRestartFields,
@@ -881,6 +880,10 @@ export async function updatesInstall(
     checkInstallResult(args.updates, reply.resultJson)
   );
   const summary = summariseInstall(result.items);
+  if (noneReadable(reply.host.restartPending)) {
+    throw new Error("updatesInstall: restart-signal-unknown. " + SCAN_AGAIN);
+  }
+  const facts = restartFacts(reply.host.restartPending);
   const record = UpdateInstallSchema.parse({
     targetDigest: await targetDigest(g),
     installedAt: new Date().toISOString(),
@@ -890,9 +893,15 @@ export async function updatesInstall(
     error: result.error,
     hresult: result.hresult,
     rebootRequired: result.rebootRequired,
-    ...restartFacts(reply.host.restartPending),
+    ...facts,
+    restartSignalsUnread: result.rebootRequired === null
+      ? [...facts.restartSignalsUnread, {
+        signal: "installResult",
+        reason: "install result unreadable",
+      }]
+      : facts.restartSignalsUnread,
     restartPending: result.rebootRequired === true ||
-      anyRestartPending(reply.host.restartPending),
+      facts.restartPending,
     osBuild: reply.host.osBuild,
     lastBootTime: reply.host.lastBootTime,
     cleaned: reply.cleaned,
@@ -929,9 +938,6 @@ export async function updatesInstall(
       "updatesInstall: the install failed on the host; the record lists " +
         "each update's outcome. " + SCAN_AGAIN,
     );
-  }
-  if (noneReadable(reply.host.restartPending)) {
-    throw new Error("updatesInstall: restart-signal-unknown. " + SCAN_AGAIN);
   }
   ctx.logger.info(
     "updatesInstall: {installed} installed, {withErrors} with errors, {failed} failed, {notOffered} not offered",

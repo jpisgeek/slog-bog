@@ -17,10 +17,12 @@ import {
 } from "./_lib/text.ts";
 import type { Ctx } from "./_lib/transport.ts";
 import {
+  encodeCommand,
   GlobalArgsSchema,
   runPowerShell,
   scpArgs,
   SSH_ARGUMENTS_UPGRADE,
+  sshArgs,
 } from "./_lib/transport.ts";
 import { hostAnswersChecks, logged } from "./_lib/records.ts";
 import { withHostWork } from "./_lib/host_state.ts";
@@ -31,7 +33,12 @@ export const BuildImageArgsSchema = z.object({
   edition: RemoteText(128).refine((edition) => edition.length > 0),
   outputPath: VhdxPath,
   sizeGb: z.number().int().min(32).max(2048).default(64),
-  rebuild: z.boolean().default(false),
+  rebuild: z.boolean().default(false).describe(
+    "Build a new image. Requires confirmReplace equal to outputPath.",
+  ),
+  confirmReplace: z.string().optional().describe(
+    "For rebuild, repeat outputPath exactly to authorize replacement.",
+  ),
 });
 
 /** Arguments for deleting an unattached virtual disk. */
@@ -95,7 +102,8 @@ export async function deleteDisk(
     script: withHostWork(
       `${FindAttachedDisk}
 $path = $Data.path
-if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'disk is missing' }
+if (-not (Test-Present $path)) { throw 'disk is missing' }
+if ((Get-Item -LiteralPath $path -Force) -isnot [IO.FileInfo]) { throw 'disk is not a file' }
 Assert-CaseInsensitivePath $path
 $disk = Get-VHD -Path $path
 if ($disk.Attached -isnot [bool] -or $disk.ParentPath -isnot [string] -or $null -eq $disk.VhdType) { throw 'disk chain unreadable' }
@@ -131,7 +139,10 @@ export async function buildWindowsImage(
   input: z.infer<typeof BuildImageArgsSchema>,
   ctx: Ctx,
 ) {
-  const args = BuildImageArgsSchema.parse(input);
+  const { confirmReplace, ...args } = BuildImageArgsSchema.parse(input);
+  if (args.rebuild && confirmReplace !== args.outputPath) {
+    throw new Error("image-replace-confirmation-required");
+  }
   const g = GlobalArgsSchema.parse(ctx.globalArgs);
   const id = await resourceId(
     targetKey(g),
@@ -209,17 +220,12 @@ try {
     $stage = 'prepare-output'
     $folder = Split-Path -Parent $output
     [void][IO.Directory]::CreateDirectory($folder)
-    if ($exists) {
-      $attached = (Get-VHD -Path $output).Attached
-      if ($attached -isnot [bool]) { throw 'disk attachment unreadable' }
-      if ((Find-AttachedDisk $output) -or $attached) { throw 'image is attached' }
-      Remove-Item -LiteralPath $output
-    }
+    $temp = Join-Path $folder ([Guid]::NewGuid().ToString('N') + '.vhdx')
     $stage = 'create-vhd'
-    New-VHD -Path $output -Dynamic -SizeBytes ($Data.sizeGb * 1GB) | Out-Null
+    New-VHD -Path $temp -Dynamic -SizeBytes ($Data.sizeGb * 1GB) | Out-Null
     $created = $true
     $stage = 'mount-vhd'
-    $vhd = Mount-VHD -Path $output -PassThru
+    $vhd = Mount-VHD -Path $temp -PassThru
     $mountedVhd = $true
     $number = $vhd.DiskNumber
     if ($null -eq $number) { throw 'disk number unreadable' }
@@ -255,16 +261,28 @@ try {
     }
   } finally {
     try {
-      if ($mountedVhd) { Dismount-VHD -Path $output }
+      if ($mountedVhd) { Dismount-VHD -Path $temp }
     } finally {
       if ($mountedIso) { Dismount-DiskImage -ImagePath $iso.FullName | Out-Null }
     }
+  }
+  $stage = 'verify-image'
+  $built = Get-VHD -Path $temp
+  if ($built.Attached -isnot [bool] -or $built.Attached -or -not ([uint64]$built.Size).Equals([uint64]($Data.sizeGb * 1GB)) -or
+      -not (Test-VHD -Path $temp)) { throw 'image check failed' }
+  $stage = 'publish-image'
+  if ($exists) {
+    $attached = (Get-VHD -Path $output).Attached
+    if ($attached -isnot [bool] -or $attached -or (Find-AttachedDisk $output)) { throw 'image is attached' }
+    [IO.File]::Replace($temp, $output, [System.Management.Automation.Language.NullString]::Value)
+  } else {
+    [IO.File]::Move($temp, $output)
   }
   $complete = $true
 } catch {
   throw ('win-image-stage:' + $stage)
 } finally {
-  if ($created -and -not $complete) { Remove-Item -LiteralPath $output }
+  if ($created -and -not $complete) { Remove-Item -LiteralPath $temp }
 }
 $record | ConvertTo-Json -Compress
 `,
@@ -323,7 +341,8 @@ const UploadFolder = FindAttachedDisk + String.raw`
 $dest = [IO.Path]::GetFullPath($Data.destPath)
 $partial = $dest + '.partial'
 $dir = [IO.Path]::GetDirectoryName($dest)
-if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw 'hyperv-upload:folder-missing' }
+if (-not (Test-Present $dir)) { throw 'hyperv-upload:folder-missing' }
+if ((Get-Item -LiteralPath $dir -Force) -isnot [IO.DirectoryInfo]) { throw 'upload path is not a folder' }
 Assert-CaseInsensitivePath $dir
 $root = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath (Get-VMHost).VirtualMachinePath).ProviderPath).TrimEnd('\')
 $folder = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $dir).ProviderPath)
@@ -345,8 +364,7 @@ foreach ($vm in @(Get-VM -ErrorAction Stop)) {
 }
 `;
 
-const ReserveUpload = withHostWork(
-  UploadFolder + UploadChecks + String.raw`
+const ReserveUpload = UploadFolder + UploadChecks + String.raw`
 if (Test-Present $partial) { throw 'hyperv-upload:partial-exists' }
 $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($folder))
 if ($volume.AvailableFreeSpace -lt ([long]$Data.sizeBytes + 1GB)) { throw 'hyperv-upload:space' }
@@ -359,8 +377,7 @@ catch {
 }
 $file.Dispose()
 @{ fileId = Get-FileIdentity $partial } | ConvertTo-Json -Compress
-`,
-);
+`;
 
 const CheckPartial = String.raw`
 $item = Get-Item -LiteralPath $partial -Force
@@ -368,18 +385,15 @@ if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
     -not (Test-SameText (Get-FileIdentity $partial) $Data.fileId)) { throw 'hyperv-upload:partial-changed' }
 `;
 
-const FinishUpload = withHostWork(
-  UploadFolder + UploadChecks + CheckPartial + String.raw`
+const FinishUpload = UploadFolder + UploadChecks + CheckPartial + String.raw`
 $hash = Get-FileHash -LiteralPath $partial -Algorithm SHA256
 if (-not $item.Length.Equals([long]$Data.sizeBytes) -or -not (Test-SameName $hash.Hash $Data.sha256)) { throw 'hyperv-upload:hash-mismatch' }
 try { [IO.File]::Move($partial, $dest) }
 catch { throw 'hyperv-upload:rename-failed' }
 @{ done = $true } | ConvertTo-Json -Compress
-`,
-);
+`;
 
-const CleanUpload = withHostWork(
-  UploadFolder + String.raw`
+const CleanUpload = UploadFolder + String.raw`
 try {
   if (Test-Present $partial) {
 ` + CheckPartial + String.raw`
@@ -398,11 +412,11 @@ if ($Data.finishing -and $gone -and (Test-Present $dest)) {
     (Test-SameText (Get-FileIdentity $dest) $Data.fileId)
 }
 @{ gone = $gone; inPlace = $inPlace } | ConvertTo-Json -Compress
-`,
-);
+`;
 
 function checkUpload(signal: AbortSignal) {
   if (signal.aborted) {
+    if (signal.reason === "holder") throw new Error("upload holder lost");
     throw new Error(
       signal.reason instanceof DOMException &&
         signal.reason.name === "TimeoutError"
@@ -437,6 +451,74 @@ async function localImage(path: string, signal: AbortSignal) {
   }
 }
 
+// A normal disconnect gives ReadToEnd EOF and runs Exit-HostWork. If
+// Windows kills PowerShell first, the slot stays taken until the last
+// handle closes. Other work then ends before restartHost can proceed.
+export const HoldUpload = `$ErrorActionPreference = 'Stop'
+$out = [Console]::OpenStandardOutput()
+try {
+` + withHostWork(`$out.WriteByte(1)
+$out.Flush()
+$null = [Console]::In.ReadToEnd()`) + `
+} catch {
+  if ($_.Exception.Message.Equals('hyperv-host:work-full')) { $out.WriteByte(2) }
+  elseif ($_.Exception.Message.Equals('hyperv-host:restart-running')) { $out.WriteByte(3) }
+  exit 1
+}`;
+
+async function withUploadSlot(
+  g: z.infer<typeof GlobalArgsSchema>,
+  cancel: AbortSignal,
+  transfer: (signal: AbortSignal, lost: AbortSignal) => Promise<void>,
+) {
+  checkUpload(cancel);
+  const lost = new AbortController();
+  const signal = AbortSignal.any([cancel, lost.signal]);
+  // swamp-quality-ignore deno-command: fixed encoded holder over the same pinned SSH connection options
+  const child = new Deno.Command("ssh", {
+    args: sshArgs(g, encodeCommand(HoldUpload)),
+    stdin: "piped",
+    stdout: "piped",
+    stderr: "null",
+  }).spawn();
+  const ended = child.status.then(() => lost.abort("holder"));
+  const reader = child.stdout.getReader();
+  const stopWaiting = () => {
+    void reader.cancel().catch(() => {});
+  };
+  cancel.addEventListener("abort", stopWaiting, { once: true });
+  try {
+    const { value } = await reader.read().catch(() => ({ value: undefined }));
+    cancel.removeEventListener("abort", stopWaiting);
+    checkUpload(cancel);
+    if (value?.length === 1 && value[0] === 2) {
+      throw new Error("host-work-full");
+    }
+    if (value?.length === 1 && value[0] === 3) {
+      throw new Error("host-restart-running");
+    }
+    if (value?.length !== 1 || value[0] !== 1 || lost.signal.aborted) {
+      throw new Error("upload holder failed");
+    }
+    await transfer(signal, lost.signal);
+    checkUpload(lost.signal);
+  } finally {
+    cancel.removeEventListener("abort", stopWaiting);
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch { /* already ended */ }
+    }, 5000);
+    try {
+      await child.stdin.close().catch(() => {});
+      await ended;
+      await reader.cancel().catch(() => {});
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
 export async function uploadImage(
   input: z.infer<typeof UploadImageArgsSchema>,
   ctx: Ctx,
@@ -455,71 +537,74 @@ export async function uploadImage(
   const local = await localImage(localPath, signal);
   if (local.sha256 !== sha256) throw new Error("local image hash mismatch");
   const data = { destPath, ...local };
-  const call = async (
-    script: string,
-    fields: Record<string, unknown>,
-    cancel = signal,
-  ) => {
+  await withUploadSlot(g, signal, async (active, lost) => {
+    const call = async (
+      script: string,
+      fields: Record<string, unknown>,
+      cancel = active,
+    ) => {
+      try {
+        return oneEnvelope(
+          await runPowerShell(g, "", cancel, { script, data: fields }),
+          "uploadImage",
+        );
+      } catch (error) {
+        checkUpload(cancel);
+        throw error;
+      }
+    };
+    const { fileId } = parseRow(
+      z.object({ fileId: z.string().regex(/^[A-F0-9]{48}$/) }).strict(),
+      await call(ReserveUpload, data),
+      "upload reservation",
+    );
+    let finishing = false;
     try {
-      return oneEnvelope(
-        await runPowerShell(g, "", cancel, { script, data: fields }),
-        "uploadImage",
+      let success = false;
+      try {
+        active.throwIfAborted();
+        // swamp-quality-ignore deno-command: scp transfers the image over SFTP with fixed options from scpArgs and no shell
+        const child = new Deno.Command("scp", {
+          args: scpArgs(g, localPath, destPath),
+          signal: active,
+          stdin: "null",
+          stdout: "null",
+          stderr: "null",
+        }).spawn();
+        success = (await child.status).success;
+      } catch {
+        success = false;
+      }
+      checkUpload(active);
+      if (!success) throw new Error("upload scp failed");
+      finishing = true;
+      parseRow(
+        z.object({ done: z.literal(true) }).strict(),
+        await call(FinishUpload, { ...data, fileId }),
+        "upload result",
       );
     } catch (error) {
-      checkUpload(cancel);
-      throw error;
+      let cleanup;
+      try {
+        checkUpload(lost);
+        cleanup = parseRow(
+          z.object({ gone: z.boolean(), inPlace: z.boolean() }).strict(),
+          await call(
+            CleanUpload,
+            { destPath, fileId, finishing },
+            AbortSignal.any([lost, AbortSignal.timeout(30000)]),
+          ),
+          "upload cleanup",
+        );
+      } catch { /* A failed cleanup check cannot confirm removal. */ }
+      if (!finishing || !cleanup?.gone || !cleanup.inPlace) {
+        const reason = error instanceof Error ? error.message : "upload failed";
+        const partial = cleanup?.gone ? "gone" : "not confirmed gone";
+        const destination = finishing ? "; destination not confirmed" : "";
+        throw new Error(`${reason}; partial ${partial}${destination}`);
+      }
     }
-  };
-  const { fileId } = parseRow(
-    z.object({ fileId: z.string().regex(/^[A-F0-9]{48}$/) }).strict(),
-    await call(ReserveUpload, data),
-    "upload reservation",
-  );
-  let finishing = false;
-  try {
-    let success = false;
-    try {
-      signal.throwIfAborted();
-      // swamp-quality-ignore deno-command: scp transfers the image over SFTP with fixed options from scpArgs and no shell
-      const child = new Deno.Command("scp", {
-        args: scpArgs(g, localPath, destPath),
-        signal,
-        stdin: "null",
-        stdout: "null",
-        stderr: "null",
-      }).spawn();
-      success = (await child.status).success;
-    } catch {
-      success = false;
-    }
-    checkUpload(signal);
-    if (!success) throw new Error("upload scp failed");
-    finishing = true;
-    parseRow(
-      z.object({ done: z.literal(true) }).strict(),
-      await call(FinishUpload, { ...data, fileId }),
-      "upload result",
-    );
-  } catch (error) {
-    let cleanup;
-    try {
-      cleanup = parseRow(
-        z.object({ gone: z.boolean(), inPlace: z.boolean() }).strict(),
-        await call(
-          CleanUpload,
-          { destPath, fileId, finishing },
-          AbortSignal.timeout(30000),
-        ),
-        "upload cleanup",
-      );
-    } catch { /* A failed cleanup check cannot confirm removal. */ }
-    if (!finishing || !cleanup?.gone || !cleanup.inPlace) {
-      const reason = error instanceof Error ? error.message : "upload failed";
-      const partial = cleanup?.gone ? "gone" : "not confirmed gone";
-      const destination = finishing ? "; destination not confirmed" : "";
-      throw new Error(`${reason}; partial ${partial}${destination}`);
-    }
-  }
+  });
   const record = UploadSchema.parse({
     ...data,
     elapsedMs: Math.round(performance.now() - start),
@@ -537,7 +622,8 @@ export async function uploadImage(
 /** The methods of this area. @jpisgeek/hyperv/image and @jpisgeek/hyperv share them. */
 export const IMAGE_METHODS = {
   buildWindowsImage: {
-    description: "Build a generic Windows image from an exact ISO edition.",
+    description:
+      "Build a generic Windows image from an exact ISO edition. For rebuild, set confirmReplace to outputPath exactly.",
     arguments: BuildImageArgsSchema,
     execute: logged("buildWindowsImage", buildWindowsImage),
   },

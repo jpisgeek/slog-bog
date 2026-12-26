@@ -1,3 +1,5 @@
+import { encodeCommand } from "./_lib/transport.ts";
+import { fakeHolder } from "./test_source.ts";
 /**
  * Every reply that crosses the PowerShell boundary, in all 27 methods, is
  * parsed whole against a closed schema before any field is read.
@@ -19,7 +21,7 @@ import { model, waitClock } from "./hyperv.ts";
 
 import { model as host } from "./host.ts";
 import { model as vm } from "./vm.ts";
-import { model as image } from "./image.ts";
+import { HoldUpload, model as image } from "./image.ts";
 import { model as updates } from "./updates.ts";
 
 type Json = Record<string, unknown>;
@@ -473,6 +475,10 @@ class FakeCommand {
         stdin: null,
       });
       return { status: Promise.resolve({ success: true }) };
+    }
+    if (this.args.at(-1)?.endsWith(encodeCommand(HoldUpload))) {
+      raw.push({ argv: [this.cmd, ...this.args], stdin: "" });
+      return fakeHolder();
     }
     const reply = queue.shift();
     if (reply === undefined) throw new Error("fake ssh: no reply queued");

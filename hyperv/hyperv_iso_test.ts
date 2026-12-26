@@ -149,7 +149,7 @@ Deno.test("attachIso checks the host and hash before adding a drive and rolls ba
     "if (-not (Test-SameText $vm.Generation.ToString() '2')) { throw 'ISO requires Generation 2' }",
     "if ($dvds.Count -gt 1) { throw 'VM already has a DVD drive' }",
     "$path = [IO.Path]::GetFullPath($Data.isoPath)",
-    "if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'ISO file missing' }",
+    "if (-not (Test-Present $path)) { throw 'ISO file missing' }",
     "$root = [IO.Path]::GetFullPath((Get-VMHost).VirtualMachinePath).TrimEnd('\\')",
     "$inside = $false",
     "for ($cur = $path; $cur; $cur = [IO.Path]::GetDirectoryName($cur)) {",

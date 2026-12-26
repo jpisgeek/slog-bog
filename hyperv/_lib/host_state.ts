@@ -55,11 +55,15 @@ export const RestartFields = {
   restartPendingDetail: detail,
   restartSignalsUnread: z.array(
     z.object({
-      signal: detail.keyof(),
-      reason: z.enum(["not readable over SSH", "registry key unreadable"]),
+      signal: z.enum([...names, "installResult"]),
+      reason: z.enum([
+        "not readable over SSH",
+        "registry key unreadable",
+        "install result unreadable",
+      ]),
     }).strict(),
-  ).max(names.length).describe(
-    "Signals the host did not let us read and their fixed reasons. Each has a null value, never false. Empty when all were read.",
+  ).max(names.length + 1).describe(
+    "Unread host signals and installer result with fixed reasons. Each has a null value, never false. Empty when all were read.",
   ),
 };
 // Only the report reads records written before these fields were required.
@@ -69,6 +73,7 @@ export const HistoricalRestartFields = {
   restartSignalsUnread: RestartFields.restartSignalsUnread.optional(),
 };
 export function anyRestartPending(s: Signals): boolean {
+  if (noneReadable(s)) throw new Error("restart-signal-unknown");
   return names.some((name) => s[name] === true);
 }
 export function noneReadable(s: Signals) {

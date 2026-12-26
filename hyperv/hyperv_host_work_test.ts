@@ -17,6 +17,7 @@ import {
   assertThrows,
 } from "jsr:@std/assert@1";
 import {
+  anyRestartPending,
   HOST_WORK,
   HOST_WORK_SLOTS,
   RESTART_GATE,
@@ -73,11 +74,13 @@ Deno.test("long VM and image work runs as host work; nothing else does", () => {
       s.includes("$hostWork = Enter-HostWork")
     );
     if (name === "uploadImage") {
-      assertEquals(holding.length, 2);
-      assertEquals(sent, [holding[0], "", holding[1]]);
-      assertEquals(GOLDEN[name].spawns[1].argv[0], "scp");
-      assertStringIncludes(holding[0], "AvailableFreeSpace");
-      assertStringIncludes(holding[1], "Get-FileHash");
+      assertEquals(holding, [sent[0]]);
+      assertStringIncludes(sent[0], "[Console]::In.ReadToEnd()");
+      assertStringIncludes(sent[0], "finally { Exit-HostWork $hostWork }");
+      assert(GOLDEN[name].spawns[0].argv.at(-1).length < 8191);
+      assertEquals(GOLDEN[name].spawns[2].argv[0], "scp");
+      assertStringIncludes(sent[1], "AvailableFreeSpace");
+      assertStringIncludes(sent[3], "Get-FileHash");
     } else if (WORK.includes(name)) {
       // Exactly the changing call holds a slot; reads before and after do not.
       assertEquals(holding.length, 1, `${name} holds no slot or several`);
@@ -231,7 +234,7 @@ Deno.test("image work requires attachment and mount facts before mutation", () =
       [disk, "$disk.Attached -isnot [bool]", "Remove-Item -LiteralPath $path"],
       [disk, "$attached -isnot [bool]", "Remove-Item -LiteralPath $path"],
       [image, "$image.Attached -isnot [bool]", "$image = Mount-DiskImage"],
-      [image, "$attached -isnot [bool]", "Remove-Item -LiteralPath $output"],
+      [image, "$attached -isnot [bool]", "[IO.File]::Replace($temp, $output"],
       [image, "$null -eq $number", "Initialize-Disk -Number"],
       [
         scripts("provisionLinux")[0],
@@ -251,4 +254,43 @@ Deno.test("image work requires attachment and mount facts before mutation", () =
     );
   }
   assertEquals(image.split("$attached -isnot [bool]").length, 3);
+});
+
+Deno.test("a restart check requires one readable signal", () => {
+  const signals = {
+    componentServicing: null,
+    windowsUpdate: null,
+    updateAgent: null,
+    restartRequested: null,
+  };
+  assertThrows(
+    () => anyRestartPending(signals),
+    Error,
+    "restart-signal-unknown",
+  );
+  assertEquals(anyRestartPending({ ...signals, windowsUpdate: false }), false);
+  assertEquals(anyRestartPending({ ...signals, windowsUpdate: true }), true);
+});
+
+Deno.test("image build checks the dismounted temporary disk before replacement", () => {
+  const script = scripts("buildWindowsImage")[0];
+  let pos = -1;
+  for (
+    const token of [
+      "Join-Path $folder ([Guid]::NewGuid()",
+      "New-VHD -Path $temp",
+      "Mount-VHD -Path $temp",
+      "Dismount-VHD -Path $temp",
+      "Test-VHD -Path $temp",
+      "Find-AttachedDisk $output",
+      "[IO.File]::Replace($temp, $output",
+      "$complete = $true",
+      "if ($created -and -not $complete) { Remove-Item -LiteralPath $temp }",
+    ]
+  ) {
+    pos = script.indexOf(token, pos + 1);
+    assert(pos >= 0, token);
+  }
+  assert(!script.includes("Remove-Item -LiteralPath $output"));
+  assertStringIncludes(script, "[IO.File]::Move($temp, $output)");
 });

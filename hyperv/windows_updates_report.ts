@@ -173,9 +173,11 @@ export type CleanInput = RunFacts & {
 // Check the detail too. Older scans could store false for an unknown signal.
 function restartState(a: Scan): boolean | null {
   const d = a.restartPendingDetail;
-  if (a.restartPending || anyRestartPending(d)) return true;
+  if (a.restartPending) return true;
+  if (noneReadable(d)) return null;
+  if (anyRestartPending(d)) return true;
   if (
-    a.restartPending === null || noneReadable(d) ||
+    a.restartPending === null ||
     JSON.stringify(a.restartSignalsUnread) !==
       JSON.stringify(restartFacts(d).restartSignalsUnread)
   ) return null;
@@ -270,7 +272,12 @@ export function judgeClean(
     if (inst.restartPending === null) {
       why.push("the install restart status is unknown");
     }
-    if (inst.rebootRequired === null) {
+    if (
+      inst.rebootRequired === null ||
+      inst.restartSignalsUnread?.some(({ signal }) =>
+        signal === "installResult"
+      )
+    ) {
       why.push("the install's restart need was not read");
     }
     if (inst.error !== null) why.push("the install reported an error");
@@ -545,6 +552,7 @@ export function render(s: ReturnType<typeof summarise>): string {
     windowsUpdate: "Windows Update",
     updateAgent: "update agent",
     restartRequested: "restart request",
+    installResult: "install result",
   };
   const unread = s.clean
     ? s.after?.restartSignalsUnread?.map(({ signal, reason }) =>

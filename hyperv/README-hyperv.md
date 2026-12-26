@@ -74,15 +74,17 @@ boot time for stableSec, and reports no pending restart. Safe to run again.
 
 #### `buildWindowsImage`
 
-Build a generic Windows image from an exact ISO edition.
+Build a generic Windows image from an exact ISO edition. For rebuild, set
+confirmReplace to outputPath exactly.
 
-| argument     | type    | required | default | description |
-| ------------ | ------- | -------- | ------- | ----------- |
-| `isoPath`    | string  | yes      |         |             |
-| `edition`    | string  | yes      |         |             |
-| `outputPath` | string  | yes      |         |             |
-| `sizeGb`     | integer | no       | `64`    |             |
-| `rebuild`    | boolean | no       | `false` |             |
+| argument         | type    | required | default | description                                                      |
+| ---------------- | ------- | -------- | ------- | ---------------------------------------------------------------- |
+| `isoPath`        | string  | yes      |         |                                                                  |
+| `edition`        | string  | yes      |         |                                                                  |
+| `outputPath`     | string  | yes      |         |                                                                  |
+| `sizeGb`         | integer | no       | `64`    |                                                                  |
+| `rebuild`        | boolean | no       | `false` | Build a new image. Requires confirmReplace equal to outputPath.  |
+| `confirmReplace` | string  | no       |         | For rebuild, repeat outputPath exactly to authorize replacement. |
 
 #### `uploadImage`
 
@@ -404,6 +406,13 @@ package page. Its methods are the same definitions as theirs.
 **Change history.**
 
 **Change notes (2026.12.26.3).**
+
+**Renamed or changed arguments.** For `buildWindowsImage` with `rebuild: true`,
+add `confirmReplace` and copy `outputPath` exactly, including case. A mismatch
+or omission stops the build (`image-replace-confirmation-required`). The host
+builds a temporary VHDX beside the target. It replaces the old image only after
+dismount, size and validity checks and a fresh attachment check. Allow space for
+both files. A failed build removes its temporary file.
 
 The global arguments user and timeoutSec are now sshUser and sshTimeoutSec;
 Swamp moves stored values by itself (upgrade to 2026.12.26.3). The upgrade

@@ -66,3 +66,26 @@ Deno.test("image: deleteDisk accepts a valid reply and refuses an extra field", 
     Deno.Command = real;
   }
 });
+
+Deno.test("rebuild needs the exact output path before host work", async () => {
+  const def = model.methods.buildWindowsImage;
+  const outputPath = "C:\\images\\base.vhdx";
+  for (const confirmReplace of [undefined, outputPath.toUpperCase()]) {
+    const args = def.arguments.parse({
+      isoPath: "C:\\iso\\win.iso",
+      edition: "Pro",
+      outputPath,
+      rebuild: true,
+      confirmReplace,
+    });
+    await assertRejects(
+      () =>
+        def.execute(
+          args,
+          { logger: { info() {}, warning() {} } } as unknown as Ctx,
+        ),
+      Error,
+      "image-replace-confirmation-required",
+    );
+  }
+});

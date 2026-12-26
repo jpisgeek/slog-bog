@@ -492,6 +492,10 @@ export const FIXED_REFUSALS = [
   "ISO rollback failed drive or boot order may have changed",
   "DVD read-back differs",
   "ISO file missing",
+  "ISO is not a file",
+  "disk is not a file",
+  "image check failed",
+  "upload path is not a folder",
   "ISO hash mismatch",
   "ISO outside VirtualMachinePath",
   "ISO path has a reparse point",
@@ -592,7 +596,7 @@ export function refusalCode(text: string): string {
  */
 export function classifyRemote(stderr: string): string {
   const stage = stderr.match(
-    /win-image-stage:(mount-iso|resolve-media|select-edition|prepare-output|create-vhd|mount-vhd|partition-vhd|apply-image|install-boot-files|record-image)\b/,
+    /win-image-stage:(mount-iso|resolve-media|select-edition|prepare-output|create-vhd|mount-vhd|partition-vhd|apply-image|install-boot-files|record-image|verify-image|publish-image)\b/,
   );
   if (stage) return "win-image-" + stage[1];
   // Every refusal in the delete script names its guard with this marker, so
