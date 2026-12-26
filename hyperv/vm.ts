@@ -2929,6 +2929,127 @@ async function consoleThumbnail(input: unknown, ctx: Ctx) {
   ];
 }
 
+const IsoPath = WindowsPath.refine((path) => /\.iso$/i.test(path));
+const IsoHash = z.string().regex(/^[0-9a-f]{64}$/);
+const IsoTarget = z.object({
+  vmName: SafeName,
+  confirmName: SafeName.describe("Repeat vmName exactly, including case."),
+});
+const DetachIsoArgs = IsoTarget.refine((v) => v.vmName === v.confirmName, {
+  message: "confirmName must match vmName exactly",
+  path: ["confirmName"],
+});
+const AttachIsoArgs = IsoTarget.extend({
+  isoPath: IsoPath.describe("Existing ISO under the host VirtualMachinePath."),
+  isoSha256: IsoHash.describe("Expected SHA-256 in lower-case hexadecimal."),
+  bootFirst: z.boolean().default(false),
+}).refine((v) => v.vmName === v.confirmName, {
+  message: "confirmName must match vmName exactly",
+  path: ["confirmName"],
+});
+
+const IsoVm = RESOLVE_ONE_VM_FROM_DATA + String.raw`
+if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
+$dvds = @(Get-VMDvdDrive -VM $vm)
+function Test-FirstDevice($drive) {
+  $first = @((Get-VMFirmware -VM $vm).BootOrder)[0]
+  return ($null -ne $first.Device -and $drive.Id -and (Test-SameName ([string]$first.Device.Id) ([string]$drive.Id)))
+}
+`;
+
+const AttachIsoScript = IsoVm + PathPresence + FileIdentity + FolderCase +
+  CasePath + String.raw`
+if (-not (Test-SameText $vm.Generation.ToString() '2')) { throw 'ISO requires Generation 2' }
+if ($dvds.Count -ne 0) { throw 'VM already has a DVD drive' }
+$path = [IO.Path]::GetFullPath($Data.isoPath)
+if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'ISO file missing' }
+$root = [IO.Path]::GetFullPath((Get-VMHost).VirtualMachinePath).TrimEnd('\')
+$inside = $false
+for ($cur = $path; $cur; $cur = [IO.Path]::GetDirectoryName($cur)) {
+  if ((Get-Item -LiteralPath $cur -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'ISO path has a reparse point' }
+  if (Test-SameName ($cur.TrimEnd('\')) $root) { $inside = $true }
+}
+if (-not $inside) { throw 'ISO outside VirtualMachinePath' }
+Assert-CaseInsensitivePath $path
+$hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+if (-not (Test-SameName $hash $Data.isoSha256)) { throw 'ISO hash mismatch' }
+# Hashing can take time. Check the same VM again before adding the drive.
+$vm = Get-VM -Id $vm.Id
+if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
+if (@(Get-VMDvdDrive -VM $vm).Count -ne 0) { throw 'VM already has a DVD drive' }
+$order = @((Get-VMFirmware -VM $vm).BootOrder)
+$dvd = Add-VMDvdDrive -VM $vm -Path $path -PassThru
+try {
+  if ($Data.bootFirst) { Set-VMFirmware -VM $vm -FirstBootDevice $dvd }
+  $after = @(Get-VMDvdDrive -VM $vm)
+  if ($after.Count -ne 1 -or -not (Test-SameName $after[0].Path $Data.isoPath)) { throw 'DVD read-back differs' }
+  $firstBoot = Test-FirstDevice $after[0]
+  if ($Data.bootFirst -and -not $firstBoot) { throw 'boot order read-back differs' }
+  [pscustomobject]@{ firstBoot = $firstBoot } | ConvertTo-Json -Compress
+} catch {
+  try { Remove-VMDvdDrive -VMDvdDrive $dvd -Confirm:$false }
+  finally { Set-VMFirmware -VM $vm -BootOrder $order }
+  throw
+}
+`;
+
+const DetachIsoScript = IsoVm + String.raw`
+if ($dvds.Count -ne 1) { throw 'expected exactly one DVD drive' }
+$legacy = Test-SameText $vm.Generation.ToString() '1'
+if ($legacy) {
+  $order = @((Get-VMBios -VM $vm).StartupOrder)
+  $firstBoot = Test-SameName ([string]$order[0]) 'CD'
+} else {
+  $firstBoot = Test-FirstDevice $dvds[0]
+}
+if ($firstBoot) {
+  $disks = @(Get-VMHardDiskDrive -VM $vm)
+  if ($disks.Count -eq 0) { throw 'no hard disk for boot' }
+  if ($legacy) {
+    $rest = @($order | Where-Object { -not (Test-SameName ([string]$_) 'IDE') })
+    Set-VMBios -VM $vm -StartupOrder (@('IDE') + $rest)
+    if (-not (Test-SameName ([string](Get-VMBios -VM $vm).StartupOrder[0]) 'IDE')) { throw 'boot order read-back differs' }
+  } else {
+    Set-VMFirmware -VM $vm -FirstBootDevice $disks[0]
+    if (-not (Test-FirstDevice $disks[0])) { throw 'boot order read-back differs' }
+  }
+}
+Remove-VMDvdDrive -VMDvdDrive $dvds[0] -Confirm:$false
+if (@(Get-VMDvdDrive -VM $vm).Count -ne 0) { throw 'DVD read-back differs' }
+[pscustomobject]@{ firstBoot = $false } | ConvertTo-Json -Compress
+`;
+
+async function changeIso(input: unknown, ctx: Ctx, attach: boolean) {
+  const iso = attach ? AttachIsoArgs.parse(input) : null;
+  const args = iso ?? DetachIsoArgs.parse(input);
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const what = attach ? "attachIso" : "detachIso";
+  const raw = await runPowerShell(g, "", ctx.signal, {
+    script: attach ? AttachIsoScript : DetachIsoScript,
+    data: args,
+  });
+  const { firstBoot } = parseRow(
+    z.object({ firstBoot: z.boolean() }).strict(),
+    oneEnvelope(raw, what),
+    what,
+  );
+  if (iso ? iso.bootFirst && !firstBoot : firstBoot) {
+    throw new Error("boot order read-back differs");
+  }
+  return [
+    await ctx.writeResource(
+      "dvdDrive",
+      await resourceId(targetKey(g), "dvd-drive", args.vmName),
+      {
+        vmName: args.vmName,
+        isoPath: iso?.isoPath ?? null,
+        isoSha256: iso?.isoSha256 ?? null,
+        firstBoot,
+      },
+    ),
+  ];
+}
+
 /** The methods of this area. @jpisgeek/hyperv/vm and @jpisgeek/hyperv share them. */
 export const VM_METHODS = {
   createVm: {
@@ -2992,6 +3113,18 @@ export const VM_METHODS = {
     arguments: ResizeDiskArgs,
     execute: logged("resizeDisk", resizeDisk),
   },
+  attachIso: {
+    description:
+      "Verify an ISO and add a DVD drive to a stopped Generation 2 VM without a DVD drive. Optionally boot from it first.",
+    arguments: AttachIsoArgs,
+    execute: logged("attachIso", (input, ctx) => changeIso(input, ctx, true)),
+  },
+  detachIso: {
+    description:
+      "Remove the only DVD drive from a stopped VM. If it boots first, move the first hard disk ahead of it.",
+    arguments: DetachIsoArgs,
+    execute: logged("detachIso", (input, ctx) => changeIso(input, ctx, false)),
+  },
   start: {
     description: "Start a VM. No-op if already running; verifies by " +
       "reading the state back rather than trusting the cmdlet's exit.",
@@ -3040,6 +3173,18 @@ export const VM_METHODS = {
 
 /** The records the methods of this area write. */
 export const VM_RESOURCES = {
+  dvdDrive: {
+    description:
+      "Verified DVD drive state after attaching or detaching an ISO.",
+    schema: z.object({
+      vmName: SafeName,
+      isoPath: IsoPath.nullable(),
+      isoSha256: IsoHash.nullable(),
+      firstBoot: z.boolean(),
+    }).strict(),
+    lifetime: "infinite" as const,
+    garbageCollection: 10,
+  },
   networkAdapter: {
     description: "Verified MAC address spoofing setting for one VM adapter.",
     schema: NetworkAdapterRecord,
@@ -3088,6 +3233,8 @@ export const VM_MUTATING_METHODS = [
   "setMemory",
   "setNetworkAdapter",
   "resizeDisk",
+  "attachIso",
+  "detachIso",
   "start",
   "stop",
   "checkpoint",

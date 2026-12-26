@@ -685,6 +685,10 @@ typeCaveats:
     - **`createVm` and `provisionWindows` can record a VM without a disk.**
       The `vm` record accepted a missing `diskPath` but not a null one.
   "@jpisgeek/hyperv/vm": |
+    Attach one ISO at a time under the host's VirtualMachinePath. Stop the
+    VM before you attach or detach it. For an unsigned installer, create
+    the VM with `secureBoot` set to `off`. Attaching an ISO leaves Secure Boot unchanged.
+
     **Network adapters.** MAC address spoofing is off by default. It lets
     the guest send frames with other source MAC addresses. To change it
     while the VM runs, call `setNetworkAdapter` with the exact VM name in

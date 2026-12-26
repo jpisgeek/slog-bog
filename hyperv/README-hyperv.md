@@ -278,6 +278,29 @@ cloud-init runs growpart on the next boot.
 | `confirmGrow` | boolean | yes      |         | Must be true to confirm growth.                                  |
 | `timeoutSec`  | integer | no       | `1800`  | SSH timeout in seconds for disk growth.                          |
 
+#### `attachIso`
+
+Verify an ISO and add a DVD drive to a stopped Generation 2 VM without a DVD
+drive. Optionally boot from it first.
+
+| argument      | type    | required | default | description                                     |
+| ------------- | ------- | -------- | ------- | ----------------------------------------------- |
+| `vmName`      | string  | yes      |         |                                                 |
+| `confirmName` | string  | yes      |         | Repeat vmName exactly, including case.          |
+| `isoPath`     | string  | yes      |         | Existing ISO under the host VirtualMachinePath. |
+| `isoSha256`   | string  | yes      |         | Expected SHA-256 in lower-case hexadecimal.     |
+| `bootFirst`   | boolean | no       | `false` |                                                 |
+
+#### `detachIso`
+
+Remove the only DVD drive from a stopped VM. If it boots first, move the first
+hard disk ahead of it.
+
+| argument      | type   | required | default | description                            |
+| ------------- | ------ | -------- | ------- | -------------------------------------- |
+| `vmName`      | string | yes      |         |                                        |
+| `confirmName` | string | yes      |         | Repeat vmName exactly, including case. |
+
 #### `start`
 
 Start a VM. No-op if already running; verifies by reading the state back rather
@@ -359,6 +382,7 @@ be used again.
 | `hostBoot`         | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                                                                                                                                              | Proof of a stable boot after a restart, from waitHost.                                                    |
 | `image`            | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                                                                                                                                                                      | Windows golden image metadata.                                                                            |
 | `upload`           | infinite | `destPath`, `sizeBytes`, `sha256`, `elapsedMs`, `uploadedAt`                                                                                                                                                                                                                                                                                   | Verified VHDX upload.                                                                                     |
+| `dvdDrive`         | infinite | `vmName`, `isoPath`, `isoSha256`, `firstBoot`                                                                                                                                                                                                                                                                                                  | Verified DVD drive state after attaching or detaching an ISO.                                             |
 | `networkAdapter`   | infinite | `vmName`, `macAddress`, `switchName`, `macAddressSpoofing`                                                                                                                                                                                                                                                                                     | Verified MAC address spoofing setting for one VM adapter.                                                 |
 | `diskResize`       | infinite | `vmName`, `diskPath`, `oldSizeBytes`, `newSizeBytes`, `vhdType`                                                                                                                                                                                                                                                                                | Verified disk sizes before and after growth.                                                              |
 | `exec`             | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                                                                                                  | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |

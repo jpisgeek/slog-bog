@@ -467,6 +467,15 @@ export const DELETE_REFUSALS = [
  * remote text. A test keeps this list equal to the scripts' throws.
  */
 export const FIXED_REFUSALS = [
+  "DVD read-back differs",
+  "ISO file missing",
+  "ISO hash mismatch",
+  "ISO outside VirtualMachinePath",
+  "ISO path has a reparse point",
+  "ISO requires Generation 2",
+  "VM already has a DVD drive",
+  "expected exactly one DVD drive",
+  "no hard disk for boot",
   "expected exactly one adapter with that MAC",
   "MAC spoofing read-back differs",
   "VM name differs",

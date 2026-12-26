@@ -174,6 +174,29 @@ cloud-init runs growpart on the next boot.
 | `confirmGrow` | boolean | yes      |         | Must be true to confirm growth.                                  |
 | `timeoutSec`  | integer | no       | `1800`  | SSH timeout in seconds for disk growth.                          |
 
+#### `attachIso`
+
+Verify an ISO and add a DVD drive to a stopped Generation 2 VM without a DVD
+drive. Optionally boot from it first.
+
+| argument      | type    | required | default | description                                     |
+| ------------- | ------- | -------- | ------- | ----------------------------------------------- |
+| `vmName`      | string  | yes      |         |                                                 |
+| `confirmName` | string  | yes      |         | Repeat vmName exactly, including case.          |
+| `isoPath`     | string  | yes      |         | Existing ISO under the host VirtualMachinePath. |
+| `isoSha256`   | string  | yes      |         | Expected SHA-256 in lower-case hexadecimal.     |
+| `bootFirst`   | boolean | no       | `false` |                                                 |
+
+#### `detachIso`
+
+Remove the only DVD drive from a stopped VM. If it boots first, move the first
+hard disk ahead of it.
+
+| argument      | type   | required | default | description                            |
+| ------------- | ------ | -------- | ------- | -------------------------------------- |
+| `vmName`      | string | yes      |         |                                        |
+| `confirmName` | string | yes      |         | Repeat vmName exactly, including case. |
+
 #### `start`
 
 Start a VM. No-op if already running; verifies by reading the state back rather
@@ -248,6 +271,7 @@ be used again.
 
 | resource           | lifetime | fields                                                                                                                                                                                                                                                                                                                                         | description                                                                                               |
 | ------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `dvdDrive`         | infinite | `vmName`, `isoPath`, `isoSha256`, `firstBoot`                                                                                                                                                                                                                                                                                                  | Verified DVD drive state after attaching or detaching an ISO.                                             |
 | `networkAdapter`   | infinite | `vmName`, `macAddress`, `switchName`, `macAddressSpoofing`                                                                                                                                                                                                                                                                                     | Verified MAC address spoofing setting for one VM adapter.                                                 |
 | `diskResize`       | infinite | `vmName`, `diskPath`, `oldSizeBytes`, `newSizeBytes`, `vhdType`                                                                                                                                                                                                                                                                                | Verified disk sizes before and after growth.                                                              |
 | `exec`             | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                                                                                                  | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
@@ -256,6 +280,10 @@ be used again.
 | `vm`               | infinite | `name`, `id`, `diskPaths`, `adapters`, `state`, `cpuCount`, `status`, `generation`, `memoryAssignedBytes`, `uptimeSeconds`, `startupBytes`, `automaticStopAction`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`, `addressSource`, `secureBoot`, `secureBootTemplate`, `nestedVirtualization`, `automaticCheckpoints`, `seedPath` | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
 
 ## Notes
+
+Attach one ISO at a time under the host's VirtualMachinePath. Stop the VM before
+you attach or detach it. For an unsigned installer, create the VM with
+`secureBoot` set to `off`. Attaching an ISO leaves Secure Boot unchanged.
 
 **Network adapters.** MAC address spoofing is off by default. It lets the guest
 send frames with other source MAC addresses. To change it while the VM runs,

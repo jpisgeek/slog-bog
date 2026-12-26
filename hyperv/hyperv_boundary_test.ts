@@ -1,5 +1,5 @@
 /**
- * Every reply that crosses the PowerShell boundary, in all 25 methods, is
+ * Every reply that crosses the PowerShell boundary, in all 27 methods, is
  * parsed whole against a closed schema before any field is read.
  *
  * These tests run each method's real handler with `Deno.Command` replaced by
@@ -219,6 +219,22 @@ const CASES: Case[] = [
       newSizeBytes: 2 ** 33,
       vhdType: "Dynamic",
     }],
+  },
+  {
+    method: "attachIso",
+    args: {
+      vmName: "vm1",
+      confirmName: "vm1",
+      isoPath: "C:\\VMs\\setup.iso",
+      isoSha256: "a".repeat(64),
+      bootFirst: true,
+    },
+    replies: [{ firstBoot: true }],
+  },
+  {
+    method: "detachIso",
+    args: { vmName: "vm1", confirmName: "vm1" },
+    replies: [{ firstBoot: false }],
   },
   {
     method: "start",
@@ -558,7 +574,7 @@ Deno.test("every method is covered by a boundary case", () => {
     new Set(CASES.map((c) => c.method)),
     new Set(Object.keys(model.methods)),
   );
-  assertEquals(CASES.length, 25);
+  assertEquals(CASES.length, 27);
 });
 
 /** The four globals, without timeoutSec for a method that has its own. */
