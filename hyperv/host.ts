@@ -1082,7 +1082,15 @@ export const model = {
   version: "2026.12.26.3",
   globalArguments: GlobalArgsSchema,
   checks: hostAnswersChecks(HOST_MUTATING_METHODS),
-  upgrades: [SSH_ARGUMENTS_UPGRADE],
+  // Written out so the registry's static upgrade-chain check sees the
+  // version; the function is the shared one.
+  upgrades: [
+    {
+      toVersion: "2026.12.26.3",
+      description: "Rename user and timeoutSec to sshUser and sshTimeoutSec",
+      upgradeAttributes: SSH_ARGUMENTS_UPGRADE.upgradeAttributes,
+    },
+  ],
   resources: HOST_RESOURCES,
   methods: HOST_METHODS,
 };

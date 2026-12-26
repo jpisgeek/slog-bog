@@ -146,7 +146,11 @@ export const model = {
         old: Record<string, unknown>,
       ): Record<string, unknown> => old,
     },
-    SSH_ARGUMENTS_UPGRADE,
+    {
+      toVersion: "2026.12.26.3",
+      description: "Rename user and timeoutSec to sshUser and sshTimeoutSec",
+      upgradeAttributes: SSH_ARGUMENTS_UPGRADE.upgradeAttributes,
+    },
   ],
 
   resources: {
