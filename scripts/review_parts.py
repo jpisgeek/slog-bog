@@ -88,14 +88,22 @@ def live_text(key, source, root, names, data, paths):
     return rules["live_blocks"](key, source, root, names, paths, compact).encode()
 
 
-def prompts(header, key, plan, root, data, source, tail):
+def prompts(header, key, plan, root, data, source, tail, digest, binaries):
     live = {}
     if source:
         for path in rules["read_source"](source):
             live[path] = {f for f in data if f.split("/", 1)[-1] in (path, path.split("/", 1)[-1])}
     for i, (label, names) in enumerate(plan.items(), 1):
-        note = "Part %d of %d. Check completeness within this assigned file list: %s." % (
-            i, len(plan), json.dumps(names))
+        other = sorted((set(data) - set(names)) | (binaries if label != "cross" else set()))
+        note = (f"Part {i} of {len(plan)}. This input is part {i} of {len(plan)} of one review "
+                f"of content hash {digest}.\n"
+                f"These files are the whole scope of this part: {json.dumps(names)}.\n"
+                f"Every other published file is reviewed in another part of this same review: {json.dumps(other)}.\n"
+                "Do not report other files as missing. A file absent from this part's list is not a finding. "
+                "Judge only the files here. Use the other paths only to understand imports. "
+                "If a call to code not shown here matters for this part, name the call in a finding or a note.")
+        if label == "cross" and binaries:
+            note += " This part also reviews the binary inventory, without binary bytes."
         if source:
             note += " In LIVE FILE replace each keyed COPY line with the named new file's exact lines (1-based inclusive)."
         if label == "cross":
@@ -215,7 +223,8 @@ def review(model, manifest, digest, rule, key, prompt, root, source, dest, work,
             tail += whole[whole.index(marker):].split(("=== %s END %s ===" % (key, kind)).encode())[0]
             tail += ("=== %s END %s ===\n\n" % (key, kind)).encode()
     work = Path(work)
-    inputs = list(prompts(header, key, plan, root, data, source, tail))
+    binaries = set(helper(manifest, "--list-binary").splitlines()) if graph["appDirs"] else set()
+    inputs = list(prompts(header, key, plan, root, data, source, tail, digest, binaries))
     for i, (label, names) in enumerate(plan.items(), 1):
         buf = inputs[i-1]
         for f in names:

@@ -128,6 +128,17 @@ if part:
     if part[1] == part[2]:
         assert "host-wide locks" in prompt and "upgrade step" in prompt
     digest = re.search(r"^content-hash: ([0-9a-f]{64})$", prompt, re.M)[1]
+    published = {"pubtest/" + name for name in
+                 ("manifest.yaml", "pubtest.ts", "README.md", "LICENSE", "readme.vars.yaml", "pubtest_test.ts")}
+    here = sorted(re.findall(r"^=== \w{32} FILE: (.+) ===$", prompt, re.M))
+    other = sorted(published - set(here))
+    assert here and set(here) <= published
+    assert f"This input is part {part[1]} of {part[2]} of one review of content hash {digest}." in prompt
+    assert f"These files are the whole scope of this part: {json.dumps(here)}." in prompt
+    assert f"Every other published file is reviewed in another part of this same review: {json.dumps(other)}." in prompt
+    assert "Do not report other files as missing. A file absent from this part's list is not a finding." in prompt
+    assert "Judge only the files here. Use the other paths only to understand imports." in prompt
+    assert "If a call to code not shown here matters for this part, name the call in a finding or a note." in prompt
     if part[1] == "1":
         assert "LIVE FILE: models/pubtest.ts" in prompt
         mode = env("STUB_PART")

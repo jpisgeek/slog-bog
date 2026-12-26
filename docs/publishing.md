@@ -115,8 +115,10 @@ Gate 6 applies these six rules.
    files and its published `README-<stem>.md`. Imports stop at other model
    roots. A report whose name contains the model stem as a word goes with that
    model. Other files, including `README.md` and `readme.vars.yaml` when
-   published, get a separate part. Each part names its index and files. All
-   prompts must fit before the first call.
+   published, get a separate part. Each part names its index, hash, files and
+   the paths reviewed elsewhere, and asks reviewers to flag relevant calls
+   into unseen code without treating absent files as findings. All prompts
+   must fit before the first call.
 3. The cross part checks public types and arguments, host-wide locks,
    credentials, the upload path and the upgrade step. The public adversarial report
    comes from the cross part only. That part saw the type roots, shared code,
