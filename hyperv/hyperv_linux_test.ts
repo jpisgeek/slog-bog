@@ -509,7 +509,8 @@ Deno.test("discover reads the new fields read-only, in the same round trip", asy
       "if ($vmVolume[0].SizeRemaining -isnot [uint64]) { throw 'VM volume free space unreadable' }\n  $vmFree = [uint64]$vmVolume[0].SizeRemaining",
       "[regex]::IsMatch([string]$vmHost.VirtualMachinePath, '^[A-Za-z]:\\\\\\\\')",
       "Id=$vm.Id.ToString(); DiskPaths=$disks",
-      "foreach ($drive in @(Get-VMHardDiskDrive -VM $vm)) { if ($drive.Path) { [string]$drive.Path } elseif ($null -eq $drive.DiskNumber) { throw 'disk chain unreadable' } }",
+      "${DrivePath}",
+      "$disks = @(Get-VMHardDiskDrive -VM $vm | ForEach-Object { Get-DrivePath $_ })",
     ]
   ) assertStringIncludes(script, part);
   // The drive root misses a volume mounted in a folder below it.

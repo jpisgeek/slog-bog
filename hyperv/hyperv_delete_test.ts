@@ -26,6 +26,7 @@ import {
   sshArgs,
   VmDrivePaths,
 } from "./hyperv.ts";
+import { DrivePath, FindAttachedDisk } from "./_lib/ps.ts";
 import { readHypervSource } from "./test_source.ts";
 import { unwrapHostWork } from "./_lib/host_state.ts";
 
@@ -350,6 +351,29 @@ Deno.test("disk ownership is compared by file identity, never by path text", () 
   assert(!FileIdentity.includes("Add-Type"));
 });
 
+Deno.test("empty slots emit no file for delete and deleteDisk, unreadable chains refuse", () => {
+  for (const script of [withDisks, FindAttachedDisk]) {
+    assertStringIncludes(script, DrivePath);
+    assertStringIncludes(script, "ForEach-Object { Get-DrivePath $_ }");
+    assertStringIncludes(script, "Get-VmDrivePaths $");
+    assertStringIncludes(
+      script,
+      "Get-VHD -Path $cur -ErrorAction Stop) } catch { throw 'disk chain unreadable' }",
+    );
+  }
+  assertStringIncludes(DrivePath, "if ($null -eq $drive.Path) { return }");
+  assertStringIncludes(
+    DrivePath,
+    "if ($drive.Path.Length -gt 0) { return $drive.Path }",
+  );
+  assert(!DrivePath.includes("DiskNumber"));
+  assertStringIncludes(
+    FindAttachedDisk,
+    "foreach ($link in (Get-DiskChain $drivePath))",
+  );
+  assertStringIncludes(withDisks, "Get-DeleteChain $p");
+});
+
 Deno.test("one chain walk: ends only on no parent, refuses cycles, keeps the depth limit", () => {
   // Never a text compare of parent and child.
   assert(!DiskChain.includes("$next -eq $cur"));
@@ -359,7 +383,7 @@ Deno.test("one chain walk: ends only on no parent, refuses cycles, keeps the dep
   );
   assertStringIncludes(
     VmDrivePaths,
-    "if ($null -eq $drive.DiskNumber) { throw 'disk chain unreadable' }",
+    "if ($drive.Path -isnot [string]) { throw 'disk chain unreadable' }",
   );
   assertStringIncludes(
     DiskChain,
@@ -487,4 +511,51 @@ Deno.test("delete removes the VM's own folder only when it holds no file", () =>
     );
     assertStringIncludes(tidy, "folder = $folder }");
   }
+});
+
+// Run only the drive helpers with local stand-ins. No Hyper-V module is needed.
+Deno.test({
+  name:
+    "PowerShell: an empty slot on another VM leaves discovery and disk deletion usable",
+  ignore: Deno.build.os !== "windows" && Deno.env.get("TEST_PWSH") !== "1",
+  fn: async () => {
+    const helper = (source: string, name: string) => {
+      const start = source.indexOf("function " + name);
+      assert(start >= 0);
+      return source.slice(start, source.indexOf("\n}", start) + 2);
+    };
+    const script = `
+$ErrorActionPreference = 'Stop'
+${VmDrivePaths}
+${DiskChain}
+${helper(FindAttachedDisk, "Find-AttachedDisk")}
+${helper(withDisks, "Get-OtherDiskSet")}
+${helper(withDisks, "Get-DeleteChain")}
+function Test-SameText($a,$b) { return $a -ceq $b }
+function Get-FileIdentity($path) { return $path }
+function Get-VHD { throw 'cannot read disk' }
+function Get-VM { [pscustomobject]@{ Id=2; Name='other' } }
+function Get-VMSnapshot {}
+function Get-VMHardDiskDrive { [pscustomobject]@{ Path=$slot; DiskNumber=$null } }
+$vm = [pscustomobject]@{ Id=1 }
+foreach ($slot in @($null, '')) {
+  $disks = @(Get-VMHardDiskDrive -VM (Get-VM) | ForEach-Object { Get-DrivePath $_ })
+  if ($disks.Count -or (Get-OtherDiskSet).Count -or (Find-AttachedDisk 'target.vhdx')) { throw 'unexpected file' }
+}
+foreach ($slot in @('unreadable.vhdx', 0)) {
+  foreach ($check in @({ Get-OtherDiskSet }, { Find-AttachedDisk 'target.vhdx' })) {
+    try { & $check; throw 'expected refusal' } catch {
+      if ($_.Exception.Message -notin @('disk chain unreadable','hyperv-delete:disk-chain-unreadable')) { throw }
+    }
+  }
+}
+`;
+    const result = await new Deno.Command(
+      Deno.build.os === "windows" ? "powershell.exe" : "pwsh",
+      {
+        args: ["-NoProfile", "-NonInteractive", "-Command", script],
+      },
+    ).output();
+    assert(result.success, new TextDecoder().decode(result.stderr));
+  },
 });

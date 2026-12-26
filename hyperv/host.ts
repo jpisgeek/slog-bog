@@ -44,6 +44,7 @@ import {
   SafeName,
   targetKey,
 } from "./_lib/text.ts";
+import { DrivePath } from "./_lib/ps.ts";
 import type { Ctx } from "./_lib/transport.ts";
 import {
   GlobalArgsSchema,
@@ -178,6 +179,8 @@ const GpuDevice = z.object({
   LocationPath: GpuIdentity,
 }).strict();
 
+const GpuAvailability =
+  "Null means this Windows version lacks the command. An empty list means no entries.";
 export const GpuEnvelope = z.object({
   partitionable: z.array(
     z.object({
@@ -189,16 +192,17 @@ export const GpuEnvelope = z.object({
       TotalDecode: GpuTotal,
       TotalCompute: GpuTotal,
     }).strict(),
-  ).max(512),
-  hostDevices: z.array(GpuDevice).max(512),
+  ).max(512).nullable().describe(GpuAvailability),
+  hostDevices: z.array(GpuDevice).max(512).nullable().describe(GpuAvailability),
   adapters: z.array(
     z.object({
       VMName: SafeName,
       Id: GpuIdentity,
       InstancePath: GpuIdentity.nullable(),
     }).strict(),
-  ).max(2048),
-  vmDevices: z.array(GpuDevice.extend({ VMName: SafeName })).max(2048),
+  ).max(2048).nullable().describe(GpuAvailability),
+  vmDevices: z.array(GpuDevice.extend({ VMName: SafeName })).max(2048)
+    .nullable().describe(GpuAvailability),
 }).strict();
 
 export async function gpuState(_args: unknown, ctx: Ctx) {
@@ -210,14 +214,14 @@ export async function gpuState(_args: unknown, ctx: Ctx) {
     "gpuState envelope",
   );
   const { partitionable, hostDevices, adapters, vmDevices } = snapshot;
-  assertUniqueIdentities("GPU", partitionable.map((v) => [v.Name]));
+  assertUniqueIdentities("GPU", (partitionable ?? []).map((v) => [v.Name]));
   assertUniqueIdentities(
     "partition adapter",
-    adapters.map((v) => [v.VMName, v.Id]),
+    (adapters ?? []).map((v) => [v.VMName, v.Id]),
   );
   assertUniqueIdentities(
     "DDA device",
-    [...hostDevices, ...vmDevices].map((v) => [v.LocationPath]),
+    [...(hostDevices ?? []), ...(vmDevices ?? [])].map((v) => [v.LocationPath]),
   );
   const handle = await ctx.writeResource(
     "gpu",
@@ -225,8 +229,12 @@ export async function gpuState(_args: unknown, ctx: Ctx) {
     snapshot,
   );
   ctx.logger.info(
-    `hyper-v: ${partitionable.length} partitionable GPU(s), ${hostDevices.length} host device(s), ` +
-      `${adapters.length} partition adapter(s), ${vmDevices.length} VM device(s)`,
+    `hyper-v: ${partitionable?.length ?? "unknown"} partitionable GPU(s), ${
+      hostDevices?.length ?? "unknown"
+    } host device(s), ` +
+      `${adapters?.length ?? "unknown"} partition adapter(s), ${
+        vmDevices?.length ?? "unknown"
+      } VM device(s)`,
   );
   return [handle];
 }
@@ -270,12 +278,13 @@ $h = [pscustomobject]@{
 # keeping an enum table here that drifts the moment Microsoft adds a state.
 # Uptime is a TimeSpan, which serialises with a dozen fields; send only the
 # one the strict schema takes.
+${DrivePath}
 $vms = @(foreach ($vm in @(Get-VM)) {
   $cpu = Get-VMProcessor -VM $vm
   $boot = if ($vm.Generation -eq 2) { (Get-VMFirmware -VM $vm).SecureBoot.ToString() } else { $null }
   # The files the drives are attached to now. A pass-through disk has no
   # path and is left out; on a checkpointed VM these are the .avhdx files.
-  $disks = @(foreach ($drive in @(Get-VMHardDiskDrive -VM $vm)) { if ($drive.Path) { [string]$drive.Path } elseif ($null -eq $drive.DiskNumber) { throw 'disk chain unreadable' } })
+  $disks = @(Get-VMHardDiskDrive -VM $vm | ForEach-Object { Get-DrivePath $_ })
   [pscustomobject]@{
     Name=$vm.Name; Id=$vm.Id.ToString(); DiskPaths=$disks
     Adapters=@(foreach ($nic in @(Get-VMNetworkAdapter -VM $vm)) {
@@ -420,22 +429,23 @@ $ProgressPreference='SilentlyContinue'
 ${PsText}
 $vms = @(Get-VM)
 $commands = @(Get-Command -Module Hyper-V -Name 'Get-*' | Select-Object -ExpandProperty Name)
-function Assert-Command($name) {
+function Test-Command($name) {
   foreach ($command in $commands) {
-    if (Test-SameName $command $name) { return }
+    if (Test-SameName $command $name) { return $true }
   }
-  throw 'Cannot inspect Hyper-V commands'
+  return $false
 }
-Assert-Command 'Get-VM'
-Assert-Command 'Get-VMHostPartitionableGpu'
-Assert-Command 'Get-VMHostAssignableDevice'
-Assert-Command 'Get-VMGpuPartitionAdapter'
-Assert-Command 'Get-VMAssignableDevice'
+if (-not (Test-Command 'Get-VM')) { throw 'Cannot inspect Hyper-V commands' }
+function Read-List($name, [scriptblock]$read) {
+  if (-not (Test-Command $name)) { return $null }
+  # Preserve empty and single-item arrays across the function boundary.
+  try { return ,@(& $read) } catch { throw 'gpu-read-failed' }
+}
 function Total($value) {
   if ($null -ne $value) { [string]$value }
 }
 [pscustomobject]@{
-  partitionable = @(
+  partitionable = Read-List 'Get-VMHostPartitionableGpu' {
     foreach ($gpu in @(Get-VMHostPartitionableGpu)) {
       [pscustomobject]@{
         Name=$gpu.Name
@@ -447,20 +457,20 @@ function Total($value) {
         TotalCompute=(Total $gpu.TotalCompute)
       }
     }
-  )
-  hostDevices = @(
+  }
+  hostDevices = Read-List 'Get-VMHostAssignableDevice' {
     Get-VMHostAssignableDevice | Select-Object InstanceId,LocationPath
-  )
-  adapters = @(
+  }
+  adapters = Read-List 'Get-VMGpuPartitionAdapter' {
     foreach ($vm in $vms) {
       Get-VMGpuPartitionAdapter -VM $vm | Select-Object VMName,Id,InstancePath
     }
-  )
-  vmDevices = @(
+  }
+  vmDevices = Read-List 'Get-VMAssignableDevice' {
     foreach ($vm in $vms) {
       Get-VMAssignableDevice -VM $vm | Select-Object VMName,InstanceId,LocationPath
     }
-  )
+  }
 } | ConvertTo-Json -Depth 5 -Compress
 `.trim();
 
@@ -1061,7 +1071,7 @@ export const HOST_METHODS = {
   gpuState: {
     description:
       "Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU devices. " +
-      "A missing or failed Hyper-V command stops the read. Capacity totals are decimal strings or null when unavailable.",
+      "A missing GPU or DDA command leaves its list null. A failed GPU or DDA read stops with gpu-read-failed. Capacity totals are decimal strings or null when unavailable.",
     arguments: DiscoverArgsSchema,
     execute: logged("gpuState", gpuState),
   },

@@ -65,11 +65,11 @@ Deno.test("gpuState rejects missing fields, extra keys and invalid rows", () => 
 Deno.test("gpuState checks exports and stops on read failures without mutation", () => {
   assertFalse(/\b(Add|Remove|Set|Dismount|Mount)-/i.test(GPU_STATE_PS));
   assertFalse(
-    /-ErrorAction\s+(Ignore|SilentlyContinue)|\bcatch\b/i.test(GPU_STATE_PS),
+    /-ErrorAction\s+(Ignore|SilentlyContinue)/i.test(GPU_STATE_PS),
   );
   assertMatch(
     GPU_STATE_PS,
-    /function Assert-Command[\s\S]*?throw 'Cannot inspect Hyper-V commands'\n}/,
+    /function Read-List[\s\S]*?return \$null[\s\S]*?catch { throw 'gpu-read-failed' }/,
   );
   assertMatch(GPU_STATE_PS, /\$ErrorActionPreference='Stop'/);
   for (
@@ -80,7 +80,7 @@ Deno.test("gpuState checks exports and stops on read failures without mutation",
       "Get-VMAssignableDevice",
     ]
   ) {
-    assertEquals(GPU_STATE_PS.includes(`Assert-Command '${name}'`), true);
+    assertEquals(GPU_STATE_PS.includes(`Read-List '${name}'`), true);
     assertEquals(GPU_STATE_PS.split(name).length, 3);
   }
   assertFalse(

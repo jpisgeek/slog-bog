@@ -1459,7 +1459,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
   // removing the VM's own folder when that holds no file.
   assertEquals(
     await sha256Hex(unwrapHostWork(script)),
-    "84a5484c3872f04395dbab44559f8e978b86de62c50ec901bf6bdb2ec61b012f",
+    "436221a44ddd40b9063c78aba899756e3bf6c69c5ab2a54c80c42bc47ce75022",
   );
 });
 

@@ -234,14 +234,16 @@ function Test-Present([string]$path) {
  * The one rule for which disks a VM uses: its current drives and the drives
  * of every checkpoint it has. A disk that only a checkpoint keeps is storage
  * that VM needs to restore the checkpoint. Any enumeration error stops the
- * caller; nothing is skipped. A pass-through disk has no Path and is left to
- * the caller to skip, as it has no file.
+ * caller. Empty slots and pass-through disks have no file.
  */
-export const VmDrivePaths = String.raw`
+export const DrivePath = String.raw`
 function Get-DrivePath($drive) {
-  if ($drive.Path) { return $drive.Path }
-  if ($null -eq $drive.DiskNumber) { throw 'disk chain unreadable' }
+  if ($null -eq $drive.Path) { return }
+  if ($drive.Path -isnot [string]) { throw 'disk chain unreadable' }
+  if ($drive.Path.Length -gt 0) { return $drive.Path }
 }
+`;
+export const VmDrivePaths = DrivePath + String.raw`
 function Get-VmDrivePaths($vm) {
   @(
     Get-VMHardDiskDrive -VM $vm -ErrorAction Stop

@@ -460,7 +460,8 @@ if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }
 $dvds = @(Get-VMDvdDrive -VM $vm)
 function Test-FirstDevice($drive) {
   $first = @((Get-VMFirmware -VM $vm).BootOrder)[0]
-  if ($null -eq $first -or -not $drive.Id -or ($first.Device -and -not $first.Device.Id)) { throw 'boot order read-back differs' }
+  if ($null -eq $first) { throw 'boot-order-empty' }
+  if (-not $drive.Id -or ($first.Device -and -not $first.Device.Id)) { throw 'boot order read-back differs' }
   return ($null -ne $first.Device -and $drive.Id -and (Test-SameName ([string]$first.Device.Id) ([string]$drive.Id)))
 }
 `;
@@ -526,7 +527,7 @@ const AttachIsoScript = withHostWork(
   VerifyIso + String.raw`
 if ($Data.bootFirst -and @(Get-VMHardDiskDrive -VM $vm).Count -eq 0) { throw 'no hard disk for boot' }
 $order = @((Get-VMFirmware -VM $vm).BootOrder)
-if ($null -eq $order[0]) { throw 'boot order read-back differs' }
+if ($null -eq $order[0]) { throw 'boot-order-empty' }
 $dvd = $null
 try {
   $dvd = Add-VMDvdDrive -VM $vm -Path $path -PassThru

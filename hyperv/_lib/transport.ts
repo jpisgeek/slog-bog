@@ -522,6 +522,8 @@ export const FIXED_REFUSALS = [
   "base image is missing",
   "bcdboot failed",
   "boot order read-back differs",
+  "boot-order-empty",
+  "gpu-read-failed",
   "case sensitivity unreadable",
   "copied system disk has a parent disk",
   "copy mode needs a base image without a parent disk",

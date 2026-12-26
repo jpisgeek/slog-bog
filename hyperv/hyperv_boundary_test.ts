@@ -1673,6 +1673,14 @@ Deno.test("discover keeps the inventory when free memory is unavailable", async 
   assert(written.length > 1);
 });
 
+Deno.test("gpuState stores unknown lists separately from empty lists", async () => {
+  const c = CASES.find((c) => c.method === "gpuState")!;
+  for (const key of ["partitionable", "hostDevices", "adapters", "vmDevices"]) {
+    const reply = { ...c.replies[0], [key]: null };
+    assertEquals((await run(c, [reply])).written, [reply]);
+  }
+});
+
 Deno.test("SSH restart signals retain null and require a readable signal", async () => {
   for (const method of ["updatesInstall", "restartHost", "waitHost"]) {
     const c = CASES.find((c) => c.method === method)!;
@@ -1698,6 +1706,24 @@ Deno.test("SSH restart signals retain null and require a readable signal", async
     }]);
     assertEquals((record.restartPendingDetail as Json).updateAgent, null);
     assertEquals(record.restartPending, false);
+    for (const s of signals) s.windowsUpdate = true;
+    if (method === "waitHost") {
+      const writes: unknown[] = [];
+      await assertRejects(
+        () =>
+          run({ ...c, args: { ...c.args, timeoutSec: 120 } }, [
+            ...replies,
+            ...replies,
+          ], writes),
+        Error,
+        "host was not stable",
+      );
+      assertEquals(writes, []);
+    } else {
+      const pending = (await run(c, replies)).written[0] as Json;
+      assertEquals(pending.restartPending, true);
+      assertEquals((pending.restartPendingDetail as Json).updateAgent, null);
+    }
     for (const s of signals) for (const key of Object.keys(s)) s[key] = null;
     await assertRejects(() => run(c, replies), Error, "restart-signal-unknown");
   }

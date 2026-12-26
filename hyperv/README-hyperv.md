@@ -212,8 +212,9 @@ Remove one unattached disk after exact confirmation.
 #### `gpuState`
 
 Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU
-devices. A missing or failed Hyper-V command stops the read. Capacity totals are
-decimal strings or null when unavailable.
+devices. A missing GPU or DDA command leaves its list null. A failed GPU or DDA
+read stops with gpu-read-failed. Capacity totals are decimal strings or null
+when unavailable.
 
 No arguments.
 
@@ -422,16 +423,17 @@ SSH call.
 - `resizeDisk` grows a VHDX. A failure can leave the disk grown. `uploadImage`
   copies a VHDX to the host. `consoleThumbnail` captures the VM screen as a PNG.
 - **Read GPU and VM settings.** `gpuState` reads GPU partitions and assignable
-  devices. `discover` now records `nestedVirtualization` and `secureBoot` for
-  each VM. Secure Boot is null for Generation 1.
+  devices. A missing GPU or DDA command leaves its list null. `discover` now
+  records `nestedVirtualization` and `secureBoot` for each VM. Secure Boot is
+  null for Generation 1.
 - **`discover` records what a caller checks before a delete.** Each VM record
   has `id` (the VM's GUID) and `diskPaths` (the files its drives are attached to
-  now; a pass-through disk is left out, and on a checkpointed VM these are the
-  `.avhdx` files). The host record has `freeMemoryBytes` (null if Windows gives
-  no valid reading) and `vmVolumeFreeBytes`, the free space of the volume that
-  holds `virtualMachinePath`, also when that volume is mounted in a folder; it
-  is null when that path is not on a local drive letter. All are read in the
-  same read-only call.
+  now; empty slots and pass-through disks are left out, and on a checkpointed VM
+  these are the `.avhdx` files). The host record has `freeMemoryBytes` (null if
+  Windows gives no valid reading) and `vmVolumeFreeBytes`, the free space of the
+  volume that holds `virtualMachinePath`, also when that volume is mounted in a
+  folder; it is null when that path is not on a local drive letter. All are read
+  in the same read-only call.
 - **Change an existing VM.** Stop the VM and repeat its exact name in
   `confirmName`. Use `setProcessor` for the CPU count or nested virtualization.
   To enable nesting, use static memory and remove all checkpoints first. The

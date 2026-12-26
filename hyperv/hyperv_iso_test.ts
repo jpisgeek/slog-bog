@@ -145,6 +145,7 @@ Deno.test("attachIso checks the host and hash before adding a drive and rolls ba
     "if ($hits.Count -ne 1)",
     "if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }",
     "if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }",
+    "if ($null -eq $first) { throw 'boot-order-empty' }",
     "if (-not (Test-SameText $vm.Generation.ToString() '2')) { throw 'ISO requires Generation 2' }",
     "if ($dvds.Count -gt 1) { throw 'VM already has a DVD drive' }",
     "$path = [IO.Path]::GetFullPath($Data.isoPath)",
@@ -170,6 +171,7 @@ Deno.test("attachIso checks the host and hash before adding a drive and rolls ba
     "return",
     "if ($Data.bootFirst -and @(Get-VMHardDiskDrive -VM $vm).Count -eq 0) { throw 'no hard disk for boot' }",
     "$order = @((Get-VMFirmware -VM $vm).BootOrder)",
+    "if ($null -eq $order[0]) { throw 'boot-order-empty' }",
     "$dvd = $null",
     "try {",
   ]);

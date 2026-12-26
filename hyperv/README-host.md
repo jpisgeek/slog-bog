@@ -46,8 +46,9 @@ boot time for stableSec, and reports no pending restart. Safe to run again.
 #### `gpuState`
 
 Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU
-devices. A missing or failed Hyper-V command stops the read. Capacity totals are
-decimal strings or null when unavailable.
+devices. A missing GPU or DDA command leaves its list null. A failed GPU or DDA
+read stops with gpu-read-failed. Capacity totals are decimal strings or null
+when unavailable.
 
 No arguments.
 
@@ -71,8 +72,13 @@ No arguments.
 
 ## Notes
 
-`restartHost` and `waitHost` stop with `restart-signal-unknown` if the update
-agent cannot give its restart status. This can happen over SSH.
+`restartHost` and `waitHost` use the restart signals they can read. They list
+unread signals in `restartSignalsUnread` and stop with `restart-signal-unknown`
+only if they cannot read any signal.
+
+Each `gpuState` list is null if this Windows version lacks its command. An empty
+list means the command is available and there are no entries. If a command
+fails, the read stops with `gpu-read-failed`.
 
 **restartHost and other instances.** `restartHost` takes a host-wide gate and
 refuses (`vm-work-running`), with nothing changed, while VM or image work from
