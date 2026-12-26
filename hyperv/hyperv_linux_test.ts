@@ -498,11 +498,16 @@ Deno.test("discover reads the new fields read-only, in the same round trip", asy
     const part of [
       "(Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory",
       "FreeMemoryBytes=$freeKiB * 1024",
-      "[IO.DriveInfo]::new($vmRoot).AvailableFreeSpace",
-      "[regex]::IsMatch([string]$vmRoot, '^[A-Za-z]:\\\\\\\\$')",
+      "@(Get-Volume -FilePath ([string]$vmHost.VirtualMachinePath))",
+      "if ($vmVolume.Count -ne 1) { throw 'expected exactly one volume for the VM path' }",
+      "$vmFree = [uint64]$vmVolume[0].SizeRemaining",
+      "[regex]::IsMatch([string]$vmHost.VirtualMachinePath, '^[A-Za-z]:\\\\\\\\')",
       "Id=$vm.Id.ToString(); DiskPaths=$disks",
       "foreach ($drive in @(Get-VMHardDiskDrive -VM $vm)) { if ($drive.Path) { [string]$drive.Path } }",
     ]
   ) assertStringIncludes(script, part);
+  // The drive root misses a volume mounted in a folder below it.
+  assertFalse(script.includes("GetPathRoot"));
+  assertFalse(script.includes("DriveInfo"));
   assertFalse(/\b(Set|New|Remove|Add|Mount|Dismount|Stop|Start)-/.test(script));
 });

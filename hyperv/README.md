@@ -350,8 +350,9 @@ globalArguments:
   now; a pass-through disk is left out, and on a checkpointed VM these are the
   `.avhdx` files). The host record has `freeMemoryBytes` and
   `vmVolumeFreeBytes`, the free space of the volume that holds
-  `virtualMachinePath`; it is null when that path is not on a drive letter. All
-  are read in the same read-only call.
+  `virtualMachinePath`, also when that volume is mounted in a folder; it is null
+  when that path is not on a local drive letter. All are read in the same
+  read-only call.
 - **Change an existing VM.** Stop the VM and repeat its exact name in
   `confirmName`. Use `setProcessor` for the CPU count or nested virtualization.
   To enable nesting, use static memory and remove all checkpoints first. The

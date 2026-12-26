@@ -2001,11 +2001,16 @@ $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $vmHost = Get-VMHost
 # Free memory in bytes (the OS reports KiB). Free space of the volume that
-# holds VirtualMachinePath, for a drive-letter path only: a UNC path has no
-# local volume to read, so it reports null rather than a guess.
+# holds VirtualMachinePath: Get-Volume -FilePath follows a volume mounted in
+# a folder, which the drive root does not. Local drive-letter paths only: a
+# UNC path has no local volume to read, so it reports null, not a guess.
 $freeKiB = [uint64](Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory
-$vmRoot = [IO.Path]::GetPathRoot([string]$vmHost.VirtualMachinePath)
-$vmFree = if ([regex]::IsMatch([string]$vmRoot, '^[A-Za-z]:\\\\$')) { [IO.DriveInfo]::new($vmRoot).AvailableFreeSpace } else { $null }
+$vmFree = $null
+if ([regex]::IsMatch([string]$vmHost.VirtualMachinePath, '^[A-Za-z]:\\\\')) {
+  $vmVolume = @(Get-Volume -FilePath ([string]$vmHost.VirtualMachinePath))
+  if ($vmVolume.Count -ne 1) { throw 'expected exactly one volume for the VM path' }
+  $vmFree = [uint64]$vmVolume[0].SizeRemaining
+}
 $h = [pscustomobject]@{
   Name=$vmHost.Name; LogicalProcessorCount=$vmHost.LogicalProcessorCount
   MemoryCapacity=$vmHost.MemoryCapacity; VirtualMachinePath=$vmHost.VirtualMachinePath
