@@ -753,6 +753,12 @@ typeCaveats:
     files), and the host's `freeMemoryBytes` and `vmVolumeFreeBytes` (null when
     the VM path is not on a local drive letter).
   "@jpisgeek/hyperv/image": |
+    **Upload.** `uploadImage` checks SHA-256 locally and on the host. Use
+    OpenSSH scp with SFTP and an existing folder under VirtualMachinePath.
+    Keep both folders stable during transfer. Host work covers the checks
+    and rename. A restart can interrupt scp. Check for a leftover `.partial`
+    after a lost connection.
+
     **Host work.** `buildWindowsImage` and `deleteDisk` hold a slot in a
     host-wide count while they run, so `restartHost` (in `@jpisgeek/hyperv/host`)
     refuses until they end.

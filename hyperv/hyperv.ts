@@ -55,6 +55,7 @@ import { VM_METHODS, VM_RESOURCES } from "./vm.ts";
 /** Methods that change the host or a guest; the live check runs before these. */
 export const MUTATING_METHODS = [
   "buildWindowsImage",
+  "uploadImage",
   "createVm",
   "provisionWindows",
   "provisionLinux",
@@ -150,6 +151,7 @@ export const model = {
     hostRestart: HOST_RESOURCES.hostRestart,
     hostBoot: HOST_RESOURCES.hostBoot,
     image: IMAGE_RESOURCES.image,
+    upload: IMAGE_RESOURCES.upload,
     exec: VM_RESOURCES.exec,
     consoleThumbnail: VM_RESOURCES.consoleThumbnail,
     diskDelete: IMAGE_RESOURCES.diskDelete,
@@ -165,6 +167,7 @@ export const model = {
     restartHost: HOST_METHODS.restartHost,
     waitHost: HOST_METHODS.waitHost,
     buildWindowsImage: IMAGE_METHODS.buildWindowsImage,
+    uploadImage: IMAGE_METHODS.uploadImage,
     createVm: VM_METHODS.createVm,
     provisionWindows: VM_METHODS.provisionWindows,
     provisionLinux: VM_METHODS.provisionLinux,

@@ -3,7 +3,7 @@
  * server, PowerShell sent encoded or on stdin, bounded output, classified errors.
  */
 import { z } from "npm:zod@4";
-import { HOSTLIKE, USERLIKE } from "./text.ts";
+import { HOSTLIKE, USERLIKE, VhdxPath } from "./text.ts";
 
 export const GlobalArgsSchema = z.object({
   host: z
@@ -79,6 +79,19 @@ export function sshArgs(
   remote: string,
 ): string[] {
   return [
+    ...connectionOptions(g),
+    "-p",
+    String(g.port),
+    // `--` so a destination can never be read as an option, belt to the
+    // regex's braces.
+    "--",
+    `${g.user}@${g.host}`,
+    `powershell -NoProfile -NonInteractive -EncodedCommand ${remote}`,
+  ];
+}
+
+function connectionOptions(g: z.infer<typeof GlobalArgsSchema>) {
+  return [
     // Everything ssh will otherwise take from ambient config is pinned
     // here, because this model's guarantees have to be its own rather than
     // the environment's. StrictHostKeyChecking=yes refuses an unknown or
@@ -132,13 +145,25 @@ export function sshArgs(
     "ClearAllForwardings=yes",
     "-o",
     `ConnectTimeout=${Math.min(g.timeoutSec, 10)}`,
-    "-p",
+  ];
+}
+
+/** OpenSSH scp uses -P for the port and SFTP paths on Windows. */
+export function scpArgs(
+  global: z.infer<typeof GlobalArgsSchema>,
+  localPath: string,
+  destPath: string,
+) {
+  const g = GlobalArgsSchema.parse(global);
+  if (!localPath.startsWith("/")) throw new Error("absolute source required");
+  const path = VhdxPath.parse(destPath).replaceAll("\\", "/");
+  return [
+    ...connectionOptions(g),
+    "-P",
     String(g.port),
-    // `--` so a destination can never be read as an option, belt to the
-    // regex's braces.
     "--",
-    `${g.user}@${g.host}`,
-    `powershell -NoProfile -NonInteractive -EncodedCommand ${remote}`,
+    localPath,
+    `${g.user}@${g.host}:${path}.partial`,
   ];
 }
 
@@ -450,6 +475,7 @@ export const FIXED_REFUSALS = [
   "VM already exists",
   "VM folder already exists",
   "VM must be Off",
+  "VM must be running",
   "VM must have no checkpoints",
   "VM name is not a safe directory component",
   "VM volume free space unreadable",
@@ -474,6 +500,7 @@ export const FIXED_REFUSALS = [
   "existing image does not match the request",
   "expected exactly one Windows partition",
   "expected exactly one volume for the VM path",
+  "expected one service and one VM configuration",
   "file identity unreadable",
   "image is attached",
   "nested virtualization read-back differs",
@@ -488,6 +515,9 @@ export const FIXED_REFUSALS = [
   "static memory read-back differs",
   "switch does not exist",
   "system disk drive not found",
+  "thumbnail failed",
+  "thumbnail too large",
+  "unexpected thumbnail length",
 ] as const;
 
 /** The code of a fixed refusal text. */
@@ -532,6 +562,10 @@ export function classifyRemote(stderr: string): string {
     new RegExp(`hyperv-host:(${HOST_REFUSALS.join("|")})\\b`),
   );
   if (work) return "host-" + work[1];
+  const upload = stderr.match(
+    new RegExp(String.raw`hyperv-upload:(${UPLOAD_REFUSALS.join("|")})\b`),
+  );
+  if (upload) return "upload-" + upload[1];
   const patterns: [RegExp, string][] = [
     [/base disk refused/i, "base-disk-refused"],
     [/command line is too long/i, "command-line-too-long"],
@@ -601,3 +635,15 @@ export const UPDATE_REFUSALS = [
 
 /** The fixed refusals of long VM and image work (see HOST_WORK). */
 export const HOST_REFUSALS = ["work-full", "restart-running"] as const;
+
+export const UPLOAD_REFUSALS = [
+  "destination-exists",
+  "partial-exists",
+  "folder-missing",
+  "outside-root",
+  "attached",
+  "space",
+  "hash-mismatch",
+  "partial-changed",
+  "rename-failed",
+] as const;

@@ -32,9 +32,10 @@ const INTERNAL = [
 
 Deno.test("FIXED_REFUSALS lists every fixed text the scripts throw", async () => {
   const src = await readHypervSource();
-  // The '<text>' in this list's own comment is not a throw.
+  // The '<text>' in this list's own comment is not a throw. Texts with a
+  // hyperv-<area>: prefix are classified by their own marker patterns.
   const thrown = new Set(
-    [...src.matchAll(/throw '([^'<>]+)'/g)].map((m) => m[1]),
+    [...src.matchAll(/throw '(?!hyperv-)([^'<>]+)'/g)].map((m) => m[1]),
   );
   const fixed = [...thrown].filter((t) => !INTERNAL.includes(t)).sort();
   assertEquals([...FIXED_REFUSALS].sort(), fixed);

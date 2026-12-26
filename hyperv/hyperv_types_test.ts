@@ -45,6 +45,7 @@ Deno.test("the old type keeps its method and resource order", () => {
     "restartHost",
     "waitHost",
     "buildWindowsImage",
+    "uploadImage",
     "createVm",
     "provisionWindows",
     "provisionLinux",
@@ -70,6 +71,7 @@ Deno.test("the old type keeps its method and resource order", () => {
     "hostRestart",
     "hostBoot",
     "image",
+    "upload",
     "exec",
     "consoleThumbnail",
     "diskDelete",
@@ -84,7 +86,7 @@ Deno.test("each type's resources are the old definitions its methods write", () 
   const expected: Record<string, string[]> = {
     host: ["gpu", "hostRestart", "hostBoot", "vmHost", "vmSwitch", "vm"],
     vm: ["consoleThumbnail", "exec", "checkpoint", "vm"],
-    image: ["image", "diskDelete"],
+    image: ["image", "upload", "diskDelete"],
     updates: ["updateScan", "updateInstall"],
   };
   for (const [area, m] of Object.entries(TYPES)) {

@@ -84,6 +84,17 @@ Build a generic Windows image from an exact ISO edition.
 | `sizeGb`     | integer | no       | `64`    |             |
 | `rebuild`    | boolean | no       | `false` |             |
 
+#### `uploadImage`
+
+Upload a local VHDX and verify its SHA-256 before rename.
+
+| argument     | type    | required | default | description |
+| ------------ | ------- | -------- | ------- | ----------- |
+| `localPath`  | string  | yes      |         |             |
+| `destPath`   | string  | yes      |         |             |
+| `sha256`     | string  | yes      |         |             |
+| `timeoutSec` | integer | no       | `1800`  |             |
+
 #### `createVm`
 
 Create a stopped Generation 2 VM from a prepared disk image, with no guest
@@ -318,6 +329,7 @@ be used again.
 | `hostRestart`      | infinite | `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                                                                                                                    | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
 | `hostBoot`         | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                                                                                                                                              | Proof of a stable boot after a restart, from waitHost.                                                    |
 | `image`            | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                                                                                                                                                                      | Windows golden image metadata.                                                                            |
+| `upload`           | infinite | `destPath`, `sizeBytes`, `sha256`, `elapsedMs`, `uploadedAt`                                                                                                                                                                                                                                                                                   | Verified VHDX upload.                                                                                     |
 | `exec`             | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                                                                                                  | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
 | `consoleThumbnail` | 7d       | `width`, `height`, `pngBase64`, `vmName`, `takenAt`                                                                                                                                                                                                                                                                                            | The guest screen at capture time. Kept for seven days.                                                    |
 | `diskDelete`       | infinite | `path`, `vhdType`, `parentPath`                                                                                                                                                                                                                                                                                                                | Verified removal of one virtual disk.                                                                     |

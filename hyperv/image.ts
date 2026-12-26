@@ -1,6 +1,7 @@
 /**
  * Hyper-V disk images: build a Windows image and delete one disk.
  */
+import { createHash } from "node:crypto";
 import { z } from "npm:zod@4";
 import { oneEnvelope, parseRow } from "./_lib/parse.ts";
 import { FindAttachedDisk } from "./_lib/ps.ts";
@@ -15,7 +16,7 @@ import {
   WindowsPath,
 } from "./_lib/text.ts";
 import type { Ctx } from "./_lib/transport.ts";
-import { GlobalArgsSchema, runPowerShell } from "./_lib/transport.ts";
+import { GlobalArgsSchema, runPowerShell, scpArgs } from "./_lib/transport.ts";
 import { hostAnswersChecks, logged } from "./_lib/records.ts";
 import { withHostWork } from "./_lib/host_state.ts";
 
@@ -282,12 +283,212 @@ $record | ConvertTo-Json -Compress
   return [await ctx.writeResource("image", id, result)];
 }
 
+const Digest = z.string().length(64).regex(/^[a-f0-9]+$/);
+export const UploadImageArgsSchema = z.object({
+  localPath: z.string().startsWith("/").regex(/\.vhdx$/i).refine((p) =>
+    !p.includes(String.fromCharCode(0))
+  ),
+  destPath: VhdxPath,
+  sha256: Digest,
+  timeoutSec: z.number().int().min(60).max(3600).default(1800),
+});
+
+export const UploadSchema = z.object({
+  destPath: VhdxPath,
+  sizeBytes: z.number().int().nonnegative(),
+  sha256: Digest,
+  elapsedMs: z.number().int().nonnegative(),
+  uploadedAt: z.iso.datetime(),
+}).strict();
+
+const UploadFolder = FindAttachedDisk + String.raw`
+$dest = [IO.Path]::GetFullPath($Data.destPath)
+$partial = $dest + '.partial'
+$dir = [IO.Path]::GetDirectoryName($dest)
+if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw 'hyperv-upload:folder-missing' }
+Assert-CaseInsensitivePath $dir
+$root = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath (Get-VMHost).VirtualMachinePath).ProviderPath).TrimEnd('\')
+$folder = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $dir).ProviderPath)
+$inside = $false
+# Compare whole ancestors and refuse junctions and symbolic links.
+for ($cur = $folder; $cur; $cur = [IO.Path]::GetDirectoryName($cur)) {
+  if ((Get-Item -LiteralPath $cur -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'hyperv-upload:outside-root' }
+  if (Test-SameName ($cur.TrimEnd('\')) $root) { $inside = $true }
+}
+if (-not $inside) { throw 'hyperv-upload:outside-root' }
+`;
+
+const UploadChecks = String.raw`
+if (Test-Present $dest) { throw 'hyperv-upload:destination-exists' }
+foreach ($vm in @(Get-VM -ErrorAction Stop)) {
+  foreach ($drive in @(Get-VmDrivePaths $vm)) {
+    if ($drive -and (Test-SameName ([IO.Path]::GetFullPath($drive)) $dest)) { throw 'hyperv-upload:attached' }
+  }
+}
+`;
+
+const ReserveUpload = withHostWork(
+  UploadFolder + UploadChecks + String.raw`
+if (Test-Present $partial) { throw 'hyperv-upload:partial-exists' }
+$volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($folder))
+if ($volume.AvailableFreeSpace -lt ([long]$Data.sizeBytes + 1GB)) { throw 'hyperv-upload:space' }
+try { $file = [IO.File]::Open($partial, [IO.FileMode]::CreateNew) }
+catch { throw 'hyperv-upload:partial-exists' }
+$file.Dispose()
+@{ fileId = Get-FileIdentity $partial } | ConvertTo-Json -Compress
+`,
+);
+
+const CheckPartial = String.raw`
+$item = Get-Item -LiteralPath $partial -Force
+if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    -not (Test-SameText (Get-FileIdentity $partial) $Data.fileId)) { throw 'hyperv-upload:partial-changed' }
+`;
+
+const FinishUpload = withHostWork(
+  UploadFolder + UploadChecks + CheckPartial + String.raw`
+$hash = Get-FileHash -LiteralPath $partial -Algorithm SHA256
+if (-not $item.Length.Equals([long]$Data.sizeBytes) -or -not (Test-SameName $hash.Hash $Data.sha256)) { throw 'hyperv-upload:hash-mismatch' }
+try { [IO.File]::Move($partial, $dest) }
+catch { throw 'hyperv-upload:rename-failed' }
+@{ done = $true } | ConvertTo-Json -Compress
+`,
+);
+
+const CleanUpload = withHostWork(
+  UploadFolder + String.raw`
+if (Test-Present $partial) {
+` + CheckPartial + String.raw`
+  Remove-Item -LiteralPath $partial -Force
+}
+@{ gone = -not (Test-Present $partial) } | ConvertTo-Json -Compress
+`,
+);
+
+async function localImage(path: string, signal: AbortSignal) {
+  try {
+    const info = await Deno.lstat(path);
+    if (!info.isFile) throw new Error();
+    using file = await Deno.open(path);
+    const opened = await file.stat();
+    if (!opened.isFile || opened.ino !== info.ino || opened.dev !== info.dev) {
+      throw new Error();
+    }
+    const hash = createHash("sha256");
+    const buf = new Uint8Array(1024 * 1024);
+    let sizeBytes = 0;
+    while (true) {
+      signal.throwIfAborted();
+      const n = await file.read(buf);
+      if (n === null) break;
+      sizeBytes += n;
+      hash.update(buf.subarray(0, n));
+    }
+    return { sizeBytes, sha256: hash.digest("hex") };
+  } catch {
+    throw new Error(
+      signal.aborted
+        ? "upload cancelled"
+        : "local image unreadable or not a regular file",
+    );
+  }
+}
+
+export async function uploadImage(
+  input: z.infer<typeof UploadImageArgsSchema>,
+  ctx: Ctx,
+) {
+  const { localPath, destPath, sha256, timeoutSec } = UploadImageArgsSchema
+    .parse(input);
+  const g = { ...GlobalArgsSchema.parse(ctx.globalArgs), timeoutSec };
+  const start = performance.now();
+  const signal = AbortSignal.any([
+    ctx.signal,
+    AbortSignal.timeout(timeoutSec * 1000),
+  ]);
+  const local = await localImage(localPath, signal);
+  if (local.sha256 !== sha256) throw new Error("local image hash mismatch");
+  const data = { destPath, ...local };
+  const call = async (
+    script: string,
+    fields: Record<string, unknown>,
+    cancel = signal,
+  ) =>
+    oneEnvelope(
+      await runPowerShell(g, "", cancel, { script, data: fields }),
+      "uploadImage",
+    );
+  const { fileId } = parseRow(
+    z.object({ fileId: z.string().regex(/^[A-F0-9]{48}$/) }).strict(),
+    await call(ReserveUpload, data),
+    "upload reservation",
+  );
+  try {
+    let success = false;
+    try {
+      signal.throwIfAborted();
+      const child = new Deno.Command("scp", {
+        args: scpArgs(g, localPath, destPath),
+        signal,
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).spawn();
+      success = (await child.status).success;
+    } catch {
+      throw new Error("upload scp failed");
+    }
+    if (signal.aborted) throw new Error("upload cancelled or timed out");
+    if (!success) throw new Error("upload scp failed");
+    parseRow(
+      z.object({ done: z.literal(true) }).strict(),
+      await call(FinishUpload, { ...data, fileId }),
+      "upload result",
+    );
+  } catch (error) {
+    let gone = false;
+    try {
+      gone = parseRow(
+        z.object({ gone: z.boolean() }).strict(),
+        await call(
+          CleanUpload,
+          { destPath, fileId },
+          AbortSignal.timeout(30000),
+        ),
+        "upload cleanup",
+      ).gone;
+    } catch { /* A failed cleanup check cannot confirm removal. */ }
+    throw new Error(
+      `${error instanceof Error ? error.message : "upload failed"}; partial ${
+        gone ? "gone" : "not confirmed gone"
+      }`,
+    );
+  }
+  const record = UploadSchema.parse({
+    ...data,
+    elapsedMs: Math.round(performance.now() - start),
+    uploadedAt: new Date().toISOString(),
+  });
+  return [
+    await ctx.writeResource(
+      "upload",
+      await resourceId(targetKey(g), "upload", foldWindowsPath(destPath)),
+      record,
+    ),
+  ];
+}
+
 /** The methods of this area. @jpisgeek/hyperv/image and @jpisgeek/hyperv share them. */
 export const IMAGE_METHODS = {
   buildWindowsImage: {
     description: "Build a generic Windows image from an exact ISO edition.",
     arguments: BuildImageArgsSchema,
     execute: logged("buildWindowsImage", buildWindowsImage),
+  },
+  uploadImage: {
+    description: "Upload a local VHDX and verify its SHA-256 before rename.",
+    arguments: UploadImageArgsSchema,
+    execute: logged("uploadImage", uploadImage),
   },
   deleteDisk: {
     description: "Remove one unattached disk after exact confirmation.",
@@ -304,6 +505,12 @@ export const IMAGE_RESOURCES = {
     lifetime: "infinite" as const,
     garbageCollection: 10,
   },
+  upload: {
+    description: "Verified VHDX upload.",
+    schema: UploadSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 10,
+  },
   diskDelete: {
     description: "Verified removal of one virtual disk.",
     schema: DiskDeleteSchema,
@@ -315,6 +522,7 @@ export const IMAGE_RESOURCES = {
 /** Methods of this area that change the host or a guest. */
 export const IMAGE_MUTATING_METHODS = [
   "buildWindowsImage",
+  "uploadImage",
   "deleteDisk",
 ] as const;
 

@@ -29,6 +29,17 @@ Build a generic Windows image from an exact ISO edition.
 | `sizeGb`     | integer | no       | `64`    |             |
 | `rebuild`    | boolean | no       | `false` |             |
 
+#### `uploadImage`
+
+Upload a local VHDX and verify its SHA-256 before rename.
+
+| argument     | type    | required | default | description |
+| ------------ | ------- | -------- | ------- | ----------- |
+| `localPath`  | string  | yes      |         |             |
+| `destPath`   | string  | yes      |         |             |
+| `sha256`     | string  | yes      |         |             |
+| `timeoutSec` | integer | no       | `1800`  |             |
+
 #### `deleteDisk`
 
 Remove one unattached disk after exact confirmation.
@@ -44,9 +55,15 @@ Remove one unattached disk after exact confirmation.
 | resource     | lifetime | fields                                                                                                                    | description                           |
 | ------------ | -------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | `image`      | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs` | Windows golden image metadata.        |
+| `upload`     | infinite | `destPath`, `sizeBytes`, `sha256`, `elapsedMs`, `uploadedAt`                                                              | Verified VHDX upload.                 |
 | `diskDelete` | infinite | `path`, `vhdType`, `parentPath`                                                                                           | Verified removal of one virtual disk. |
 
 ## Notes
+
+**Upload.** `uploadImage` checks SHA-256 locally and on the host. Use OpenSSH
+scp with SFTP and an existing folder under VirtualMachinePath. Keep both folders
+stable during transfer. Host work covers the checks and rename. A restart can
+interrupt scp. Check for a leftover `.partial` after a lost connection.
 
 **Host work.** `buildWindowsImage` and `deleteDisk` hold a slot in a host-wide
 count while they run, so `restartHost` (in `@jpisgeek/hyperv/host`) refuses

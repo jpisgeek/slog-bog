@@ -1,5 +1,5 @@
 /**
- * Every reply that crosses the PowerShell boundary, in all 22 methods, is
+ * Every reply that crosses the PowerShell boundary, in all 23 methods, is
  * parsed whole against a closed schema before any field is read.
  *
  * These tests run each method's real handler with `Deno.Command` replaced by
@@ -229,6 +229,16 @@ const CASES: Case[] = [
     }],
   },
   {
+    method: "uploadImage",
+    args: {
+      localPath: "/fixture.vhdx",
+      destPath: "C:\\VMs\\cloud.vhdx",
+      sha256:
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    },
+    replies: [{ fileId: "A".repeat(48) }, DONE],
+  },
+  {
     method: "buildWindowsImage",
     args: {
       isoPath: "C:\\iso\\ws.iso",
@@ -380,6 +390,18 @@ class FakeCommand {
     this.args = (opts as { args?: string[] }).args ?? [];
   }
   spawn() {
+    if (this.cmd === "scp") {
+      raw.push({
+        argv: [
+          this.cmd,
+          ...this.args.slice(0, -2),
+          "/fixture.vhdx",
+          this.args.at(-1)!,
+        ],
+        stdin: null,
+      });
+      return { status: Promise.resolve({ success: true }) };
+    }
     const reply = queue.shift();
     if (reply === undefined) throw new Error("fake ssh: no reply queued");
     spawned++;
@@ -455,10 +477,16 @@ async function run(c: Case, replies: unknown[], written: unknown[] = []) {
     },
     readResource: () => Promise.resolve(undefined),
   };
+  const fixture = c.method === "uploadImage"
+    ? await Deno.makeTempFile({ suffix: ".vhdx" })
+    : undefined;
   try {
+    if (fixture) await Deno.writeTextFile(fixture, "abc");
     const def = model.methods[c.method];
     // deno-lint-ignore no-explicit-any
-    const args = (def.arguments as any).parse(c.args);
+    const args = (def.arguments as any).parse(
+      fixture ? { ...c.args, localPath: fixture } : c.args,
+    );
     // deno-lint-ignore no-explicit-any
     await (def.execute as any)(args, ctx);
     return { written, left: queue.length };
@@ -466,6 +494,7 @@ async function run(c: Case, replies: unknown[], written: unknown[] = []) {
     // deno-lint-ignore no-explicit-any
     (Deno as any).Command = real;
     Object.assign(waitClock, clock);
+    if (fixture) await Deno.remove(fixture);
   }
 }
 
@@ -491,7 +520,7 @@ Deno.test("every method is covered by a boundary case", () => {
     new Set(CASES.map((c) => c.method)),
     new Set(Object.keys(model.methods)),
   );
-  assertEquals(CASES.length, 22);
+  assertEquals(CASES.length, 23);
 });
 
 /** The four globals, without timeoutSec for a method that has its own. */
@@ -1326,6 +1355,7 @@ async function captureGolden(): Promise<Record<string, unknown>> {
     raw = [];
     const written: unknown[] = [];
     await withFixedRandom(() => run(c, c.replies, written));
+    if (c.method === "uploadImage") (written[0] as Json).elapsedMs = 0;
     out[c.name] = {
       spawns: raw,
       written: JSON.parse(JSON.stringify(written).replace(ISO_NOW, "<now>")),

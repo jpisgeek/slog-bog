@@ -70,7 +70,13 @@ Deno.test("long VM and image work runs as host work; nothing else does", () => {
     const holding = sent.filter((s) =>
       s.includes("$hostWork = Enter-HostWork")
     );
-    if (WORK.includes(name)) {
+    if (name === "uploadImage") {
+      assertEquals(holding.length, 2);
+      assertEquals(sent, [holding[0], "", holding[1]]);
+      assertEquals(GOLDEN[name].spawns[1].argv[0], "scp");
+      assertStringIncludes(holding[0], "AvailableFreeSpace");
+      assertStringIncludes(holding[1], "Get-FileHash");
+    } else if (WORK.includes(name)) {
       // Exactly the changing call holds a slot; reads before and after do not.
       assertEquals(holding.length, 1, `${name} holds no slot or several`);
     } else {
