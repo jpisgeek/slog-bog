@@ -445,6 +445,7 @@ const HOST_ROW = {
 const VM_ROW = {
   Name: "vm1",
   Id: "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+  Adapters: [],
   DiskPaths: ["D:\\VMs\\vm1\\system.vhdx", "D:\\VMs\\vm1\\seed.vhdx"],
   State: "Off",
   Status: "Operating normally",

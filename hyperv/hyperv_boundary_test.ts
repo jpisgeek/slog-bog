@@ -1,5 +1,5 @@
 /**
- * Every reply that crosses the PowerShell boundary, in all 21 methods, is
+ * Every reply that crosses the PowerShell boundary, in all 22 methods, is
  * parsed whole against a closed schema before any field is read.
  *
  * These tests run each method's real handler with `Deno.Command` replaced by
@@ -154,6 +154,7 @@ const CASES: Case[] = [
         ProcessorCount: 2,
         NestedVirtualization: false,
         Id: "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+        Adapters: [],
         DiskPaths: [],
         SecureBoot: "On",
         MemoryAssigned: 0,
@@ -343,6 +344,16 @@ const CASES: Case[] = [
     ],
   },
   {
+    method: "consoleThumbnail",
+    args: { vmName: "vm1" },
+    replies: [{
+      width: 640,
+      height: 480,
+      pngBase64:
+        "iVBORw0KGgoAAAANSUhEUgAAAoAAAAHgAQAAAAAdquFJAAAAPUlEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADgzwCX4AAB9Dl2RwAAAABJRU5ErkJggg==",
+    }],
+  },
+  {
     method: "guestExec",
     args: {
       vmName: "vm1",
@@ -480,7 +491,7 @@ Deno.test("every method is covered by a boundary case", () => {
     new Set(CASES.map((c) => c.method)),
     new Set(Object.keys(model.methods)),
   );
-  assertEquals(CASES.length, 21);
+  assertEquals(CASES.length, 22);
 });
 
 /** The four globals, without timeoutSec for a method that has its own. */
@@ -1064,6 +1075,123 @@ Deno.test("discover reads nesting and generation-specific Secure Boot in one cal
     ]
   ) {
     await assertRejects(() => run(c, [{ ...reply, vms: [{ ...vm, ...bad }] }]));
+  }
+});
+
+Deno.test("consoleThumbnail bounds the dimensions and defaults to 640 by 480", () => {
+  const schema = model.methods.consoleThumbnail.arguments;
+  const args = { vmName: "vm1" };
+  assertEquals(schema.parse(args), { ...args, width: 640, height: 480 });
+  for (const [width, height] of [[80, 60], [1024, 768]]) {
+    assert(schema.safeParse({ ...args, width, height }).success);
+  }
+  for (
+    const bad of [
+      { vmName: "" },
+      { width: 79 },
+      { width: 1025 },
+      { width: 80.5 },
+      { height: 59 },
+      { height: 769 },
+      { height: 60.5 },
+    ]
+  ) {
+    assertFalse(schema.safeParse({ ...args, ...bad }).success);
+  }
+});
+
+Deno.test("consoleThumbnail checks the running VM, CIM result and PNG before writing", async () => {
+  const c = ALT("consoleThumbnail");
+  sent = [];
+  const { written } = await run(c, c.replies);
+  assertEquals(sent.length, 1);
+  const script = sent[0];
+  const call = script.indexOf("GetVirtualSystemThumbnailImage");
+  assert(call > 0);
+  const before = script.slice(0, call);
+  assertStringIncludes(before, "Test-SameName $_.Name $Data.vmName");
+  assertStringIncludes(before, "$hits.Count -ne 1");
+  assertStringIncludes(
+    before,
+    "if (-not (Test-SameText $vm.State.ToString() 'Running')) { throw",
+  );
+  assertStringIncludes(before, "Msvm_VirtualSystemSettingData");
+  assertStringIncludes(script, "$result.ReturnValue -ne 0");
+  assertStringIncludes(script, "Format16bppRgb565");
+  assertStringIncludes(script, "$png.Length -gt 2097152");
+  const spec = model.resources.consoleThumbnail;
+  assertEquals(spec.lifetime, "7d");
+  const record = spec.schema.parse(written[0]);
+  assertEquals(written, [{
+    ...c.replies[0],
+    vmName: "vm1",
+    takenAt: record.takenAt,
+  }]);
+  // One byte over the limit has the same base64 length as the limit.
+  const prefix = atob(String(c.replies[0].pngBase64));
+  const oversized = btoa(prefix.padEnd(2097153, "a"));
+  for (
+    const bad of [{ width: 641 }, { height: 481 }, { pngBase64: "invalid" }, {
+      pngBase64: "YWJj",
+    }, { pngBase64: oversized }]
+  ) {
+    const writes: unknown[] = [];
+    await assertRejects(() => run(c, [{ ...c.replies[0], ...bad }], writes));
+    assertEquals(writes, []);
+  }
+});
+
+Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv4", async () => {
+  const c = ALT("discover");
+  const reply = c.replies[0];
+  const vm = (reply.vms as Json[])[0];
+  const nic = {
+    MacAddress: "00155daAbBcC",
+    SwitchName: "lan",
+    IPAddresses: [
+      "192.0.2.1",
+      "169.254.1.2",
+      "::1",
+      "999.1.2.3",
+      "127.1",
+      "010.1.1.1",
+    ],
+  };
+  const blank = { MacAddress: "", SwitchName: "", IPAddresses: [] };
+  const withAdapters = (
+    Adapters: unknown,
+  ) => [{ ...reply, vms: [{ ...vm, Adapters }] }];
+  sent = [];
+  const { written } = await run(
+    c,
+    withAdapters([nic, blank, {
+      ...blank,
+      MacAddress: "000000000000",
+      SwitchName: null,
+    }]),
+  );
+  assertEquals(sent.length, 1);
+  assertStringIncludes(sent[0], "Get-VMNetworkAdapter -VM $vm");
+  const empty = { macAddress: null, switchName: null, ipv4: [] };
+  assertEquals((written[1] as Json).adapters, [
+    { macAddress: "00155DAABBCC", switchName: "lan", ipv4: ["192.0.2.1"] },
+    empty,
+    empty,
+  ]);
+  await run(c, withAdapters(Array(8).fill(nic)));
+  for (
+    const bad of [
+      undefined,
+      Array(9).fill(nic),
+      [{ ...nic, MacAddress: "bad" }],
+      [{ ...nic, SwitchName: undefined }],
+      [{ ...nic, IPAddresses: undefined }],
+      [{ ...nic, extra: true }],
+    ]
+  ) {
+    const writes: unknown[] = [];
+    await assertRejects(() => run(c, withAdapters(bad), writes));
+    assertEquals(writes, []);
   }
 });
 

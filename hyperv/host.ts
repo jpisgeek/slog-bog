@@ -88,6 +88,13 @@ export const PsVmRow = z.object({
   Id: z.string().regex(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
   ),
+  Adapters: z.array(
+    z.object({
+      MacAddress: z.string().regex(/^(?:[a-fA-F0-9]{12})?$/).nullable(),
+      SwitchName: z.union([SafeName, z.literal("")]).nullable(),
+      IPAddresses: z.array(RemoteText(256)),
+    }).strict(),
+  ).max(8),
   DiskPaths: z.array(RemoteText(4096).min(1)).max(256),
   State: RemoteText(64).min(1),
   Status: RemoteText(256),
@@ -257,6 +264,12 @@ $vms = @(foreach ($vm in @(Get-VM)) {
   $disks = @(foreach ($drive in @(Get-VMHardDiskDrive -VM $vm)) { if ($drive.Path) { [string]$drive.Path } })
   [pscustomobject]@{
     Name=$vm.Name; Id=$vm.Id.ToString(); DiskPaths=$disks
+    Adapters=@(foreach ($nic in @(Get-VMNetworkAdapter -VM $vm)) {
+      [pscustomobject]@{
+        MacAddress=$nic.MacAddress; SwitchName=$nic.SwitchName
+        IPAddresses=@(foreach ($ip in $nic.IPAddresses) { [string]$ip })
+      }
+    })
     Status=$vm.Status; Generation=$vm.Generation
     ProcessorCount=$vm.ProcessorCount; MemoryAssigned=$vm.MemoryAssigned
     NestedVirtualization=$cpu.ExposeVirtualizationExtensions; SecureBoot=$boot
@@ -266,7 +279,7 @@ $vms = @(foreach ($vm in @(Get-VM)) {
 })
 $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
 [pscustomobject]@{ host=$h; vms=$vms; switches=$sw } | ConvertTo-Json -Depth 5 -Compress
-`.trim();
+`.replace(/^ *#.*$/gm, "").trim();
 
   const raw = await runPowerShell(g, ps, ctx.signal);
   const top = parseRow(
@@ -305,6 +318,7 @@ $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
     ),
   );
 
+  const ipv4 = z.ipv4();
   for (const v of vms) {
     // Uptime arrives as a .NET TimeSpan, serialised as an object with
     // TotalSeconds -- not a number, and not a string.
@@ -317,6 +331,15 @@ $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
           name: v.Name,
           id: v.Id,
           diskPaths: v.DiskPaths,
+          adapters: v.Adapters.map((nic) => ({
+            macAddress: nic.MacAddress && nic.MacAddress !== "000000000000"
+              ? nic.MacAddress.toUpperCase()
+              : null,
+            switchName: nic.SwitchName || null,
+            ipv4: nic.IPAddresses.filter((ip) =>
+              ipv4.safeParse(ip).success && !ip.startsWith("169.254.")
+            ),
+          })),
           // One odd VM must not hide the rest of the inventory, so a state
           // Hyper-V does not define is stored as "unrecognised-state".
           state: safeState(v.State),

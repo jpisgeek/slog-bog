@@ -46,6 +46,13 @@ export const VmSchema = z.object({
   // are attached to now.
   id: z.string().optional(),
   diskPaths: z.array(z.string()).optional(),
+  adapters: z.array(
+    z.object({
+      macAddress: z.string().regex(/^[0-9A-F]{12}$/).nullable(),
+      switchName: SafeName.nullable(),
+      ipv4: z.array(z.ipv4()),
+    }).strict(),
+  ).max(8).optional(),
   /** Resolved name, e.g. Running / Off / Paused -- never the raw enum number. */
   state: z.string(),
   cpuCount: z.number().int().nullable(),

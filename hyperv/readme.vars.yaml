@@ -677,6 +677,10 @@ typeCaveats:
     - **`createVm` and `provisionWindows` can record a VM without a disk.**
       The `vm` record accepted a missing `diskPath` but not a null one.
   "@jpisgeek/hyperv/vm": |
+    **Console pictures.** `consoleThumbnail` captures the screen of a running VM
+    as a PNG (up to 2 MiB). The picture can show secrets typed on the guest
+    console, so Swamp keeps it for only seven days.
+
     **Linux guests.** Use `provisionLinux` for a cloud image: it writes the
     seed that gives the guest its user and SSH key. `createVm` can also start
     from a Linux disk image, with `secureBootTemplate:
@@ -739,6 +743,10 @@ typeCaveats:
     any instance holds a slot. Windows updates are scanned and installed by
     `@jpisgeek/hyperv/updates`; the restart and the wait for a stable boot are
     here. See that type's page for the whole update procedure.
+
+    **Network adapters.** `discover` records up to eight adapters per VM.
+    Each entry has a MAC address, switch name and the IPv4 addresses Hyper-V
+    reports, excluding link-local addresses. More than eight fails discovery.
 
     **discover** also records each VM's `id` and `diskPaths` (the files its
     drives are attached to now; on a checkpointed VM these are the `.avhdx`

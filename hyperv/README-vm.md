@@ -96,6 +96,17 @@ address.
 | `tcpPort`     | integer                    | no       |         |                                                                                                                                                                                                                                                                                                                                      |
 | `addressFrom` | `kvp` \| `kvp-or-neighbor` | no       | `"kvp"` | Where the IPv4 address comes from. "kvp" (default): the guest's Hyper-V data exchange daemon only. "kvp-or-neighbor": if the guest reports none, the host's IPv4 neighbour (ARP) table, matched by the VM's MAC address. The host knows a neighbour only after traffic with it, and two different addresses for one MAC are refused. |
 
+#### `consoleThumbnail`
+
+Capture a running VM's console as a base64 PNG of at most 2 MiB. The screen may
+show secrets.
+
+| argument | type    | required | default | description                         |
+| -------- | ------- | -------- | ------- | ----------------------------------- |
+| `vmName` | string  | yes      |         | Name of the target virtual machine. |
+| `width`  | integer | no       | `640`   |                                     |
+| `height` | integer | no       | `480`   |                                     |
+
 #### `guestExec`
 
 Execute a PowerShell script inside the VM. Output is stored only when
@@ -206,13 +217,18 @@ be used again.
 
 ## Data written
 
-| resource     | lifetime | fields                                                                                                                                                                                                                                                                                                                             | description                                                                                               |
-| ------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `exec`       | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                                                                                      | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
-| `checkpoint` | infinite | `vmName`, `name`, `checkpointType`, `createdAt`, `parentName`                                                                                                                                                                                                                                                                      | One record per checkpoint. createdAt is normalised to ISO-8601 from the /Date(ms)/ form PowerShell emits. |
-| `vm`         | infinite | `name`, `id`, `diskPaths`, `state`, `cpuCount`, `status`, `generation`, `memoryAssignedBytes`, `uptimeSeconds`, `startupBytes`, `automaticStopAction`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`, `addressSource`, `secureBoot`, `secureBootTemplate`, `nestedVirtualization`, `automaticCheckpoints`, `seedPath` | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
+| resource           | lifetime | fields                                                                                                                                                                                                                                                                                                                                         | description                                                                                               |
+| ------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `exec`             | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                                                                                                  | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
+| `consoleThumbnail` | 7d       | `width`, `height`, `pngBase64`, `vmName`, `takenAt`                                                                                                                                                                                                                                                                                            | The guest screen at capture time. Kept for seven days.                                                    |
+| `checkpoint`       | infinite | `vmName`, `name`, `checkpointType`, `createdAt`, `parentName`                                                                                                                                                                                                                                                                                  | One record per checkpoint. createdAt is normalised to ISO-8601 from the /Date(ms)/ form PowerShell emits. |
+| `vm`               | infinite | `name`, `id`, `diskPaths`, `adapters`, `state`, `cpuCount`, `status`, `generation`, `memoryAssignedBytes`, `uptimeSeconds`, `startupBytes`, `automaticStopAction`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`, `addressSource`, `secureBoot`, `secureBootTemplate`, `nestedVirtualization`, `automaticCheckpoints`, `seedPath` | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
 
 ## Notes
+
+**Console pictures.** `consoleThumbnail` captures the screen of a running VM as
+a PNG (up to 2 MiB). The picture can show secrets typed on the guest console, so
+Swamp keeps it for only seven days.
 
 **Linux guests.** Use `provisionLinux` for a cloud image: it writes the seed
 that gives the guest its user and SSH key. `createVm` can also start from a

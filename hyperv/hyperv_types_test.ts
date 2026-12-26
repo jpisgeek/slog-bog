@@ -49,6 +49,7 @@ Deno.test("the old type keeps its method and resource order", () => {
     "provisionWindows",
     "provisionLinux",
     "waitReady",
+    "consoleThumbnail",
     "guestExec",
     "deleteDisk",
     "gpuState",
@@ -70,6 +71,7 @@ Deno.test("the old type keeps its method and resource order", () => {
     "hostBoot",
     "image",
     "exec",
+    "consoleThumbnail",
     "diskDelete",
     "vmHost",
     "vm",
@@ -81,7 +83,7 @@ Deno.test("the old type keeps its method and resource order", () => {
 Deno.test("each type's resources are the old definitions its methods write", () => {
   const expected: Record<string, string[]> = {
     host: ["gpu", "hostRestart", "hostBoot", "vmHost", "vmSwitch", "vm"],
-    vm: ["exec", "checkpoint", "vm"],
+    vm: ["consoleThumbnail", "exec", "checkpoint", "vm"],
     image: ["image", "diskDelete"],
     updates: ["updateScan", "updateInstall"],
   };
@@ -97,6 +99,10 @@ Deno.test("each type's resources are the old definitions its methods write", () 
 });
 
 Deno.test("the host-answers check covers each type's changing methods, and only those", () => {
+  assert(vm.methods.consoleThumbnail === old.methods.consoleThumbnail);
+  assert(
+    ![...MUTATING_METHODS].some((name: string) => name === "consoleThumbnail"),
+  );
   const all: string[] = [];
   for (const [area, m] of Object.entries(TYPES)) {
     const check = m.checks["host-answers"];

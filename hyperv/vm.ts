@@ -2576,6 +2576,87 @@ export async function deleteVm(
  * that is the operator-decision the README already asks them to make.
  */
 
+const ThumbnailArgs = VmNameArgs.extend({
+  width: z.number().int().min(80).max(1024).default(640),
+  height: z.number().int().min(60).max(768).default(480),
+});
+
+const PNG_LIMIT = 2 * 1024 * 1024;
+const ThumbnailReply = z.object({
+  width: z.number().int().min(80).max(1024),
+  height: z.number().int().min(60).max(768),
+  pngBase64: z.string().max(4 * Math.ceil(PNG_LIMIT / 3)).refine((value) => {
+    if (
+      value.length > 4 * Math.ceil(PNG_LIMIT / 3) ||
+      !z.base64().safeParse(value).success
+    ) return false;
+    const bytes = atob(value);
+    return bytes.length <= PNG_LIMIT &&
+      bytes.startsWith(String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10));
+  }),
+}).strict();
+
+const ThumbnailScript = RESOLVE_ONE_VM_FROM_DATA + String.raw`
+if (-not (Test-SameText $vm.State.ToString() 'Running')) { throw 'VM must be running' }
+$ns = 'root\virtualization\v2'
+$service = @(Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemManagementService)
+# The realised settings use the VM ID. Checkpoint settings have their own IDs.
+$settings = @(Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemSettingData -Filter "InstanceID='Microsoft:$($vm.Id)'")
+if ($service.Count -ne 1 -or $settings.Count -ne 1) { throw 'expected one service and one VM configuration' }
+$w = [int]$Data.width
+$h = [int]$Data.height
+$result = Invoke-CimMethod -InputObject $service[0] -MethodName GetVirtualSystemThumbnailImage -Arguments @{
+  TargetSystem=$settings[0]; WidthPixels=[uint16]$w; HeightPixels=[uint16]$h
+}
+if ($null -eq $result.ReturnValue -or $result.ReturnValue -ne 0) { throw 'thumbnail failed' }
+[byte[]]$rgb = $result.ImageData
+if ($rgb.Length -ne (2 * $w * $h)) { throw 'unexpected thumbnail length' }
+Add-Type -AssemblyName System.Drawing
+$format = [Drawing.Imaging.PixelFormat]::Format16bppRgb565
+$bitmap = [Drawing.Bitmap]::new($w, $h, $format)
+try {
+  $rect = [Drawing.Rectangle]::new(0, 0, $w, $h)
+  $bits = $bitmap.LockBits($rect, [Drawing.Imaging.ImageLockMode]::WriteOnly, $format)
+  try {
+    # GDI+ pads odd-width rows to a four-byte boundary.
+    for ($y = 0; $y -lt $h; $y++) {
+      $row = [IntPtr]::Add($bits.Scan0, $y * $bits.Stride)
+      [Runtime.InteropServices.Marshal]::Copy($rgb, $y * $w * 2, $row, $w * 2)
+    }
+  } finally { $bitmap.UnlockBits($bits) }
+  $png = [IO.MemoryStream]::new()
+  try {
+    $bitmap.Save($png, [Drawing.Imaging.ImageFormat]::Png)
+    if ($png.Length -gt 2097152) { throw 'thumbnail too large' }
+    [pscustomobject]@{ width=$w; height=$h; pngBase64=[Convert]::ToBase64String($png.ToArray()) } | ConvertTo-Json -Compress
+  } finally { $png.Dispose() }
+} finally { $bitmap.Dispose() }
+`;
+
+async function consoleThumbnail(input: unknown, ctx: Ctx) {
+  const args = ThumbnailArgs.parse(input);
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const raw = await runPowerShell(g, "", ctx.signal, {
+    script: ThumbnailScript,
+    data: args,
+  });
+  const reply = parseRow(
+    ThumbnailReply,
+    oneEnvelope(raw, "consoleThumbnail"),
+    "consoleThumbnail",
+  );
+  if (reply.width !== args.width || reply.height !== args.height) {
+    throw new Error("consoleThumbnail returned unexpected dimensions");
+  }
+  return [
+    await ctx.writeResource(
+      "consoleThumbnail",
+      await resourceId(targetKey(g), "console-thumbnail", args.vmName),
+      { vmName: args.vmName, ...reply, takenAt: new Date().toISOString() },
+    ),
+  ];
+}
+
 /** The methods of this area. @jpisgeek/hyperv/vm and @jpisgeek/hyperv share them. */
 export const VM_METHODS = {
   createVm: {
@@ -2602,6 +2683,12 @@ export const VM_METHODS = {
       "by MAC address when the guest reports no address.",
     arguments: WaitReadyArgsSchema,
     execute: logged("waitReady", waitReady),
+  },
+  consoleThumbnail: {
+    description:
+      "Capture a running VM's console as a base64 PNG of at most 2 MiB. The screen may show secrets.",
+    arguments: ThumbnailArgs,
+    execute: logged("consoleThumbnail", consoleThumbnail),
   },
   guestExec: {
     description: "Execute a PowerShell script inside the VM. Output is " +
@@ -2673,6 +2760,15 @@ export const VM_RESOURCES = {
     description: "PowerShell Direct status, and output only when " +
       "storeOutput is set. Kept for seven days.",
     schema: ExecSchema,
+    lifetime: "7d" as const,
+    garbageCollection: 10,
+  },
+  consoleThumbnail: {
+    description: "The guest screen at capture time. Kept for seven days.",
+    schema: ThumbnailReply.extend({
+      vmName: SafeName,
+      takenAt: z.iso.datetime(),
+    }),
     lifetime: "7d" as const,
     garbageCollection: 10,
   },

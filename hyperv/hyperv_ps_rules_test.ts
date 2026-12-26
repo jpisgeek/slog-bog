@@ -58,6 +58,8 @@ const GENERIC: [RegExp, string][] = [
 
 /** One exact use each, with the reason it is safe. */
 const ALLOW: [string, string][] = [
+  ["$result.ReturnValue -ne 0", "CIM returns a numeric status code"],
+  ["$rgb.Length -ne (2 * $w * $h)", "RGB565 has two bytes per pixel"],
   [
     "Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue",
     "best effort just before a throw that refuses the install; the finally block removes the folder again",
