@@ -30,8 +30,10 @@ caveats: |
     nesting. Disabling nesting leaves the stop action unchanged.
     Use `setMemory` for static startup memory. It refuses dynamic memory.
     Both methods read the settings back. A failure can leave a change in
-    place. Check the VM before you retry. The VM record shows assigned memory,
-    which can be zero while the VM is off.
+    place. Check the VM before you retry. Both methods write a VM record with
+    the name, state, CPU count, startup memory in bytes (`startupBytes`),
+    nested virtualization and automatic stop action. They do not read disks.
+    Run `discover` for assigned memory, status, generation and uptime.
   - **New method `provisionLinux`.** It creates a stopped Generation 2 VM
     from a Linux disk image that is already on the host as a `.vhdx`, and
     adds a cloud-init seed disk. Its `diskMode` default is `copy` (not

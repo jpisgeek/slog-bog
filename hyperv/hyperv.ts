@@ -383,11 +383,14 @@ const VmSchema = z.object({
   name: z.string(),
   /** Resolved name, e.g. Running / Off / Paused -- never the raw enum number. */
   state: z.string(),
-  status: z.string(),
-  generation: z.number().int().nullable(),
   cpuCount: z.number().int().nullable(),
-  memoryAssignedBytes: z.number().nullable(),
-  uptimeSeconds: z.number().nullable(),
+  // The setters report configuration only. They do not run discovery.
+  status: z.string().optional(),
+  generation: z.number().int().nullable().optional(),
+  memoryAssignedBytes: z.number().nullable().optional(),
+  uptimeSeconds: z.number().nullable().optional(),
+  startupBytes: z.number().int().positive().optional(),
+  automaticStopAction: z.enum(["TurnOff", "Save", "ShutDown"]).optional(),
   // Nullable as well as optional: VmResultRecord, which createVm and
   // provisionWindows write here, reports a VM without a disk as null.
   diskPath: z.string().nullable().optional(),
@@ -3181,11 +3184,15 @@ if ($memory.DynamicMemoryEnabled -isnot [bool] -or $memory.DynamicMemoryEnabled)
 }
 `;
 
+// A settings change does not depend on access to the VM's disks.
 const SettingsResult = String.raw`
-$diskPath = Get-VMHardDiskDrive -VM $vm | Select-Object -First 1 -ExpandProperty Path
-$parentPath = if ($diskPath) { (Get-VHD -Path $diskPath).ParentPath } else { $null }
-$additional.nestedVirtualization = $cpu.ExposeVirtualizationExtensions
-` + VmResultScript;
+@{
+  name = $vm.Name; state = $vm.State.ToString()
+  cpuCount = $cpu.Count; startupBytes = $startupBytes
+  nestedVirtualization = $cpu.ExposeVirtualizationExtensions
+  automaticStopAction = $vm.AutomaticStopAction.ToString()
+} | ConvertTo-Json -Compress
+`;
 
 const SetProcessorScript = OffVmScript + String.raw`
 if ($Data.nestedVirtualization) {
@@ -3209,7 +3216,7 @@ if ($null -ne $Data.nestedVirtualization -and ($cpu.ExposeVirtualizationExtensio
 if ($Data.nestedVirtualization -and -not (Test-SameText $vm.AutomaticStopAction.ToString() 'ShutDown')) {
   throw 'automatic stop action read-back differs'
 }
-$additional = @{}
+$startupBytes = $vm.MemoryStartup
 ` + SettingsResult;
 
 const SetMemoryScript = OffVmScript + StaticMemoryGuard + String.raw`
@@ -3221,13 +3228,17 @@ if ($memory.DynamicMemoryEnabled -isnot [bool] -or $memory.DynamicMemoryEnabled 
   throw 'static memory read-back differs'
 }
 $cpu = Get-VMProcessor -VM $vm
-$additional = @{ startupBytes = $memory.Startup }
+$startupBytes = $memory.Startup
 ` + SettingsResult;
 
-const SettingsRecord = VmCreatedRecord.extend({
+const SettingsRecord = z.object({
+  name: SafeName,
   state: z.literal("Off"),
+  cpuCount: z.number().int().positive().max(4096),
+  startupBytes: z.number().int().positive(),
   nestedVirtualization: z.boolean(),
-});
+  automaticStopAction: z.enum(["TurnOff", "Save", "ShutDown"]),
+}).strict();
 
 async function changeSettings(
   method: string,
@@ -3261,6 +3272,9 @@ async function setProcessor(input: z.infer<typeof SetProcessorArgs>, ctx: Ctx) {
   ) {
     throw new Error("nested virtualization read-back differs");
   }
+  if (args.nestedVirtualization && record.automaticStopAction !== "ShutDown") {
+    throw new Error("automatic stop action read-back differs");
+  }
   return await writeProvisionVm(g, args.vmName, record, ctx);
 }
 
@@ -3272,14 +3286,8 @@ async function setMemory(input: z.infer<typeof SetMemoryArgs>, ctx: Ctx) {
     SetMemoryScript,
     ctx,
   );
-  const { startupBytes, ...record } = parseRow(
-    SettingsRecord.extend({
-      startupBytes: z.number().int().positive(),
-    }),
-    reply,
-    "setMemory reply",
-  );
-  if (startupBytes !== args.memoryGb * 2 ** 30) {
+  const record = parseRow(SettingsRecord, reply, "setMemory reply");
+  if (record.startupBytes !== args.memoryGb * 2 ** 30) {
     throw new Error("static memory read-back differs");
   }
   return await writeProvisionVm(g, args.vmName, record, ctx);
@@ -3384,7 +3392,7 @@ async function createVm(
 async function writeProvisionVm(
   g: z.infer<typeof GlobalArgsSchema>,
   name: string,
-  record: z.infer<typeof VmResultRecord>,
+  record: z.infer<typeof VmResultRecord> | z.infer<typeof SettingsRecord>,
   ctx: Ctx,
 ) {
   if (!sameName(record.name, name)) {

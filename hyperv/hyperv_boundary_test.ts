@@ -40,6 +40,14 @@ const CP = {
   ParentSnapshotName: null,
 };
 const CPS = (...rows: Json[]): Json => ({ checkpoints: rows });
+const VM_SETTINGS: Json = {
+  name: "vm1",
+  state: "Off",
+  cpuCount: 2,
+  startupBytes: 4294967296,
+  nestedVirtualization: false,
+  automaticStopAction: "Save",
+};
 const VM_CREATED: Json = {
   name: "vm1",
   state: "Off",
@@ -158,16 +166,16 @@ const CASES: Case[] = [
       cpuCount: 2,
       nestedVirtualization: true,
     },
-    replies: [{ ...VM_CREATED, nestedVirtualization: true }],
+    replies: [{
+      ...VM_SETTINGS,
+      nestedVirtualization: true,
+      automaticStopAction: "ShutDown",
+    }],
   },
   {
     method: "setMemory",
     args: { vmName: "vm1", confirmName: "vm1", memoryGb: 4 },
-    replies: [{
-      ...VM_CREATED,
-      nestedVirtualization: false,
-      startupBytes: 4294967296,
-    }],
+    replies: [VM_SETTINGS],
   },
   {
     method: "start",
@@ -920,17 +928,50 @@ for (const method of ["setProcessor", "setMemory"] as const) {
           "throw 'static memory read-back differs'",
         );
       }
-      assertEquals(written, [{
-        ...VM_CREATED,
-        nestedVirtualization: method === "setProcessor",
-      }]);
+      assertFalse(
+        /Get-VMHardDiskDrive|Get-VHD|diskPath|parentPath/i.test(script),
+      );
+      assertStringIncludes(
+        script,
+        "automaticStopAction = $vm.AutomaticStopAction.ToString()",
+      );
+      assertStringIncludes(
+        script,
+        method === "setProcessor"
+          ? "$startupBytes = $vm.MemoryStartup"
+          : "$startupBytes = $memory.Startup",
+      );
+      assertEquals(written, c.replies);
+      assertEquals(model.resources.vm.schema.parse(written[0]), c.replies[0]);
+    },
+  );
+
+  Deno.test(
+    method +
+      ": the settings reply excludes disk fields and requires the stop action",
+    async () => {
+      for (
+        const extra of [{ diskPath: null }, { parentPath: null }, {
+          automaticStopAction: undefined,
+        }, { automaticStopAction: "unknown" }]
+      ) {
+        const written: unknown[] = [];
+        await assertRejects(
+          () => run(c, [{ ...c.replies[0], ...extra }], written),
+          Error,
+          "did not match the expected shape",
+        );
+        assertEquals(written, []);
+      }
     },
   );
 
   Deno.test(method + ": a mismatched read-back writes nothing", async () => {
     for (
       const wrong of method === "setProcessor"
-        ? [{ cpuCount: 4 }, { nestedVirtualization: false }]
+        ? [{ cpuCount: 4 }, { nestedVirtualization: false }, {
+          automaticStopAction: "Save",
+        }]
         : [{ startupBytes: 1024 }]
     ) {
       const written: unknown[] = [];
