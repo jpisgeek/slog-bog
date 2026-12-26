@@ -23,6 +23,14 @@
 //   install:   optional install Markdown (defaults to fenced registry pull)
 //   publicationNote: optional distribution-specific security footer
 //   security:  markdown — transport, what is sensitive, what is written
+//   pages:     optional, default off. true: README.md is an index (install,
+//              a table of types, reports, example, caveats, security) and
+//              each model type gets its own README-<name>.md, listed in the
+//              manifest's additionalFiles. <name> is the type's last path
+//              part after the package ("host" for <package>/host), or the
+//              package's last part for a type named like the package.
+//   typeSummaries: with pages, one line per type for the index table
+//   typeCaveats:   with pages, optional markdown per type for its page
 //
 // A report listed under `reports:` gets a section when its module exports
 // `report`, `OptionsSchema`, `OutputSchema` and `OPTION_PREFIX`.
@@ -52,6 +60,16 @@ if (names.length === 0) {
 }
 
 const template = await Deno.readTextFile("templates/README.md.tmpl");
+// Read only for a package with pages: true, so a checkout or fixture without
+// these two templates works as before.
+let pageTemplates: { index: string; type: string } | null = null;
+async function readPageTemplates() {
+  pageTemplates ??= {
+    index: await Deno.readTextFile("templates/README.index.md.tmpl"),
+    type: await Deno.readTextFile("templates/README.type.md.tmpl"),
+  };
+  return pageTemplates;
+}
 
 function md(s: unknown): string {
   return String(s ?? "").replace(/\|/g, "\\|").replace(/\n+/g, " ").trim();
@@ -341,6 +359,40 @@ function render(tpl: string, ctx: Json): string {
 }
 
 let drift = 0;
+/** Write one generated file, or with --check compare it and count drift. */
+async function emit(target: string, out: string, name: string) {
+  let current = "";
+  try {
+    current = await Deno.readTextFile(target);
+  } catch { /* new */ }
+  if (check) {
+    if (current !== out) {
+      console.error(
+        `DRIFT  ${target} differs from generated output — run scripts/gen-readme.ts ${name}`,
+      );
+      drift++;
+    } else {
+      console.log(`ok     ${target}`);
+    }
+  } else {
+    await Deno.writeTextFile(target, out);
+    console.log(`wrote  ${target}`);
+  }
+}
+
+/** The page file name of a type under pages: true. */
+function pageName(pkg: string, type: string): string {
+  const name = type === pkg
+    ? pkg.split("/").at(-1)!
+    : type.startsWith(pkg + "/")
+    ? type.slice(pkg.length + 1)
+    : "";
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
+    throw new Error(`type ${type} has no page name under package ${pkg}`);
+  }
+  return `README-${name}.md`;
+}
+
 for (const name of names) {
   const dir = name;
   const manifest = parse(
@@ -459,26 +511,52 @@ for (const name of names) {
     caveats: vars.caveats ? String(vars.caveats).trim() : "",
     security: String(vars.security).trim(),
   };
-  const out = await fmtMarkdown(
-    render(template, ctx).replace(/\n{3,}/g, "\n\n"),
-  );
-  const target = join(dir, "README.md");
-  let current = "";
-  try {
-    current = await Deno.readTextFile(target);
-  } catch { /* new */ }
-  if (check) {
-    if (current !== out) {
-      console.error(
-        `DRIFT  ${target} differs from generated output — run scripts/gen-readme.ts ${name}`,
-      );
-      drift++;
-    } else {
-      console.log(`ok     ${target}`);
+  if (vars.pages !== true) {
+    const out = await fmtMarkdown(
+      render(template, ctx).replace(/\n{3,}/g, "\n\n"),
+    );
+    await emit(join(dir, "README.md"), out, name);
+    continue;
+  }
+  // pages: true. Full links: the registry may show README.md alone, where a
+  // relative link to another file would not resolve.
+  const summaries = (vars.typeSummaries ?? {}) as Json;
+  const notes = (vars.typeCaveats ?? {}) as Json;
+  const extra = new Set(strings(manifest.additionalFiles));
+  const pageTypes = types.filter((t) => t.kind === "model").map((t) => {
+    const file = pageName(String(vars.package), String(t.type));
+    if (!extra.has(file)) {
+      throw new Error(`${name}: manifest additionalFiles must list ${file}`);
     }
-  } else {
-    await Deno.writeTextFile(target, out);
-    console.log(`wrote  ${target}`);
+    if (summaries[String(t.type)] === undefined) {
+      throw new Error(
+        `${name}: readme.vars.yaml typeSummaries misses ${t.type}`,
+      );
+    }
+    return {
+      ...t,
+      file,
+      pageUrl: `${repoRoot}/blob/main/${dir}/${file}`,
+      summary: md(summaries[String(t.type)]),
+      typeCaveats: notes[String(t.type)]
+        ? String(notes[String(t.type)]).trim()
+        : "",
+    };
+  });
+  const { index: indexTemplate, type: typeTemplate } =
+    await readPageTemplates();
+  const indexUrl = `${repoRoot}/blob/main/${dir}/README.md`;
+  const index = await fmtMarkdown(
+    render(indexTemplate, { ...ctx, types: pageTypes })
+      .replace(/\n{3,}/g, "\n\n"),
+  );
+  await emit(join(dir, "README.md"), index, name);
+  for (const t of pageTypes) {
+    const page = await fmtMarkdown(
+      render(typeTemplate, { ...ctx, ...t, indexUrl })
+        .replace(/\n{3,}/g, "\n\n"),
+    );
+    await emit(join(dir, t.file), page, name);
   }
 }
 
