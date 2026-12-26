@@ -611,8 +611,18 @@ export function matchCheckpoints<T extends { Name: string }>(
  * so the count can be reconciled: a host that reported four disks and
  * returned three results has not accounted for the fourth.
  */
+/** What delete did with the VM's own folder (see the delete script). */
+export const FOLDER_OUTCOMES = [
+  "removed",
+  "absent",
+  "kept-files",
+  "kept-not-own",
+  "remove-failed",
+] as const;
+
 export const DiskDeleteEnvelope = z.object({
   diskCount: z.number().int().nonnegative(),
+  folder: z.enum(FOLDER_OUTCOMES),
   results: z.array(
     z.object({
       index: z.number().int().nonnegative(),
@@ -2140,6 +2150,12 @@ try {
 ${resolveOneVm(args.vmName)}
 $allowForce = ${args.confirmForcePowerOff ? "$true" : "$false"}
 $allowBase = ${args.allowBaseDisk ? "$true" : "$false"}
+# The VM's own folder, read now: after Remove-VM only an empty
+# "Virtual Machines" folder is left in it, and a new VM of the same name
+# would be refused. It is removed at the end, only if it holds no file.
+$vmFolder = [string]$vm.Path
+$vmNameNow = [string]$vm.Name
+$hostRoot = [string](Get-VMHost).VirtualMachinePath
 ${
       args.deleteDisks
         ? `${PathPresence}${VmDrivePaths}${FileIdentity}${FolderCase}${CasePath}${DiskChain}
@@ -2366,9 +2382,37 @@ for ($i = 0; $i -lt $disks.Count; $i++) {
 }`
         : ""
     }
+# The VM's folder, only when it is the VM's own (named like the VM, not the
+# host's VM path), holds no file at any depth and no reparse point. Empty
+# directories go one by one, deepest first, each with a non-recursive delete,
+# so a file that appears meanwhile stops it. Past the point of no return:
+# nothing here throws; the outcome is reported.
+$folder = 'absent'
+try { $folderThere = Test-Path -LiteralPath $vmFolder -PathType Container } catch { $folderThere = $false; $folder = 'remove-failed' }
+if ($folderThere) {
+  try {
+    $full = [System.IO.Path]::GetFullPath($vmFolder).TrimEnd('\')
+    $rootFull = [System.IO.Path]::GetFullPath($hostRoot).TrimEnd('\')
+    if (-not (Test-SameName ([System.IO.Path]::GetFileName($full)) $vmNameNow) -or (Test-SameName $full $rootFull)) {
+      $folder = 'kept-not-own'
+    } else {
+      $entries = @(Get-ChildItem -LiteralPath $full -Recurse -Force -ErrorAction Stop)
+      if (@($entries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -gt 0) {
+        $folder = 'kept-not-own'
+      } elseif (@($entries | Where-Object { -not $_.PSIsContainer }).Count -gt 0) {
+        $folder = 'kept-files'
+      } else {
+        $dirs = @($entries | ForEach-Object { $_.FullName } | Sort-Object -Property Length -Descending)
+        foreach ($d in $dirs) { [IO.Directory]::Delete($d, $false) }
+        [IO.Directory]::Delete($full, $false)
+        $folder = 'removed'
+      }
+    }
+  } catch { $folder = 'remove-failed' }
+}
 [pscustomobject]@{ diskCount = ${
       args.deleteDisks ? "$disks.Count" : "0"
-    }; results = @($results) } | ConvertTo-Json -Depth 4 -Compress`
+    }; results = @($results); folder = $folder } | ConvertTo-Json -Depth 4 -Compress`
       .trim(),
   );
 }
@@ -2484,6 +2528,21 @@ export async function deleteVm(
     );
   } else {
     ctx.logger.info(`${args.vmName}: deleted (disks left in place)`);
+  }
+  // The folder is tidy-up after a delete that succeeded: its outcome is a
+  // log line, never an error.
+  if (envelope.folder === "removed") {
+    ctx.logger.info(`${args.vmName}: its empty VM folder was removed`);
+  } else if (envelope.folder === "remove-failed") {
+    ctx.logger.warning(
+      `${args.vmName}: its VM folder could not be removed; createVm and ` +
+        "provisionLinux refuse this name until the folder is gone",
+    );
+  } else if (envelope.folder === "kept-files") {
+    ctx.logger.info(
+      `${args.vmName}: its VM folder still holds files (disks left in ` +
+        "place, or other files) and was kept",
+    );
   }
   return [];
 }

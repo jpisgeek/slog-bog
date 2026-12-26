@@ -414,3 +414,40 @@ Deno.test("only a present file that passed both checks reaches removal", () => {
   assert(branch.indexOf("} elseif ($gone) {") < branch.indexOf("Remove-Item"));
   assert(branch.indexOf("} else {") < branch.indexOf("Remove-Item"));
 });
+
+// --- wave 3: the VM's own folder after delete -------------------------------
+
+Deno.test("delete removes the VM's own folder only when it holds no file", () => {
+  for (const full of [withDisks, withoutDisks]) {
+    const script = unwrapHostWork(full);
+    // Read before Remove-VM, inside the pre-check try.
+    const removal = script.indexOf("try { Remove-VM -VM $vm -Force }");
+    assert(script.indexOf("$vmFolder = [string]$vm.Path") < removal);
+    assert(
+      script.indexOf("$hostRoot = [string](Get-VMHost).VirtualMachinePath") <
+        removal,
+    );
+    const tidy = script.slice(script.indexOf("$folder = 'absent'"));
+    assert(script.indexOf("$folder = 'absent'") > removal, "after Remove-VM");
+    // Only the VM's own folder: named like the VM and not the host's VM path.
+    assertStringIncludes(
+      tidy,
+      "if (-not (Test-SameName ([System.IO.Path]::GetFileName($full)) $vmNameNow) -or (Test-SameName $full $rootFull)) {",
+    );
+    // No reparse point and no file at any depth.
+    assertStringIncludes(tidy, "[IO.FileAttributes]::ReparsePoint");
+    assertStringIncludes(tidy, "Where-Object { -not $_.PSIsContainer }");
+    // Non-recursive deletes only, deepest first.
+    assertStringIncludes(tidy, "Sort-Object -Property Length -Descending");
+    assertStringIncludes(tidy, "[IO.Directory]::Delete($d, $false)");
+    assertStringIncludes(tidy, "[IO.Directory]::Delete($full, $false)");
+    assertEquals(/Remove-Item[^\n]*-Recurse/.test(tidy), false);
+    // Past the point of no return nothing throws: one try covers the work.
+    assertStringIncludes(tidy, "} catch { $folder = 'remove-failed' }");
+    assertEquals(
+      /\bthrow\b/.test(tidy.split("[pscustomobject]@{ diskCount")[0]),
+      false,
+    );
+    assertStringIncludes(tidy, "folder = $folder }");
+  }
+});

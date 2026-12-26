@@ -209,7 +209,11 @@ const CASES: Case[] = [
   {
     method: "delete",
     args: { vmName: "vm1", confirmName: "vm1" },
-    replies: [STATE("Off"), { diskCount: 0, results: [] }, STATE(null)],
+    replies: [
+      STATE("Off"),
+      { folder: "absent", diskCount: 0, results: [] },
+      STATE(null),
+    ],
   },
   {
     method: "deleteDisk",
@@ -680,6 +684,7 @@ Deno.test("nested rows are closed: an unknown key at any depth is refused", asyn
     [discover, [{ ...d, switches: [{ ...d.switches[0], [MARK]: 1 }] }]],
     [ALT("removeCheckpoint"), [CPS({ ...CP, [MARK]: 1 })]],
     [ALT("delete"), [STATE("Off"), {
+      folder: "absent",
       diskCount: 1,
       results: [{ index: 0, removed: true, [MARK]: 1 }],
     }]],
@@ -775,7 +780,11 @@ Deno.test("a delete that keeps disks refuses a reply that reports disks", async 
     () =>
       run(c, [
         STATE("Off"),
-        { diskCount: 2, results: [{ index: 0, removed: true }] },
+        {
+          folder: "absent",
+          diskCount: 2,
+          results: [{ index: 0, removed: true }],
+        },
         STATE(null),
       ]),
     Error,
@@ -810,7 +819,7 @@ Deno.test("a failed confirming read never claims disks a bad reply did not accou
   const c = ALT("delete");
   // The confirming read has no reply queued, so it fails.
   const err = await assertRejects(() =>
-    run(c, [STATE("Off"), { diskCount: 1, results: [] }])
+    run(c, [STATE("Off"), { folder: "absent", diskCount: 1, results: [] }])
   );
   const msg = (err as Error).message;
   assertFalse(msg.includes("accounted for ("), msg);
@@ -1087,7 +1096,11 @@ const VARIANTS: (Case & { name: string })[] = [
     },
     replies: [
       STATE("Running"),
-      { diskCount: 1, results: [{ index: 0, removed: true }] },
+      {
+        folder: "absent",
+        diskCount: 1,
+        results: [{ index: 0, removed: true }],
+      },
       STATE(null),
     ],
   },
@@ -1212,5 +1225,29 @@ Deno.test("golden: the capture is deterministic", async () => {
   assertEquals(
     JSON.stringify(await captureGolden()),
     JSON.stringify(await captureGolden()),
+  );
+});
+
+Deno.test("delete reports a folder it could not remove without failing", async () => {
+  const c = ALT("delete");
+  for (
+    const folder of [
+      "removed",
+      "absent",
+      "kept-files",
+      "kept-not-own",
+      "remove-failed",
+    ]
+  ) {
+    await run(c, [
+      STATE("Off"),
+      { folder, diskCount: 0, results: [] },
+      STATE(null),
+    ]);
+  }
+  await assertRejects(
+    () => run(c, [STATE("Off"), { folder: "gone", diskCount: 0, results: [] }]),
+    Error,
+    "did not match the expected shape",
   );
 });

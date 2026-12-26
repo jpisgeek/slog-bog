@@ -629,7 +629,12 @@ Deno.test("a malformed state probe is not read as 'no such VM'", () => {
 
 Deno.test("disk deletion proof must account for every disk", () => {
   assertThrows(
-    () => parseRow(DiskDeleteEnvelope, { diskCount: 2 }, "disk envelope"),
+    () =>
+      parseRow(
+        DiskDeleteEnvelope,
+        { folder: "absent", diskCount: 2 },
+        "disk envelope",
+      ),
     Error,
     "did not match the expected shape",
   );
@@ -729,6 +734,7 @@ Deno.test("disk proof requires coverage, not just a matching count", () => {
   // Three results for three disks can still be indices 0, 0, 1 -- the
   // totals agree while disk 2 is unaccounted for.
   const dup = DiskDeleteEnvelope.parse({
+    folder: "absent",
     diskCount: 3,
     results: [
       { index: 0, removed: true },
@@ -1436,11 +1442,11 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
     deleteDisks: true,
     confirmForcePowerOff: true,
   });
-  // The delete script itself is unchanged; since the hyperv-split it runs
-  // as host work, so restartHost cannot meet it half-way.
+  // It runs as host work (hyperv-split wave 2), and since wave 3 it ends by
+  // removing the VM's own folder when that holds no file.
   assertEquals(
     await sha256Hex(unwrapHostWork(script)),
-    "de7ebf41f34a904bcda2d638cc08742d5a540cf908f484a493a0ac97a5c28a12",
+    "ca618e8695549ec5fc5e0622ff52674ef3e0926ef8c4ae80fb85ab368a2e699f",
   );
 });
 

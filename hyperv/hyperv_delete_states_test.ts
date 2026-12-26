@@ -125,6 +125,7 @@ const RUN_STATES: RunRow[] = [
   {
     state: "every disk removed, the VM gone",
     envelope: {
+      folder: "absent",
       diskCount: 2,
       results: [{ index: 0, removed: true }, { index: 1, removed: true }],
     },
@@ -135,6 +136,7 @@ const RUN_STATES: RunRow[] = [
   {
     state: "a disk kept (any false result above)",
     envelope: {
+      folder: "absent",
       diskCount: 2,
       results: [{ index: 0, removed: true }, { index: 1, removed: false }],
     },
@@ -144,28 +146,36 @@ const RUN_STATES: RunRow[] = [
   },
   {
     state: "results do not cover every disk",
-    envelope: { diskCount: 2, results: [{ index: 0, removed: true }] },
+    envelope: {
+      folder: "absent",
+      diskCount: 2,
+      results: [{ index: 0, removed: true }],
+    },
     confirm: { state: null },
     throws: true,
     text: "disk removal is unaccounted for",
   },
   {
     state: "the VM is still there",
-    envelope: { diskCount: 0, results: [] },
+    envelope: { folder: "absent", diskCount: 0, results: [] },
     confirm: { state: "Off" },
     throws: true,
     text: "delete did not take",
   },
   {
     state: "the confirming read fails, results complete",
-    envelope: { diskCount: 1, results: [{ index: 0, removed: true }] },
+    envelope: {
+      folder: "absent",
+      diskCount: 1,
+      results: [{ index: 0, removed: true }],
+    },
     confirm: { fail: "Connection closed by remote host" },
     throws: true,
     text: "WAS deleted and its disks were accounted for",
   },
   {
     state: "the confirming read fails, results incomplete",
-    envelope: { diskCount: 2, results: [] },
+    envelope: { folder: "absent", diskCount: 2, results: [] },
     confirm: { fail: "Connection closed by remote host" },
     throws: true,
     text: "disk removal is unaccounted for",
