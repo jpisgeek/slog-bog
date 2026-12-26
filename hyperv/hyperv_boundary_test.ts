@@ -1,5 +1,5 @@
 /**
- * Every reply that crosses the PowerShell boundary, in all 24 methods, is
+ * Every reply that crosses the PowerShell boundary, in all 25 methods, is
  * parsed whole against a closed schema before any field is read.
  *
  * These tests run each method's real handler with `Deno.Command` replaced by
@@ -181,6 +181,21 @@ const CASES: Case[] = [
     method: "setMemory",
     args: { vmName: "vm1", confirmName: "vm1", memoryGb: 4 },
     replies: [VM_SETTINGS],
+  },
+  {
+    method: "setNetworkAdapter",
+    args: {
+      vmName: "vm1",
+      confirmName: "vm1",
+      macAddress: "00155daabbcc",
+      macAddressSpoofing: true,
+    },
+    replies: [{
+      vmName: "vm1",
+      macAddress: "00155DAABBCC",
+      switchName: "lan",
+      macAddressSpoofing: true,
+    }],
   },
   {
     method: "resizeDisk",
@@ -543,7 +558,7 @@ Deno.test("every method is covered by a boundary case", () => {
     new Set(CASES.map((c) => c.method)),
     new Set(Object.keys(model.methods)),
   );
-  assertEquals(CASES.length, 24);
+  assertEquals(CASES.length, 25);
 });
 
 /** The four globals, without timeoutSec for a method that has its own. */
@@ -1200,12 +1215,59 @@ Deno.test("consoleThumbnail checks the running VM, CIM result and PNG before wri
   }
 });
 
+Deno.test("setNetworkAdapter selects one MAC and verifies the read-back", async () => {
+  const c = ALT("setNetworkAdapter");
+  const schema = model.methods.setNetworkAdapter.arguments;
+  for (
+    const bad of [
+      { confirmName: "VM1" },
+      { macAddress: "00155daabbc" },
+      { macAddress: "00155daabbcg" },
+      { macAddress: "000000000000" },
+      { macAddressSpoofing: undefined },
+      { macAddressSpoofing: "On" },
+    ]
+  ) {
+    assertFalse(schema.safeParse({ ...c.args, ...bad }).success);
+  }
+  sent = [];
+  assertEquals((await run(c, c.replies)).written, c.replies);
+  assertEquals(sent.length, 1);
+  const ps = sent[0];
+  assertStringIncludes(
+    ps,
+    "if ($matchesByMac.Count -ne 1) { throw 'expected exactly one adapter with that MAC' }",
+  );
+  assertEquals(ps.split("$nic = Get-OneAdapter").length, 3);
+  assertStringIncludes(
+    ps,
+    "Set-VMNetworkAdapter -VMNetworkAdapter $nic -MacAddressSpoofing $wanted",
+  );
+  assertFalse(ps.includes("VM must be Off"));
+  for (
+    const bad of [{ vmName: "vm2" }, { macAddress: "00155DAABBCD" }, {
+      macAddressSpoofing: false,
+    }]
+  ) {
+    const writes: unknown[] = [];
+    await assertRejects(
+      () => run(c, [{ ...c.replies[0], ...bad }], writes),
+      Error,
+      "network adapter read-back differs",
+    );
+    assertEquals(writes, []);
+  }
+});
+
 Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv4", async () => {
   const c = ALT("discover");
   const reply = c.replies[0];
   const vm = (reply.vms as Json[])[0];
   const nic = {
     MacAddress: "00155daAbBcC",
+    MacAddressSpoofing: "On",
+    VlanMode: "Access",
+    AccessVlanId: 42,
     SwitchName: "lan",
     IPAddresses: [
       "192.0.2.1",
@@ -1216,7 +1278,14 @@ Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv
       "010.1.1.1",
     ],
   };
-  const blank = { MacAddress: "", SwitchName: "", IPAddresses: [] };
+  const blank = {
+    MacAddressSpoofing: "Off",
+    VlanMode: "Untagged",
+    AccessVlanId: 0,
+    MacAddress: "",
+    SwitchName: "",
+    IPAddresses: [],
+  };
   const withAdapters = (
     Adapters: unknown,
   ) => [{ ...reply, vms: [{ ...vm, Adapters }] }];
@@ -1225,17 +1294,37 @@ Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv
     c,
     withAdapters([nic, blank, {
       ...blank,
+      VlanMode: "Trunk",
       MacAddress: "000000000000",
       SwitchName: null,
     }]),
   );
   assertEquals(sent.length, 1);
   assertStringIncludes(sent[0], "Get-VMNetworkAdapter -VM $vm");
-  const empty = { macAddress: null, switchName: null, ipv4: [] };
+  assertStringIncludes(
+    sent[0],
+    "Get-VMNetworkAdapterVlan -VMNetworkAdapter $nic",
+  );
+  assert(raw.at(-1)!.argv.at(-1)!.length < 8000);
+  const empty = {
+    macAddressSpoofing: false,
+    vlanMode: "Untagged",
+    vlanId: null,
+    macAddress: null,
+    switchName: null,
+    ipv4: [],
+  };
   assertEquals((written[1] as Json).adapters, [
-    { macAddress: "00155DAABBCC", switchName: "lan", ipv4: ["192.0.2.1"] },
+    {
+      macAddressSpoofing: true,
+      vlanMode: "Access",
+      vlanId: 42,
+      macAddress: "00155DAABBCC",
+      switchName: "lan",
+      ipv4: ["192.0.2.1"],
+    },
     empty,
-    empty,
+    { ...empty, vlanMode: "Trunk" },
   ]);
   for (const count of [12, 68, 128]) {
     const result = await run(c, withAdapters(Array(count).fill(nic)));
@@ -1249,6 +1338,8 @@ Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv
       undefined,
       Array(129).fill(nic),
       [{ ...nic, MacAddress: "bad" }],
+      [{ ...nic, MacAddressSpoofing: "Unknown" }],
+      [{ ...nic, AccessVlanId: 4095 }],
       [{ ...nic, SwitchName: undefined }],
       [{ ...nic, IPAddresses: undefined }],
       [{ ...nic, extra: true }],

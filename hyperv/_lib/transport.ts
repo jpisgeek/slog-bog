@@ -467,6 +467,9 @@ export const DELETE_REFUSALS = [
  * remote text. A test keeps this list equal to the scripts' throws.
  */
 export const FIXED_REFUSALS = [
+  "expected exactly one adapter with that MAC",
+  "MAC spoofing read-back differs",
+  "VM name differs",
   "CPU count read-back differs",
   "Cannot inspect Hyper-V commands",
   "EFI partition has no drive letter",

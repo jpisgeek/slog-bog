@@ -57,6 +57,7 @@ Deno.test("the old type keeps its method and resource order", () => {
     "discover",
     "setProcessor",
     "setMemory",
+    "setNetworkAdapter",
     "resizeDisk",
     "start",
     "stop",
@@ -73,6 +74,7 @@ Deno.test("the old type keeps its method and resource order", () => {
     "hostBoot",
     "image",
     "upload",
+    "networkAdapter",
     "diskResize",
     "exec",
     "consoleThumbnail",
@@ -87,7 +89,14 @@ Deno.test("the old type keeps its method and resource order", () => {
 Deno.test("each type's resources are the old definitions its methods write", () => {
   const expected: Record<string, string[]> = {
     host: ["gpu", "hostRestart", "hostBoot", "vmHost", "vmSwitch", "vm"],
-    vm: ["diskResize", "consoleThumbnail", "exec", "checkpoint", "vm"],
+    vm: [
+      "networkAdapter",
+      "diskResize",
+      "consoleThumbnail",
+      "exec",
+      "checkpoint",
+      "vm",
+    ],
     image: ["image", "upload", "diskDelete"],
     updates: ["updateScan", "updateInstall"],
   };
@@ -107,6 +116,8 @@ Deno.test("the host-answers check covers each type's changing methods, and only 
   assert(
     ![...MUTATING_METHODS].some((name: string) => name === "consoleThumbnail"),
   );
+  assert(MUTATING_METHODS.includes("setNetworkAdapter"));
+  assert(vm.checks["host-answers"].appliesTo.includes("setNetworkAdapter"));
   const all: string[] = [];
   for (const [area, m] of Object.entries(TYPES)) {
     const check = m.checks["host-answers"];

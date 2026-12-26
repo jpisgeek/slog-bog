@@ -50,6 +50,15 @@ export const VmSchema = z.object({
     z.object({
       macAddress: z.string().regex(/^[0-9A-F]{12}$/).nullable(),
       switchName: SafeName.nullable(),
+      macAddressSpoofing: z.boolean().optional(),
+      vlanMode: z.enum([
+        "Untagged",
+        "Access",
+        "Trunk",
+        "Private",
+        "unrecognised",
+      ]).optional(),
+      vlanId: z.number().int().min(1).max(4094).nullable().optional(),
       ipv4: z.array(z.ipv4()),
     }).strict(),
   ).max(128).optional(),

@@ -145,6 +145,18 @@ dynamic memory.
 | `confirmName` | string  | yes      |         | Repeat vmName exactly, including case. |
 | `memoryGb`    | integer | yes      |         | Static startup memory in GiB.          |
 
+#### `setNetworkAdapter`
+
+Set MAC address spoofing on one adapter by MAC address, even while the VM runs.
+Read the setting back.
+
+| argument             | type    | required | default | description                            |
+| -------------------- | ------- | -------- | ------- | -------------------------------------- |
+| `vmName`             | string  | yes      |         | Name of the target virtual machine.    |
+| `confirmName`        | string  | yes      |         | Repeat vmName exactly, including case. |
+| `macAddress`         | string  | yes      |         |                                        |
+| `macAddressSpoofing` | boolean | yes      |         |                                        |
+
 #### `resizeDisk`
 
 Grow a fixed or dynamic VHDX on an Off VM without checkpoints. The guest
@@ -234,6 +246,7 @@ be used again.
 
 | resource           | lifetime | fields                                                                                                                                                                                                                                                                                                                                         | description                                                                                               |
 | ------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `networkAdapter`   | infinite | `vmName`, `macAddress`, `switchName`, `macAddressSpoofing`                                                                                                                                                                                                                                                                                     | Verified MAC address spoofing setting for one VM adapter.                                                 |
 | `diskResize`       | infinite | `vmName`, `diskPath`, `oldSizeBytes`, `newSizeBytes`, `vhdType`                                                                                                                                                                                                                                                                                | Verified disk sizes before and after growth.                                                              |
 | `exec`             | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                                                                                                  | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
 | `consoleThumbnail` | 7d       | `width`, `height`, `pngBase64`, `vmName`, `takenAt`                                                                                                                                                                                                                                                                                            | The guest screen at capture time. Kept for seven days.                                                    |
@@ -241,6 +254,13 @@ be used again.
 | `vm`               | infinite | `name`, `id`, `diskPaths`, `adapters`, `state`, `cpuCount`, `status`, `generation`, `memoryAssignedBytes`, `uptimeSeconds`, `startupBytes`, `automaticStopAction`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`, `addressSource`, `secureBoot`, `secureBootTemplate`, `nestedVirtualization`, `automaticCheckpoints`, `seedPath` | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
 
 ## Notes
+
+**Network adapters.** MAC address spoofing is off by default. It lets the guest
+send frames with other source MAC addresses. To change it while the VM runs,
+call `setNetworkAdapter` with the exact VM name in `vmName` and `confirmName`,
+one unique 12-digit hexadecimal `macAddress` from `discover`, and
+`macAddressSpoofing` set to true or false. The method reads the setting back and
+writes `networkAdapter`.
 
 **Grow a disk.** Stop the VM and remove checkpoints before you use `resizeDisk`.
 Set `sizeGb` to the new total size in GiB. Repeat the exact VM name in

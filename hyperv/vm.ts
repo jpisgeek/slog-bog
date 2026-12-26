@@ -1050,6 +1050,82 @@ export const SetMemoryArgs = ConfirmVmArgs.extend({
   ),
 });
 
+export const SetNetworkAdapterArgs = ConfirmVmArgs.extend({
+  macAddress: z.string().regex(/^[0-9A-Fa-f]{12}$/).refine((v) =>
+    v !== "000000000000"
+  ),
+  macAddressSpoofing: z.boolean(),
+}).refine((v) => v.vmName === v.confirmName, {
+  message: "confirmName must match vmName exactly",
+  path: ["confirmName"],
+});
+
+const NetworkAdapterRecord = z.object({
+  vmName: SafeName,
+  macAddress: z.string().regex(/^[0-9A-F]{12}$/),
+  switchName: SafeName.nullable(),
+  macAddressSpoofing: z.boolean(),
+}).strict();
+
+const SetNetworkAdapterScript = RESOLVE_ONE_VM_FROM_DATA + String.raw`
+if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }
+function Get-OneAdapter {
+  $matchesByMac = @(Get-VMNetworkAdapter -VM $vm | Where-Object {
+    Test-SameText ([string]$_.MacAddress).ToUpperInvariant() $Data.macAddress
+  })
+  if ($matchesByMac.Count -ne 1) { throw 'expected exactly one adapter with that MAC' }
+  $matchesByMac[0]
+}
+$nic = Get-OneAdapter
+$wanted = if ($Data.macAddressSpoofing) { 'On' } else { 'Off' }
+Set-VMNetworkAdapter -VMNetworkAdapter $nic -MacAddressSpoofing $wanted
+$nic = Get-OneAdapter
+$current = $nic.MacAddressSpoofing.ToString()
+if (-not (Test-SameText $current $wanted)) { throw 'MAC spoofing read-back differs' }
+@{
+  vmName=$vm.Name; macAddress=$nic.MacAddress.ToUpperInvariant()
+  switchName=if ($nic.SwitchName) { $nic.SwitchName } else { $null }
+  macAddressSpoofing=(Test-SameText $current 'On')
+} | ConvertTo-Json -Compress
+`;
+
+export async function setNetworkAdapter(
+  input: z.input<typeof SetNetworkAdapterArgs>,
+  ctx: Ctx,
+) {
+  const args = SetNetworkAdapterArgs.parse(input);
+  args.macAddress = args.macAddress.toUpperCase();
+  const { g, reply } = await changeSettings(
+    "setNetworkAdapter",
+    args,
+    SetNetworkAdapterScript,
+    ctx,
+  );
+  const record = parseRow(
+    NetworkAdapterRecord,
+    reply,
+    "setNetworkAdapter reply",
+  );
+  if (
+    record.vmName !== args.vmName || record.macAddress !== args.macAddress ||
+    record.macAddressSpoofing !== args.macAddressSpoofing
+  ) {
+    throw new Error("network adapter read-back differs");
+  }
+  return [
+    await ctx.writeResource(
+      "networkAdapter",
+      await resourceId(
+        targetKey(g),
+        "vm-adapter",
+        args.vmName,
+        args.macAddress,
+      ),
+      record,
+    ),
+  ];
+}
+
 const OffVmScript = RESOLVE_ONE_VM_FROM_DATA + String.raw`
 if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
 `;
@@ -2896,6 +2972,12 @@ export const VM_METHODS = {
     arguments: SetMemoryArgs,
     execute: logged("setMemory", setMemory),
   },
+  setNetworkAdapter: {
+    description:
+      "Set MAC address spoofing on one adapter by MAC address, even while the VM runs. Read the setting back.",
+    arguments: SetNetworkAdapterArgs,
+    execute: logged("setNetworkAdapter", setNetworkAdapter),
+  },
   resizeDisk: {
     description:
       "Grow a fixed or dynamic VHDX on an Off VM without checkpoints. The guest partition and file system do not grow here. On most Linux cloud images, cloud-init runs growpart on the next boot.",
@@ -2950,6 +3032,12 @@ export const VM_METHODS = {
 
 /** The records the methods of this area write. */
 export const VM_RESOURCES = {
+  networkAdapter: {
+    description: "Verified MAC address spoofing setting for one VM adapter.",
+    schema: NetworkAdapterRecord,
+    lifetime: "infinite" as const,
+    garbageCollection: 10,
+  },
   diskResize: {
     description: "Verified disk sizes before and after growth.",
     schema: DiskResizeRecord,
@@ -2990,6 +3078,7 @@ export const VM_MUTATING_METHODS = [
   "guestExec",
   "setProcessor",
   "setMemory",
+  "setNetworkAdapter",
   "resizeDisk",
   "start",
   "stop",

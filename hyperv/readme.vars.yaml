@@ -684,6 +684,14 @@ typeCaveats:
     - **`createVm` and `provisionWindows` can record a VM without a disk.**
       The `vm` record accepted a missing `diskPath` but not a null one.
   "@jpisgeek/hyperv/vm": |
+    **Network adapters.** MAC address spoofing is off by default. It lets
+    the guest send frames with other source MAC addresses. To change it
+    while the VM runs, call `setNetworkAdapter` with the exact VM name in
+    `vmName` and `confirmName`, one unique 12-digit hexadecimal `macAddress`
+    from `discover`, and `macAddressSpoofing` set to true or false.
+    The method reads the setting back and writes `networkAdapter`.
+
+
     **Grow a disk.** Stop the VM and remove checkpoints before you use
     `resizeDisk`. Set `sizeGb` to the new total size in GiB. Repeat the exact
     VM name in `confirmName` and set `confirmGrow` to true. Only an unshared,
@@ -768,7 +776,9 @@ typeCaveats:
     than Hyper-V allows; a VM reported with more would fail the whole
     discovery.
     Each entry has a MAC address, switch name and the IPv4 addresses Hyper-V
-    reports, excluding link-local addresses.
+    reports, excluding link-local addresses. It also records `macAddressSpoofing`,
+    `vlanMode` and the access VLAN ID (`vlanId`, otherwise null).
+    VLAN settings are read-only.
 
     **discover** also records each VM's `id` and `diskPaths` (the files its
     drives are attached to now; on a checkpointed VM these are the `.avhdx`

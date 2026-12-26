@@ -91,6 +91,9 @@ export const PsVmRow = z.object({
   Adapters: z.array(
     z.object({
       MacAddress: z.string().regex(/^(?:[a-fA-F0-9]{12})?$/).nullable(),
+      MacAddressSpoofing: z.enum(["On", "Off"]),
+      VlanMode: z.string().min(1).max(64),
+      AccessVlanId: z.number().int().min(0).max(4094).nullable(),
       SwitchName: z.union([SafeName, z.literal("")]).nullable(),
       IPAddresses: z.array(RemoteText(256)),
     }).strict(),
@@ -265,7 +268,10 @@ $vms = @(foreach ($vm in @(Get-VM)) {
   [pscustomobject]@{
     Name=$vm.Name; Id=$vm.Id.ToString(); DiskPaths=$disks
     Adapters=@(foreach ($nic in @(Get-VMNetworkAdapter -VM $vm)) {
+      $vlan = Get-VMNetworkAdapterVlan -VMNetworkAdapter $nic
       [pscustomobject]@{
+        MacAddressSpoofing=$nic.MacAddressSpoofing.ToString()
+        VlanMode=$vlan.OperationMode.ToString(); AccessVlanId=$vlan.AccessVlanId
         MacAddress=$nic.MacAddress; SwitchName=$nic.SwitchName
         IPAddresses=@(foreach ($ip in $nic.IPAddresses) { [string]$ip })
       }
@@ -336,6 +342,14 @@ $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
               ? nic.MacAddress.toUpperCase()
               : null,
             switchName: nic.SwitchName || null,
+            macAddressSpoofing: nic.MacAddressSpoofing === "On",
+            vlanMode:
+              ["Untagged", "Access", "Trunk", "Private"].includes(nic.VlanMode)
+                ? nic.VlanMode
+                : "unrecognised",
+            vlanId: nic.VlanMode === "Access" && nic.AccessVlanId
+              ? nic.AccessVlanId
+              : null,
             ipv4: nic.IPAddresses.filter((ip) =>
               ipv4.safeParse(ip).success && !ip.startsWith("169.254.")
             ),
