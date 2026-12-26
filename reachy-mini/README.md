@@ -494,6 +494,17 @@ Records store only `identityPinned: true`. The `hardware_id` value is never
 stored, logged or put in an error, and nothing derived from it is stored.
 `status` does not need the pin.
 
+**Record names and overlapping runs.** Each write method keeps one record stream
+with a fixed name: `action-<method>` for `move`, `look`, `antennas`, `moveStop`,
+`setMotorMode`, `express` and `speak`. This is deliberate. The rate limit counts
+every target of a method together, so it reads the newest version of that one
+name. The target, expression or phrase key is a field of the record, and each
+run adds versions instead of replacing another target's record. Swamp holds a
+behavior's lock for the whole method run, so two runs of one behavior never
+overlap, and the speak budget and the sound ledger are read and written by one
+run at a time. Use one behavior for each robot: two behaviors for the same robot
+have separate rate limits, budgets and ledgers.
+
 **Threat model.** This model is for one operator on a home network. The robot's
 daemon has no authentication, so any device on that network can read its status
 and send it commands directly; this model cannot prevent that. Swamp data is

@@ -892,6 +892,10 @@ async function gatedWrite(
   },
 ) {
   const { baseUrl } = ctx.globalArgs;
+  // One record stream for each method, on purpose: the rate limit is for the
+  // method, whatever its target, so it reads the newest version of this one
+  // name. The target is a field of the record; earlier runs are its older
+  // versions.
   const instance = `action-${opts.method}`;
   const now = new Date();
   if (!opts.offSwitch) await checkInterval(ctx, instance, now);
@@ -1742,6 +1746,8 @@ async function speak(
     startedAt: now.toISOString(),
     finishedAt: null,
   };
+  // The read above and this write cannot interleave with another run of this
+  // behavior: Swamp holds the behavior's lock for the whole method run.
   await ctx.writeResource("speakBudget", "speak-budget", budget);
   await ctx.writeResource("speech", "action-speak", SpeakAction.parse(base));
   const record = { ...base };
