@@ -159,6 +159,12 @@ function restartSignalled(a: Scan): boolean {
     d.updateAgent === true || d.restartRequested;
 }
 
+/** A fresh scan lists every pending update once in each of its lists. */
+function countsAgree(s: Scan): boolean {
+  return s.pendingCount === s.updates.length &&
+    s.approvable.length === s.updates.length;
+}
+
 /**
  * The result of a run that only scanned, from its last scan. Null means that
  * scan failed or its record is missing or unreadable: the text says so and
@@ -166,10 +172,10 @@ function restartSignalled(a: Scan): boolean {
  */
 export function scanOnlyResult(scan: Scan | null): string {
   if (scan === null) return "scan only: FAILED, no scan result was read";
-  const n = scan.updates.length;
-  if (scan.pendingCount !== n || scan.approvable.length !== n) {
+  if (!countsAgree(scan)) {
     return "scan only: FAILED, the scan record disagrees with itself";
   }
+  const n = scan.updates.length;
   return [
     `scan only: ${n === 0 ? "no" : n} update${n === 1 ? "" : "s"} pending`,
     ...(restartSignalled(scan) ? ["a restart is pending"] : []),
@@ -323,13 +329,16 @@ export function summarise(
     install.installedWithErrors.length === 0 &&
     install.notOffered.length === 0 && install.unchecked.length === 0 &&
     install.unknown.length === 0;
+  // A scan-only record that disagrees with itself is shown as no scan at
+  // all, so an empty list never reads as "nothing pending".
+  const shown = scanOnly && before && !countsAgree(before) ? null : before;
   return {
-    before: before
+    before: shown
       ? {
-        osBuild: before.osBuild,
-        lastBootTime: before.lastBootTime,
-        updateAgentUnknown: before.restartPendingDetail.updateAgent === null,
-        pending: before.updates.map(label),
+        osBuild: shown.osBuild,
+        lastBootTime: shown.lastBootTime,
+        updateAgentUnknown: shown.restartPendingDetail.updateAgent === null,
+        pending: shown.updates.map(label),
       }
       : null,
     installed: (install?.installed ?? []).map(label),
@@ -360,13 +369,13 @@ export function summarise(
           .map(label),
       }
       : null,
-    // The workflow's own assert decides; this repeats it for the reader.
     scanOnly,
     result: scanOnly
       ? scanOnlyResult(before)
       : verdict.clean
       ? "clean"
       : "NOT clean",
+    // The workflow's own assert decides; this repeats it for the reader.
     clean: verdict.clean,
     reasons: verdict.reasons,
     approvedAllInstalled,

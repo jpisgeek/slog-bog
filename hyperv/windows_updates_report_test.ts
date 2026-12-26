@@ -1011,6 +1011,10 @@ Deno.test("a scan-only run gets its own result, never a clean verdict", async ()
       [step("updatesScan", "updateScan", { ...good(1), pendingCount: 0 })],
       "scan only: FAILED, the scan record disagrees with itself",
     ],
+    [
+      [step("updatesScan", "updateScan", { ...good(0), pendingCount: 1 })],
+      "scan only: FAILED, the scan record disagrees with itself",
+    ],
   ];
   for (const [steps, result] of cases) {
     const out = await run(steps);
@@ -1024,6 +1028,12 @@ Deno.test("a scan-only run gets its own result, never a clean verdict", async ()
     ]);
     assertStringIncludes(out.markdown, `Result: ${result}.`);
     assertFalse(out.markdown.includes("clean"));
+    // A failed scan shows no pending list, not even "none".
+    assertEquals(j.before === null, result.includes("FAILED"));
+    assertEquals(
+      out.markdown.includes("**Pending:**"),
+      !result.includes("FAILED"),
+    );
     assertFalse(out.markdown.includes("Installed"));
   }
 });
