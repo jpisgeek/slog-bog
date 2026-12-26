@@ -175,8 +175,10 @@ def live_source(package, version, folder):
 
 def read_source(source):
     """Path to text, for each file of a pulled version. A file that is not text stops."""
+    def unreadable(error):
+        stop("cannot read a folder of the live version: %s" % error.filename)
     files = {}
-    for base, _, names in os.walk(source):
+    for base, _, names in os.walk(source, onerror=unreadable):
         for name in sorted(names):
             path = os.path.join(base, name)
             if os.path.islink(path):
@@ -228,10 +230,13 @@ def live_blocks(key, source, root, new_files):
     return "\n".join(out)
 
 
-# Two measured gate 6 runs used 3.6 and 3.9 bytes for each token (2026-12-26).
-# Three is on the safe side. Codex starts to cut its own context near 90% of the
-# window; the answer and Codex's own instructions need room too.
-BYTES_PER_TOKEN = 3
+# A high estimate, because no public tokenizer is known to match the model. Two
+# measured gate 6 runs used 3.6 and 3.9 bytes for each token (2026-12-26); this
+# counts 2. Long runs with no space, such as base64, and bytes outside ASCII
+# count 1 byte for each token.
+DENSE = re.compile(rb"[^\s]{64,}|[\x80-\xff]+")
+# Codex starts to cut its own context near 90% of the window; the answer and
+# Codex's own instructions need room too.
 USABLE_PERCENT = 90
 RESERVED_TOKENS = 32000
 
@@ -248,10 +253,12 @@ def prompt_fits(model, prompt):
         stop("Codex gives no usable context window for the model %s" % model)
     if daybreak != "available":
         stop("the reviewer must support Daybreak, and Codex says %r for the model %s" % (daybreak, model))
-    size = os.path.getsize(prompt)
-    tokens = -(-size // BYTES_PER_TOKEN)
+    with open(prompt, "rb") as f:
+        data = f.read()
+    size, dense = len(data), sum(len(run) for run in DENSE.findall(data))
+    tokens = dense + -(-(size - dense) // 2)
     limit = window * USABLE_PERCENT // 100 - RESERVED_TOKENS
-    text = "the review prompt has %d bytes, about %d tokens; the limit for %s is %d tokens (its window is %d)" % (
+    text = "the review prompt has %d bytes, about %d tokens (a high estimate); the limit for %s is %d tokens (its window is %d)" % (
         size, tokens, model, limit, window)
     if tokens > limit:
         stop("the prompt is too big. " + text)
@@ -324,16 +331,48 @@ def old_faults(verdict, source=None):
     return ["| " + " | ".join(row) + " |" for row in rows]
 
 
+# The fixed text for an incomplete input (review/secrets-security-pass.md). Each
+# cell and each note must be that text and nothing more. Any other word can be a
+# finding about the code, so the review is then a real FAIL.
 INCOMPLETE = re.compile(r"^verdict:\s*FAIL \(incomplete input\)\s*$", re.M)
-ABOUT_INPUT = re.compile(r"\binput (?:was|is) (?:truncated|incomplete|cut)\b|\b(?:truncated|incomplete) (?:review )?input\b", re.I)
+INPUT_WHAT = re.compile(r"The review input was (?:truncated|incomplete)\."
+                        r"(?: The full published file set and all resource writes cannot be verified\.)?")
+INPUT_EVIDENCE = re.compile(r"`(?:…\d+ tokens truncated…|missing file: [\w./-]+)`")
+INPUT_FIX = re.compile(r"Provide the complete bordered input and request a new review\.")
+INPUT_NOTE = re.compile(r"(?:[\w./-]+(?::\d+)?: )?input (?:truncated|incomplete); "
+                        r"cannot (?:verify|run mechanical (?:schema|name) checks)\.")
+
+
+def report_key(text):
+    """A report as (extension, version, dimensions), or None if it cannot be read."""
+    try:
+        rep = json.loads(text)
+        return rep["extension"], rep["version"], [
+            (d["id"], {"n/a": "na"}.get(d["verdict"], d["verdict"]), d.get("note") or "") for d in rep["dimensions"]]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def last_report(text):
+    blocks = re.findall(r"```json[ \t]*\n(.*?)\n```", text, re.S)
+    return report_key(blocks[-1]) if blocks else None
 
 
 def incomplete(verdict):
-    """True only when the reviewer did not get the whole input and found nothing else that blocks."""
+    """True only when the review says that its input was incomplete, and no more."""
     with open(verdict, encoding="utf-8") as f:
-        if not INCOMPLETE.search(f.read()):
-            return False
-    return all(ABOUT_INPUT.search(row[3]) for row in findings(verdict) if row[1] == "block")
+        text = f.read()
+    if not INCOMPLETE.search(text):
+        return False
+    rows = findings(verdict)
+    if len(rows) != 1 or rows[0][1] != "block" or not (INPUT_WHAT.fullmatch(rows[0][3]) and
+            INPUT_EVIDENCE.fullmatch(rows[0][4]) and INPUT_FIX.fullmatch(rows[0][5])):
+        return False
+    if "```json" not in text:
+        return True
+    report = last_report(text)
+    return report is not None and bool(report[2]) and all(
+        v == "issue" and isinstance(note, str) and INPUT_NOTE.fullmatch(note) for _, v, note in report[2])
 
 
 def set_aside(verdict, reports):
@@ -343,23 +382,18 @@ def set_aside(verdict, reports):
     base = "%s.incomplete-%s" % (re.sub(r"\.md(\.tmp)?$", "", verdict), time)
     if os.path.lexists(base + ".md") or os.path.lexists(base + ".json"):
         stop("there is already a record with the name " + base)
-    # The report made from this review has the same dimensions. It says nothing
-    # about the code, and while it is in place Swamp does not ask for a new one.
+    # publish.sh writes a report only with a verdict file, so a new answer (.tmp) has
+    # none. The report of an old verdict file has its extension, version and
+    # dimensions. incomplete() proved that each dimension says only "cannot verify",
+    # so a report that matches holds no review of any code.
     with open(verdict, encoding="utf-8") as f:
-        blocks = re.findall(r"```json[ \t]*\n(.*?)\n```", f.read(), re.S)
-
-    def dimensions(text):
-        try:
-            return [(d["id"], {"n/a": "na"}.get(d["verdict"], d["verdict"]), d.get("note") or "")
-                    for d in json.loads(text)["dimensions"]]
-        except (ValueError, KeyError, TypeError, AttributeError):
-            return None
-    ours, found = dimensions(blocks[-1]) if blocks else None, []
-    for name in sorted(os.listdir(reports)) if ours and os.path.isdir(reports) else ():
-        with open(os.path.join(reports, name), encoding="utf-8") as f:
-            theirs = dimensions(f.read())
-        if theirs is not None and sorted(theirs) == sorted(ours):
-            found.append(os.path.join(reports, name))
+        ours = last_report(f.read())
+    found = []
+    if ours and verdict.endswith(".md") and os.path.isdir(reports):
+        for name in sorted(os.listdir(reports)):
+            with open(os.path.join(reports, name), encoding="utf-8") as f:
+                if report_key(f.read()) == ours:
+                    found.append(os.path.join(reports, name))
     if len(found) > 1:
         stop("more than one report matches this review: " + ", ".join(found))
     if found:

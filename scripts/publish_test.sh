@@ -131,7 +131,7 @@ if m:
         rep["dimensions"][0]["verdict"] = "pending"
     elif mode == "truncated":
         for d in rep["dimensions"]:
-            d.update(verdict="issue", note="input truncated")
+            d.update(verdict="issue", note="input truncated; cannot verify.")
     elif mode == "missing-id":
         rep["dimensions"].pop()
     elif mode == "dup-id":
@@ -792,7 +792,7 @@ check "a live file near the new one goes in as changes, a second copy and an equ
   eval '[ $rc -eq 0 ] && pushed && grep -Eq "^=== [0-9a-f]{32} LIVE DIFF: models/pubtest.ts -> pubtest/pubtest.ts ===$" "$STUB_STATE/prompt.txt" && grep -q "^-      description: \"Return fine\",$" "$STUB_STATE/prompt.txt" && grep -Eq "^=== [0-9a-f]{32} LIVE COPY: reports/pubtest.ts .* models/pubtest.ts ===$" "$STUB_STATE/prompt.txt" && grep -Eq "^=== [0-9a-f]{32} LIVE SAME: files/LICENSE .* pubtest/LICENSE ===$" "$STUB_STATE/prompt.txt" && [ "$(grep -c "export const GlobalArgsSchema" "$STUB_STATE/prompt.txt")" = 1 ]'
 
 # An incomplete input is no verdict. A real FAIL still is one.
-cut_row='| 1 | block | x.ts:1 | The review input was truncated. | `cut` | send it all |'
+cut_row='| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |'
 records() { ls "$case_dir"/reviews/pubtest/*.incomplete-*."$1" 2>/dev/null | wc -l | tr -d ' '; }
 new_case
 export STUB_VERDICT="FAIL (incomplete input)" STUB_FINDING="$cut_row" STUB_REPORT=truncated
@@ -814,26 +814,49 @@ python3 - "$old" "$case_dir"/reviews/pubtest/swamp-extension-review/*.json <<'PY
 import json, sys
 rep = json.load(open(sys.argv[2]))
 for d in rep["dimensions"]:
-    d.update(verdict="issue", note="input truncated")
+    d.update(verdict="issue", note="input truncated; cannot verify.")
 json.dump(rep, open(sys.argv[2], "w"))
 open(sys.argv[1], "w").write("review-rule: full\n# Secrets & Security Review\nverdict: FAIL (incomplete input)\n\n## Findings\n"
-    "| 1 | block | x.ts:1 | The review input was truncated. | `cut` | send it all |\n\n## Adversarial report\n```json\n%s\n```\n" % json.dumps(rep))
+    "| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |\n\n## Adversarial report\n```json\n%s\n```\n" % json.dumps(rep))
 PY
 run_publish JP-GO
 check "an old incomplete verdict and its report are set aside, then the review runs" \
   eval '[ $rc -eq 0 ] && pushed && [ "$(codex_calls)" = 2 ] && [ "$(records md)" = 1 ] && [ "$(records json)" = 1 ] && report'
 
-while IFS='~' read -r what finding; do
+while IFS='~' read -r what finding report; do
   new_case
-  export STUB_VERDICT="FAIL (incomplete input)" STUB_FINDING="$(printf '%b' "$finding")"
+  export STUB_VERDICT="FAIL (incomplete input)" STUB_FINDING="$(printf '%b' "$finding")" STUB_REPORT="${report:-truncated}"
   run_publish JP-GO
   run_publish JP-GO
   check "an incomplete input $what is a real FAIL, never rerun" \
     eval '[ $rc -ne 0 ] && has "review did not PASS" && [ "$(codex_calls)" = 1 ] && [ "$(records md)" = 0 ] && ! pushed'
 done <<'CASES'
-with another block~| 1 | block | x.ts:1 | The review input was truncated. | `cut` | send it all |\n| 2 | block | x.ts:9 | A password goes into the log. | `x` | fix |
+with another block~| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |\n| 2 | block | x.ts:9 | A password goes into the log. | `x` | fix |
+that also names a fault in its text~| 1 | block | x.ts:1 | The review input was truncated, but the visible code logs a password. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |
+that also names a fault in its evidence~| 1 | block | x.ts:1 | The review input was truncated. | `log(password)` | Provide the complete bordered input and request a new review. |
+that also names a fault in its fix~| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Do not log the password. |
+with a note row~| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |\n| 2 | note | x.ts:9 | The code logs a password. | `x` | fix |
+with a fault in its report~| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |~issue
 whose one block is about the code~| 1 | block | x.ts:9 | Missing input validation. | `x` | fix |
 CASES
+
+new_case
+export STUB_VERDICT="FAIL (incomplete input)" STUB_FINDING="$cut_row" STUB_REPORT=truncated
+mkdir -p "$case_dir/reviews/pubtest/swamp-extension-review"
+python3 - "$case_dir/reviews/pubtest/swamp-extension-review/_t_pubtest-OTHER.json" <<'PY'
+import json, sys
+json.dump({"extension": "@t/pubtest", "version": "2026.1.1.1", "dimensions": [
+    {"id": i, "verdict": "issue", "note": "input truncated; cannot verify."}
+    for i in ("credentials-secrets", "error-handling", "schema-strictness")]}, open(sys.argv[1], "w"))
+PY
+run_publish JP-GO
+check "a new incomplete answer moves no report that is already there" \
+  eval '[ $rc -ne 0 ] && has "NO VERDICT" && [ "$(records md)" = 1 ] && [ "$(records json)" = 0 ] && report'
+
+new_case
+python3 -c 'import sys; open(sys.argv[1], "w").write("word " * 80000); open(sys.argv[2], "w").write("aB3" * 80000)' "$work/plain.txt" "$work/dense.txt"
+fits() { PATH="$work/bin:$PATH" python3 "$root/scripts/release-rules.py" prompt-fits gpt-6-sol "$1" >/dev/null 2>&1; }
+check "400,000 bytes of words fit, 240,000 bytes with no space do not" eval 'fits "$work/plain.txt" && ! fits "$work/dense.txt"'
 
 # The changes give back each live file exactly.
 new_case

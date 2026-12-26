@@ -81,12 +81,13 @@ its input was cut, and that FAIL then blocked the content for good. Three rules 
 - The live version goes in as changes from the live files to the new files. The new
   file and the changes give back the live file exactly, so no evidence is lost.
 - `publish.sh` measures the prompt before the call. It refuses one that does not fit
-  the model, and names the size and the limit. The window comes from Codex's own model
+  the model, and names the size and the limit. The estimate is high on purpose (2 bytes
+  for each token, 1 for base64 and the like; real runs used 3.6 to 3.9). The window comes from Codex's own model
   list. A model that the list does not offer Daybreak for is refused too.
 - A review that says only "incomplete input" is no verdict. It stays in
   `reviews/<name>/` as `<hash>.incomplete-<time>.md`, never counts as a PASS, and
-  the same content can be reviewed again. A FAIL with any other block is a
-  real FAIL, and is still never rerun.
+  the same content can be reviewed again. Its finding and its report notes must be
+  the fixed text of the review format; else it is a real FAIL, which is never rerun.
 
 ## Why the 2026-12-17 refactor
 
