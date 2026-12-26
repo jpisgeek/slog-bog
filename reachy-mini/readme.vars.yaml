@@ -390,7 +390,7 @@ security: >-
   stream with a fixed name: `action-<method>` for `move`, `look`, `antennas`,
   `moveStop`, `setMotorMode`, `express` and `speak`. This is deliberate. The
   60-second limit of `move`, `look`, `antennas`, `express` and
-  `setMotorMode:enabled` counts every target of a method together, so it reads
+  `setMotorMode` (every mode but `disabled`) counts every target of a method together, so it reads
   the newest version of that one name. `speak` reads its own `speak-budget`
   record instead. `moveStop` and `setMotorMode:disabled` have no rate limit, so
   no wait applies to them. The target, expression or phrase key is a field of
