@@ -337,12 +337,14 @@ with the requested boot priority, or an absent drive for `detachIso`. If
 rollback fails, inspect both the drive and the boot order.
 
 **Guest address of a Linux VM.** `waitReady` reads the address from the guest's
-Hyper-V data exchange (KVP) daemon. On Ubuntu cloud images,
-`linux-cloud-tools-generic` installs tools for the newest kernel. If the image
-boots an older kernel, KVP reports no address on first boot. Reboot once after
-cloud-init finishes to use the new kernel, or put the tools package for the
-image's boot kernel (`linux-cloud-tools-<kernel-release>`) in `guest.packages`.
-On Fedora-family images, use `hyperv-daemons`.
+Hyper-V data exchange (KVP) daemon. Ubuntu cloud images do not run that daemon
+by default (seen live: it stays inactive without a cloud-tools package). On
+Ubuntu cloud images, `linux-cloud-tools-generic` installs tools for the newest
+kernel. If the image boots an older kernel, KVP reports no address on first
+boot. Reboot once after cloud-init finishes to use the new kernel, or put the
+tools package for the image's boot kernel (`linux-cloud-tools-<kernel-release>`,
+not tested live; the reboot way is) in `guest.packages`. On Fedora-family
+images, use `hyperv-daemons`.
 
 Do not rely on the router to resolve a new VM's name. In two tests with a
 package list, the router gave no answer. In two tests without one, it answered
