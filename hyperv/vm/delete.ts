@@ -52,7 +52,6 @@ export const DeleteArgsSchema = z.object({
   ),
 });
 
-/** The state probe. `state` must be present; only its VALUE may be null. */
 /**
  * The disk-deletion envelope, and it is REQUIRED rather than defaulted.
  *

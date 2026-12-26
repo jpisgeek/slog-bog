@@ -60,6 +60,33 @@ import {
   WaitReadyArgsSchema,
 } from "./vm/guest.ts";
 
+/**
+ * WHY CALLER-SUPPLIED NAMES STAY IN ERRORS AND LOGS -- a deliberate decision,
+ * recorded here so it is reviewable rather than assumed.
+ *
+ * Messages like `no VM named <your-vm-name>` name infrastructure, and this model is
+ * emphatic elsewhere about not doing that. The distinction is where the string
+ * came from. Remote OUTPUT is screened hard: stderr is classified to a fixed
+ * verdict, malformed stdout is reported as a byte count, and parse failures
+ * name the field rather than the value -- because none of that was chosen by
+ * the caller and all of it can carry things nobody asked for.
+ *
+ * A `vmName` is different. The caller typed it. It is already in the workflow
+ * definition that invoked the method, and -- per the retention trade-off the
+ * README states plainly -- it is already stored as a resource field, as a tag,
+ * and in readable form inside the resource ID itself. Redacting it from the
+ * error while writing it to the record beside that error protects nothing; it
+ * only makes a destructive method impossible to diagnose. "delete refused"
+ * without saying which machine is worse than useless when a workflow passes
+ * the wrong input, which is precisely the failure the confirmation guards
+ * exist to catch.
+ *
+ * The honest description is that this model treats caller-supplied names as
+ * the operator's own data, and remote output as untrusted. Anyone unwilling to
+ * accept the first half should not accept the resource records either, and
+ * that is the operator-decision the README already asks them to make.
+ */
+
 /** The methods of this area. @jpisgeek/hyperv/vm and @jpisgeek/hyperv share them. */
 export const VM_METHODS = {
   createVm: {

@@ -1,4 +1,7 @@
-/** Exercise both sides of the restart guard through the real handlers. */
+/**
+ * Exercise both sides of the restart guard through the real handlers.
+ * hyperv_host_work_test.ts checks the guard bodies as text.
+ */
 import {
   assert,
   assertEquals,
@@ -12,9 +15,12 @@ type Json = Record<string, unknown>;
 type Case = {
   method: keyof typeof model.methods;
   args: Json;
-  before?: Json;
+  before?: Json[];
+  uploadStep?: "FinishUpload" | "CleanUpload";
   readBack?: boolean;
 };
+
+const WORK_START = HOST_WORK + "$hostWork = Enter-HostWork\ntry {\n";
 
 const LINUX_KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV1K2ZLpIKGtS1ULVwlvdP1Q2kFqYn9+jfNIHVSzFJd fixture@example.invalid";
@@ -37,6 +43,21 @@ const BOOT_ORDER: Json = {
   error: null,
 };
 
+const UPLOAD = {
+  destPath: "C:\\VMs\\cloud.vhdx",
+  sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+};
+const OFF = { state: "Off" };
+const CHECKPOINTS = {
+  checkpoints: [{
+    VMName: "vm1",
+    Name: "cp1",
+    CheckpointType: "Standard",
+    CreationTime: "2026-12-01T10:00:00Z",
+    ParentSnapshotName: null,
+  }],
+};
+
 const work: Case[] = [
   {
     method: "createVm",
@@ -45,6 +66,35 @@ const work: Case[] = [
       baseImage: "C:\\images\\ws.vhdx",
       switchName: "lan",
     },
+  },
+  {
+    method: "provisionWindows",
+    args: {
+      vmName: "vm1",
+      baseImage: "C:\\images\\ws.vhdx",
+      switchName: "lan",
+      guest: {
+        os: "windows",
+        computerName: "VM1",
+        adminPassword: "Fixture-Admin-Value-42!",
+        authorizedKeys: [],
+      },
+    },
+  },
+  {
+    method: "checkpoint",
+    args: { vmName: "vm1", name: "cp1" },
+    before: [OFF, { checkpoints: [] }],
+  },
+  {
+    method: "restoreCheckpoint",
+    args: { vmName: "vm1", name: "cp1", confirmDiscardSince: "cp1" },
+    before: [OFF, CHECKPOINTS],
+  },
+  {
+    method: "removeCheckpoint",
+    args: { vmName: "vm1", name: "cp1" },
+    before: [CHECKPOINTS],
   },
   {
     method: "provisionLinux",
@@ -61,7 +111,7 @@ const work: Case[] = [
   {
     method: "delete",
     args: { vmName: "vm1", confirmName: "vm1" },
-    before: { state: "Off" },
+    before: [OFF],
   },
   {
     method: "resizeDisk",
@@ -72,13 +122,13 @@ const work: Case[] = [
       sizeGb: 8,
       confirmGrow: true,
     },
-    before: {
+    before: [{
       vmName: "vm1",
       diskPath: "C:\\vm1.vhdx",
       fileId: "A".repeat(48),
       sizeBytes: 2 ** 32,
       vhdType: "Dynamic",
-    },
+    }],
     readBack: true,
   },
   {
@@ -90,7 +140,7 @@ const work: Case[] = [
       isoSha256: "a".repeat(64),
       bootFirst: true,
     },
-    before: { vmId: "vm-id", driveId: "", path: "", firstBoot: false },
+    before: [{ vmId: "vm-id", driveId: "", path: "", firstBoot: false }],
     readBack: true,
   },
   {
@@ -110,11 +160,7 @@ const work: Case[] = [
   },
   {
     method: "uploadImage",
-    args: {
-      destPath: "C:\\VMs\\cloud.vhdx",
-      sha256:
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-    },
+    args: UPLOAD,
   },
 ];
 
@@ -122,15 +168,21 @@ const work: Case[] = [
 async function refuse(c: Case, marker: string, reason: string) {
   const calls: string[] = [];
   const scripts: string[] = [];
-  const failure = c.before ? 1 : 0;
+  const before = c.before ?? [];
+  const failure = before.length + (c.uploadStep ? 1 : 0);
+  const finish = c.uploadStep === "FinishUpload";
   class FakeCommand {
     constructor(private cmd: string) {}
     spawn() {
       const index = calls.push(this.cmd) - 1;
-      const failed = index === failure;
+      const failed = this.cmd === "scp"
+        ? !finish
+        : index === failure || (finish && index === failure + 1);
       const chunks: Uint8Array[] = [];
       return {
-        stdout: new Blob([failed ? "" : JSON.stringify(c.before ?? {})])
+        stdout: new Blob([
+          failed ? "" : JSON.stringify(before[index] ?? before[0] ?? {}),
+        ])
           .stream(),
         stderr: new Blob([failed ? `REMOTE-BEGIN ${marker} REMOTE-END` : ""])
           .stream(),
@@ -184,7 +236,26 @@ async function refuse(c: Case, marker: string, reason: string) {
     );
     assertFalse(error.message.includes("REMOTE-"));
     assertEquals(writes, 0);
-    assertEquals(calls, Array(failure + 1 + (c.readBack ? 1 : 0)).fill("ssh"));
+    if (c.uploadStep) {
+      assertEquals(
+        calls,
+        finish ? ["ssh", "scp", "ssh", "ssh"] : ["ssh", "scp", "ssh"],
+      );
+      const cleanup = scripts[calls.length - 1];
+      assert(cleanup.includes("Remove-Item -LiteralPath $partial"));
+      assert(
+        cleanup.startsWith(WORK_START),
+      );
+      if (finish) {
+        assert(scripts[failure].startsWith(WORK_START));
+        assert(scripts[failure].includes("[IO.File]::Move($partial, $dest)"));
+      }
+    } else {
+      assertEquals(
+        calls,
+        Array(failure + 1 + (c.readBack ? 1 : 0)).fill("ssh"),
+      );
+    }
     if (c.readBack) assertEquals(scripts[failure + 1], scripts[0]);
     return { script: scripts[failure], message: error.message };
   } finally {
@@ -199,12 +270,12 @@ for (const reason of ["vm-work-running", "restart-running"]) {
       {
         method: "restartHost",
         args: { shutdownVms: [] },
-        before: {
+        before: [{
           host: HOST_STATE("2026-12-23T10:00:00.0000000Z"),
           bootOrder: BOOT_ORDER,
           vms: [],
           installRunning: false,
-        },
+        }],
       },
       `hyperv-updates:${reason}`,
       reason,
@@ -220,8 +291,39 @@ for (const reason of ["vm-work-running", "restart-running"]) {
       'if (Test-HostWorkRunning) { throw "hyperv-updates:vm-work-running" }',
     );
     assert(lock >= 0 && gate > lock && check > gate);
+    assert(commands.search(/\bCreateSubKey\b/i) > check);
     assert(commands.search(/\bStop-VM\b/i) > check);
     assert(commands.search(/\bshutdown\.exe\b/i) > check);
+  });
+}
+
+Deno.test("host work takes a slot and refuses a held restart gate", () => {
+  const enter = HOST_WORK.slice(
+    HOST_WORK.indexOf("function Enter-HostWork"),
+    HOST_WORK.indexOf("function Exit-HostWork"),
+  );
+  const slot = enter.indexOf("$count.WaitOne(0)");
+  const gate = enter.indexOf("$gateHeld = $gate.WaitOne(0)");
+  const refusal = enter.indexOf(
+    'if (-not $gateHeld) { throw "hyperv-host:restart-running" }',
+  );
+  assert(slot > 0 && gate > slot && refusal > gate);
+});
+
+for (const uploadStep of ["FinishUpload", "CleanUpload"] as const) {
+  Deno.test(`uploadImage reports an unconfirmed partial when the gate blocks ${uploadStep}`, async () => {
+    await refuse(
+      {
+        method: "uploadImage",
+        args: UPLOAD,
+        before: [{ fileId: "A".repeat(48) }],
+        uploadStep,
+      },
+      "hyperv-host:restart-running",
+      uploadStep === "FinishUpload"
+        ? "host-restart-running; partial not confirmed gone; destination not confirmed"
+        : "upload scp failed; partial not confirmed gone",
+    );
   });
 }
 
@@ -232,8 +334,11 @@ for (const c of work) {
       "hyperv-host:restart-running",
       "host-restart-running",
     );
-    assert(
-      script.startsWith(HOST_WORK + "$hostWork = Enter-HostWork\ntry {\n"),
-    );
+    // runMutation sets the warning preference before the checkpoint scripts.
+    const prefix =
+      ["checkpoint", "restoreCheckpoint", "removeCheckpoint"].includes(c.method)
+        ? "$WarningPreference = 'SilentlyContinue'\n"
+        : "";
+    assert(script.startsWith(prefix + WORK_START));
   });
 }

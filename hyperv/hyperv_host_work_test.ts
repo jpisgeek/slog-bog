@@ -132,6 +132,7 @@ Deno.test("restartHost takes the gate, then refuses while work runs, before it c
   assert(gate > 0 && check > gate, "gate, then the work check");
   for (
     const change of [
+      "CreateSubKey",
       "Stop-VM",
       "shutdown.exe",
       "New-ItemProperty",
