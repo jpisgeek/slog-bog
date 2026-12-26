@@ -10,7 +10,8 @@
  * - READS: SilentlyContinue, -ErrorAction Ignore and an empty catch turn a
  *   failed read into an empty or good answer.
  *
- * This test reads every line of hyperv.ts that is not a comment, which
+ * This test reads every line of the extension source (hyperv.ts, the area
+ * files and _lib/, see test_source.ts) that is not a comment, which
  * covers the text of every generated script. A line that uses one of these
  * constructs must be covered by GENERIC (a pattern that is safe wherever it
  * appears) or ALLOW (one exact use, with the reason it is safe). An ALLOW
@@ -18,6 +19,7 @@
  */
 import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
 import { PsText } from "./hyperv.ts";
+import { readHypervSource } from "./test_source.ts";
 
 const RULES: [string, RegExp][] = [
   // PowerShell operators and keywords are case-insensitive: -EQ is -eq.
@@ -222,7 +224,7 @@ const ALLOW: [string, string][] = [
   ],
 ];
 
-const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+const src = await readHypervSource();
 const lines = src.split("\n");
 const isComment = (t: string) => /^(\/\/|\*|\/\*\*|#)/.test(t);
 

@@ -45,6 +45,7 @@ import {
   shapeExecRecord,
   VmResultRecord,
 } from "./hyperv.ts";
+import { readHypervSource } from "./test_source.ts";
 
 const KEY_A =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV1K2ZLpIKGtS1ULVwlvdP1Q2kFqYn9+jfNIHVSzFJd fixture@example.invalid";
@@ -290,7 +291,7 @@ Deno.test("every failed attempt counts, so the cap holds in any language", () =>
 });
 
 Deno.test("passwords are never handed to a cmdlet or function as plain text", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   // No method builds a SecureString with a cmdlet: guestExec and
   // provisionWindows both use .NET, which module logging does not record.
   assertFalse(src.includes("ConvertTo-SecureString"));
@@ -377,7 +378,7 @@ Deno.test("failure messages are fixed text and name the remedy", () => {
 // --- finding 2: host-supplied names stay out of errors ---------------------
 
 Deno.test("every name-taking script resolves exactly one VM, case-insensitively", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   // No script hands Hyper-V a name to resolve on its own: -VMName and
   // Get-VM -Name both match case-insensitively and may pick several VMs.
   assertFalse(src.includes("-VMName"), "a script targets a VM by name");
@@ -447,7 +448,7 @@ Deno.test("guest execution results are closed and bounded", () => {
 });
 
 Deno.test("the VM result script reports a missing parent as null, not empty", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   assertStringIncludes(
     src,
     "parentPath = if ($parentPath) { [string]$parentPath } else { $null }",
@@ -520,7 +521,7 @@ Deno.test("VM results are held to discovery's rules", () => {
 });
 
 Deno.test("an unmatched edition names no host editions", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   assertFalse(src.includes("Available editions"));
   assertStringIncludes(
     src,
@@ -530,7 +531,7 @@ Deno.test("an unmatched edition names no host editions", async () => {
 });
 
 Deno.test("an image in use names no VM", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   assertStringIncludes(src, 'throw new Error("image is in use by a VM")');
   assertFalse(src.includes("in use by VM ${"));
 });

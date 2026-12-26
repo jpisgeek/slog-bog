@@ -1,0 +1,29 @@
+/**
+ * The extension's source files, for tests that read the code as text (the
+ * PowerShell rules, published literals, scripts that must or must not hold a
+ * construct). The code lives in hyperv.ts, the area files and _lib/ since the
+ * split; these tests read all of it, in this fixed order.
+ */
+export const HYPERV_SOURCES = [
+  "_lib/text.ts",
+  "_lib/transport.ts",
+  "_lib/parse.ts",
+  "_lib/ps.ts",
+  "_lib/records.ts",
+  "_lib/host_state.ts",
+  "host.ts",
+  "vm.ts",
+  "image.ts",
+  "updates.ts",
+  "hyperv.ts",
+] as const;
+
+/** Every source file's text, joined with a newline, in HYPERV_SOURCES order. */
+export async function readHypervSource(): Promise<string> {
+  const parts = await Promise.all(
+    HYPERV_SOURCES.map((f) =>
+      Deno.readTextFile(new URL(`./${f}`, import.meta.url))
+    ),
+  );
+  return parts.join("\n");
+}

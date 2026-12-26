@@ -30,6 +30,7 @@ import {
   WaitReadyArgsSchema,
   WaitReadyResponse,
 } from "./hyperv.ts";
+import { readHypervSource } from "./test_source.ts";
 
 const KEY_A =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV1K2ZLpIKGtS1ULVwlvdP1Q2kFqYn9+jfNIHVSzFJd fixture@example.invalid";
@@ -492,7 +493,7 @@ Deno.test("discover's VM row carries the VM ID and every attached disk path", ()
 });
 
 Deno.test("discover reads the new fields read-only, in the same round trip", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   const script = between(src, "async function discover(", "`.trim();");
   for (
     const part of [

@@ -1,0 +1,239 @@
+/**
+ * Host state shared by the host and updates types: restart flags,
+ * UEFI boot order, VM states and the host-wide install lock.
+ */
+import { z } from "npm:zod@4";
+import { RealInstant } from "./parse.ts";
+import { PathPresence } from "./ps.ts";
+import { PsVmStateRow } from "./records.ts";
+import { foldName, PsText, RemoteText } from "./text.ts";
+
+/** Task and work folder names start with this, so leftovers can be found. */
+export const UPDATE_TASK_PREFIX = "swamp-hyperv-updates-";
+
+/** Windows Boot Manager's fixed BCD object ID. */
+export const WINDOWS_BOOT_MANAGER = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}";
+
+/** The UEFI firmware boot manager's fixed BCD object ID. */
+export const FIRMWARE_BOOT_MANAGER = "{a5a30fa2-3d06-4e9f-b5f4-a01df9d1fcba}";
+
+/** The two SIDs the install work folder may grant: SYSTEM, Administrators. */
+export const WORK_FOLDER_SIDS = ["S-1-5-18", "S-1-5-32-544"] as const;
+
+/** The longest task action argument this model sends (Windows allows 32767). */
+export const MAX_TASK_COMMAND = 30000;
+
+/** Host facts every update method reads. */
+export const PsHostState = z.object({
+  osBuild: z.string().regex(/^\d{1,6}\.\d{1,8}$/),
+  lastBootTime: RealInstant,
+  restartPending: z.object({
+    componentServicing: z.boolean(),
+    windowsUpdate: z.boolean(),
+    // Null only because Windows refuses the Microsoft.Update.SystemInfo COM
+    // object to a remote session (seen live over SSH). Absent, not false:
+    // the report shows it as unknown, and true still means pending.
+    updateAgent: z.boolean().nullable(),
+    restartRequested: z.boolean(),
+  }).strict(),
+}).strict();
+
+/** True when any of the three restart signals is set. */
+export function anyRestartPending(
+  s: z.infer<typeof PsHostState>["restartPending"],
+): boolean {
+  return s.componentServicing || s.windowsUpdate || s.updateAgent === true ||
+    s.restartRequested;
+}
+
+/**
+ * The firmware boot order as the host reports it: 1 is BIOS, 2 is UEFI. The
+ * nullable fields are null only in these shapes, as Get-BootOrder writes
+ * them; any other combination is refused, so a missing field never reads as
+ * an empty list or as BIOS:
+ * - firmware type unreadable: firmwareType null, both lists null, error set;
+ * - BIOS: firmwareType 1, both lists null, no error (nothing to read);
+ * - UEFI, store unreadable: firmwareType 2, error set (lists as far as read);
+ * - UEFI, read: firmwareType 2, both lists present, no error.
+ */
+export const PsBootOrder = z.object({
+  firmwareType: z.union([z.literal(1), z.literal(2)]).nullable(),
+  displayOrder: z.array(RemoteText(40)).max(64).nullable(),
+  bootSequence: z.array(RemoteText(40)).max(64).nullable(),
+  error: z.literal("unreadable").nullable(),
+}).strict().refine(
+  (b) =>
+    b.firmwareType === null
+      ? b.error !== null && b.displayOrder === null && b.bootSequence === null
+      : b.firmwareType === 1
+      ? b.error === null && b.displayOrder === null && b.bootSequence === null
+      : b.error !== null ||
+        (b.displayOrder !== null && b.bootSequence !== null),
+  { message: "boot order fields disagree with the firmware type" },
+);
+
+/** What judgeBootOrder decided. */
+export const BootOrderVerdict = z.enum([
+  "windowsFirst",
+  "notChecked",
+  "otherFirst",
+  "bootSequenceSet",
+  "unreadable",
+]);
+
+/**
+ * Judge the firmware boot order. Only a UEFI host (firmware type 2) has a
+ * firmware boot manager; on a host that reports another type the order is
+ * not checked and the restart goes on. A firmware type that cannot be read
+ * is unreadable, because that host may be UEFI. A UEFI host passes only when
+ * Windows Boot Manager is first and no one-time boot sequence is set.
+ */
+export function judgeBootOrder(
+  b: z.infer<typeof PsBootOrder>,
+): z.infer<typeof BootOrderVerdict> {
+  // An unreadable firmware type may be a UEFI host: refuse, do not guess.
+  // The type comes from the firmware_type environment value Windows sets;
+  // some builds have no PEFirmwareType registry value (seen live).
+  if (b.error !== null && b.firmwareType === null) return "unreadable";
+  if (b.firmwareType !== 2) return "notChecked";
+  if (b.error !== null || b.displayOrder === null || b.bootSequence === null) {
+    return "unreadable";
+  }
+  if (b.bootSequence.length > 0) return "bootSequenceSet";
+  if (b.displayOrder[0]?.toLowerCase() !== WINDOWS_BOOT_MANAGER) {
+    return "otherFirst";
+  }
+  return "windowsFirst";
+}
+
+/** The VMs that would block a restart: not Off or Saved, and not named. */
+export function blockingVms(
+  vms: z.infer<typeof PsVmStateRow>[],
+  shutdownVms: string[],
+): string[] {
+  const named = new Set(shutdownVms.map(foldName));
+  return vms.filter((v) =>
+    v.state !== "Off" && v.state !== "Saved" &&
+    !(named.has(foldName(v.name)) && v.state === "Running")
+  ).map((v) => v.name);
+}
+
+/** PowerShell functions shared by the update and restart scripts. */
+export const UPDATE_FUNCTIONS = PathPresence + PsText + String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$WarningPreference = 'SilentlyContinue'
+$prefix = '${UPDATE_TASK_PREFIX}'
+$ownName = '^swamp-hyperv-updates-[0-9a-f]{32}$'
+# A volatile key: Windows removes it at the next boot. restartHost sets it
+# before it requests the restart, and updatesInstall refuses while it exists.
+$restartMarker = 'SOFTWARE\swamp-hyperv-restart-requested'
+function Get-HostState {
+  $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+  $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+  # Windows refuses this COM object to a remote session (seen live over SSH):
+  # null means unknown, never "no restart". The report shows it as unknown.
+  # A missing or non-boolean value is unknown too: never cast to false.
+  $agent = $null
+  try {
+    $value = (New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired
+    if ($value -is [bool]) { $agent = $value }
+  } catch { $agent = $null }
+  [ordered]@{
+    osBuild = '{0}.{1}' -f $cv.CurrentBuild, $cv.UBR
+    lastBootTime = $os.LastBootUpTime.ToUniversalTime().ToString('o')
+    restartPending = [ordered]@{
+      # Test-Present: a key that cannot be read throws, never "no restart".
+      componentServicing = (Test-Present 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+      windowsUpdate = (Test-Present 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+      updateAgent = $agent
+      restartRequested = (Test-Present ('HKLM:\' + $restartMarker))
+    }
+  }
+}
+function Get-UpdateTasks {
+  @(Get-ScheduledTask -ErrorAction Stop | Where-Object { (Test-SameText $_.TaskPath '\') -and $_.TaskName -cmatch $ownName })
+}
+function Get-UpdateFolders {
+  @(Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -ErrorAction Stop | Where-Object { $_.Name -cmatch $ownName })
+}
+function Get-Leftovers {
+  $found = @()
+  foreach ($t in Get-UpdateTasks) {
+    $found += [ordered]@{ kind = 'task'; name = [string]$t.TaskName; state = [string]$t.State }
+  }
+  foreach ($d in Get-UpdateFolders) {
+    # Reported from the listing only: nothing inside a folder is read, so a
+    # folder swapped for a link is never followed.
+    $state = 'folder'
+    if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { $state = 'link' }
+    $found += [ordered]@{ kind = 'folder'; name = [string]$d.Name; state = $state }
+  }
+  ,$found
+}
+function Test-TaskActive($task) {
+  # Only a known idle state is idle. Running, Queued, Unknown and anything
+  # new count as active, so nothing is removed or restarted under them.
+  $state = [string]$task.State
+  return -not ((Test-SameText $state 'Ready') -or (Test-SameText $state 'Disabled'))
+}
+$lockName = 'Global\swamp-hyperv-updates'
+function Enter-InstallLock {
+  # One host-wide lock serialises install, its cleanup and restart. Windows
+  # releases it when the holding session ends, also after a crash.
+  $lock = New-Object System.Threading.Mutex($false, $lockName)
+  $held = $false
+  try { $held = $lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $held = $true }
+  if (-not $held) { $lock.Dispose(); throw "hyperv-updates:install-running" }
+  $lock
+}
+function Exit-InstallLock($lock) {
+  # Cleanup only: a release that fails changes no answer, and Windows frees
+  # the lock when this session ends.
+  try { $lock.ReleaseMutex() } catch { <# Windows frees the lock when the session ends #> }
+  $lock.Dispose()
+}
+function Test-InstallLocked {
+  # Any failure to take the lock reads as locked: the safe answer.
+  try { $lock = Enter-InstallLock } catch { return $true }
+  Exit-InstallLock $lock
+  return $false
+}
+function Get-BootOrder {
+  $order = [ordered]@{ firmwareType = $null; displayOrder = $null; bootSequence = $null; error = $null }
+  # Not a switch: switch compares like -eq.
+  if (Test-SameText $env:firmware_type 'UEFI') { $order.firmwareType = 2 }
+  elseif (Test-SameText $env:firmware_type 'Legacy') { $order.firmwareType = 1 }
+  else { $order.error = 'unreadable'; return $order }
+  if ($order.firmwareType -ne 2) { return $order }
+  try {
+    $store = Invoke-CimMethod -Namespace root\wmi -ClassName BcdStore -MethodName OpenStore -Arguments @{ File = '' }
+    if (-not $store.ReturnValue) { throw 'store' }
+    $fw = Invoke-CimMethod -InputObject $store.Store -MethodName OpenObject -Arguments @{ Id = '${FIRMWARE_BOOT_MANAGER}' }
+    if (-not $fw.ReturnValue) { throw 'fwbootmgr' }
+    $types = Invoke-CimMethod -InputObject $fw.Object -MethodName EnumerateElementTypes
+    if (-not $types.ReturnValue) { throw 'types' }
+    # A missing list must not read as an empty one (no boot sequence, or an
+    # empty display order): each is checked before it is used.
+    if ($null -eq $types.Types) { throw 'types' }
+    $display = Invoke-CimMethod -InputObject $fw.Object -MethodName GetElement -Arguments @{ Type = [uint32]0x24000001 }
+    if (-not $display.ReturnValue -or $null -eq $display.Element -or $null -eq $display.Element.Ids) { throw 'displayorder' }
+    $order.displayOrder = @($display.Element.Ids | ForEach-Object { ([string]$_).ToLowerInvariant() })
+    $order.bootSequence = @()
+    if (@($types.Types) -contains [uint32]0x24000002) {
+      $sequence = Invoke-CimMethod -InputObject $fw.Object -MethodName GetElement -Arguments @{ Type = [uint32]0x24000002 }
+      if (-not $sequence.ReturnValue -or $null -eq $sequence.Element -or $null -eq $sequence.Element.Ids) { throw 'bootsequence' }
+      $order.bootSequence = @($sequence.Element.Ids | ForEach-Object { ([string]$_).ToLowerInvariant() })
+    }
+  } catch { $order.error = 'unreadable' }
+  $order
+}
+function Get-VmStates {
+  ,@(Get-VM -ErrorAction Stop | ForEach-Object { [ordered]@{ name = [string]$_.Name; state = $_.State.ToString() } })
+}
+`;
+
+/** Read-only script that returns the host state only. */
+export const HostStateScript = UPDATE_FUNCTIONS + String.raw`
+Get-HostState | ConvertTo-Json -Depth 4 -Compress
+`;

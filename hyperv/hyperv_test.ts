@@ -69,6 +69,7 @@ import {
   VmDrivePaths,
   VmNameArgs,
 } from "./hyperv.ts";
+import { readHypervSource } from "./test_source.ts";
 
 /** Decode what -EncodedCommand would receive, so the test reads the wire. */
 function decodeEncoded(b64: string): string {
@@ -800,9 +801,7 @@ Deno.test("no remote state reaches a message unscreened", async () => {
   // Three of these were fixed one round and a fourth was missed because it
   // was worded differently. Assert the property over the source instead of
   // trusting that every site was found by eye.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   const bare = src.match(/\$\{(?:before|after)\}/g) ?? [];
   assertEquals(bare.length, 0);
 });
@@ -911,9 +910,7 @@ Deno.test("the embedded PowerShell carries no backtick", async () => {
   // lives in. That has broken this file twice, both times in a comment,
   // and both times the failure looked like a TypeScript syntax error
   // hundreds of lines away from the cause.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   for (const line of src.split("\n")) {
     const t = line.trim();
     if (t.startsWith("#")) assertEquals(t.includes("`"), false);
@@ -1025,9 +1022,7 @@ Deno.test("every mutating verb resolves exactly one VM first", async () => {
   // checkpoint verbs acted on whichever match the host picked. Assert the
   // property over the source: any cmdlet that mutates must be handed the
   // resolved object, never a name for the host to resolve a second time.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   for (
     const bad of [
       "Start-VM -Name",
@@ -1083,9 +1078,7 @@ Deno.test("an unknown switch type is rejected, not relabelled", () => {
 });
 
 Deno.test("disk ownership fails closed, in the script that decides it", async () => {
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   // An unreadable chain or an over-long one must refuse, never fall back
   // to treating an unreadable parent as "no parent".
   assertStringIncludes(src, 'throw "hyperv-delete:disk-chain-unreadable"');
@@ -1100,9 +1093,7 @@ Deno.test("a self-duplicate disk is refused before anything is removed", async (
   // other-VM sharing was ever implemented. Undetected, the first pass
   // deletes the file and the second reports a failure for a disk already
   // gone -- after Remove-VM, with nothing left to abort into.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   assertStringIncludes(src, "hyperv-delete:disk-attached-twice");
   // Both refusals must precede the removal, not follow it.
   const guard = src.indexOf("hyperv-delete:disk-attached-twice");
@@ -1115,9 +1106,7 @@ Deno.test("a genuine read failure is not swallowed as an overflow", async () => 
   // quietly and handed back a partial response, which the caller then
   // treated as complete. For a method that proves a deletion by reading a
   // response, that is the worst available outcome.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   assertStringIncludes(src, "reading the remote response failed");
   assertEquals(src.includes("} catch {\n    // The stream dies"), false);
 });
@@ -1130,14 +1119,12 @@ Deno.test("nothing past the point of no return may throw", async () => {
   // unrelated VM would abort the script with the VM already gone and disks
   // already deleted, returning only a generic transport error. The caller
   // would never learn the VM was destroyed.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   const removal = src.indexOf("Remove-VM -VM $vm -Force");
-  // Up to the update section, which has its own scripts and no Remove-VM.
+  // Up to the method that sends it: the delete script ends before deleteVm.
   const after = src.slice(
     removal,
-    src.indexOf("// Windows updates and host restart"),
+    src.indexOf("async function deleteVm", removal),
   );
   const loop = after.indexOf("for ($i = 0; $i -lt $disks.Count");
   assertEquals(loop > 0, true);
@@ -1152,9 +1139,7 @@ Deno.test("a finished command is never reported as cancelled", async () => {
   // already exited by then -- possibly cleanly, with a valid response in
   // hand. A cancellation firing in that window says nothing about the
   // remote work, and for a mutation would discard the proof it succeeded.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   // Target the THROW, not the comment that explains it.
   const at = src.indexOf(
     'throw new Error("cancelled before the remote command completed")',
@@ -1167,9 +1152,7 @@ Deno.test("a finished command is never reported as cancelled", async () => {
 });
 
 Deno.test("an irreversible success is never reported as a bare failure", async () => {
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   // If the confirming read fails, the message must still say the VM was
   // deleted -- the envelope already proved it one line earlier.
   assertStringIncludes(src, "WAS deleted and its disks were accounted for");
@@ -1329,9 +1312,7 @@ Deno.test("checkpoint probes list and filter, never -Name a new name", async () 
   // the normal case -- a genuinely new checkpoint name -- a terminating
   // error, so every legitimate checkpoint would have failed and only a
   // real collision would have proceeded. Exactly backwards.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   assertEquals(src.includes("Get-VMSnapshot -VM $vm -Name"), false);
   assertStringIncludes(src, "$all = @(Get-VMSnapshot -VM $vm)");
 });
@@ -1341,9 +1322,7 @@ Deno.test("disk deletion collects the chain, not just the attached leaf", async 
   // holding the data becomes a read-only parent. Collecting only the
   // attached path meant deleting the wrong file and orphaning the right
   // one, while still reporting success.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   const at = src.indexOf("foreach ($attached in");
   assertEquals(at > 0, true);
   const body = src.slice(at, at + 900);
@@ -1362,9 +1341,7 @@ Deno.test("a pass-through disk is skipped, not treated as a broken chain", async
   // Physical disks are addressed by number and have no Path. Feeding null
   // to Get-VHD is a binding failure that the fail-closed catch would turn
   // into a host-wide refusal to delete ANY VM\u0027s disks.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   assertStringIncludes(src, "if (-not $p) { continue }");
 });
 
@@ -1375,9 +1352,7 @@ Deno.test("a graceful stop passes no force flag at all", async () => {
   // Stop-VM -Force as forcing shutdown after five minutes, or immediately
   // when the guest is locked -- so the documented "graceful by default"
   // was quietly the dangerous option.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   assertStringIncludes(
     src,
     'Stop-VM -VM $vm${args.force ? " -TurnOff -Force" : ""}',
@@ -1390,15 +1365,13 @@ Deno.test("no bare Test-Path survives after the point of no return", async () =>
   // Test-Path THROWS under $ErrorActionPreference=Stop on an unreadable or
   // disconnected path. Both calls run after Remove-VM, so an uncaught one
   // aborts with the VM destroyed and no envelope returned.
-  const src = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const src = await readHypervSource();
   const removal = src.indexOf("Remove-VM -VM $vm -Force");
   assertEquals(removal > 0, true);
-  // Up to the update section, which has its own scripts and no Remove-VM.
+  // Up to the method that sends it: the delete script ends before deleteVm.
   const after = src.slice(
     removal,
-    src.indexOf("// Windows updates and host restart"),
+    src.indexOf("async function deleteVm", removal),
   );
   // Every Test-Path after the removal must sit inside a try. Comment lines
   // are skipped -- the point is what executes, not what is described.
@@ -1469,9 +1442,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
 });
 
 Deno.test("provisioning disk ownership checks walk current and checkpoint chains", async () => {
-  const source = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const source = await readHypervSource();
   const walk = source.split("function Find-AttachedDisk(")[1].split(
     "async function deleteDisk(",
   )[0];
@@ -1664,9 +1635,7 @@ Deno.test("discover writes nothing when two VMs share a name", async () => {
 });
 
 Deno.test("Find-AttachedDisk compares file identities", async () => {
-  const source = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const source = await readHypervSource();
   const walk = source.split("function Find-AttachedDisk(")[1].split(
     "async function deleteDisk(",
   )[0];
@@ -1683,9 +1652,7 @@ Deno.test("Find-AttachedDisk compares file identities", async () => {
 });
 
 Deno.test("buildWindowsImage refuses a case-sensitive output folder before anything else", async () => {
-  const source = await Deno.readTextFile(
-    new URL("./hyperv.ts", import.meta.url),
-  );
+  const source = await readHypervSource();
   const script = source.split("script: FindAttachedDisk + String.raw")[1];
   const check = script.indexOf(
     "Assert-CaseInsensitivePath $output\nAssert-CaseInsensitivePath $Data.isoPath",
@@ -1757,7 +1724,7 @@ Deno.test("the host-answers check forwards a cancel signal when it has one", asy
     c.signal,
   );
   assertEquals(r.pass, false);
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   assertStringIncludes(
     src,
     "hostAnswersCheck(context.globalArgs, context.signal)",
@@ -1766,7 +1733,7 @@ Deno.test("the host-answers check forwards a cancel signal when it has one", asy
 });
 
 Deno.test("no check reads a failed Test-Path as absent where absent is the good answer", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   assertStringIncludes(
     PathPresence,
     "catch [System.Management.Automation.ItemNotFoundException] { return $false }",
@@ -1797,7 +1764,7 @@ Deno.test("no check reads a failed Test-Path as absent where absent is the good 
 });
 
 Deno.test("names, extensions and IDs compare ordinal where a match acts", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   // A linguistic -eq matches spellings Windows keeps apart (and ignores a
   // soft hyphen); these matches now pick or protect a target ordinally.
   const code = src.split("\n").filter((l) => !/^\s*(#|\/\/|\*)/.test(l));
@@ -1832,7 +1799,7 @@ Deno.test("TypeScript names compare by the host's rule, not toLowerCase", () => 
 });
 
 Deno.test("claims: discover is read-only, and deleteDisks is off by default", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   const discover = src.split("async function discover(")[1].split(
     "const raw = await runPowerShell(g, ps, ctx.signal);",
   )[0];

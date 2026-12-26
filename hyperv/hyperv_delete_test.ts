@@ -25,6 +25,7 @@ import {
   runPowerShell,
   sshArgs,
 } from "./hyperv.ts";
+import { readHypervSource } from "./test_source.ts";
 
 const base = {
   vmName: "fixture-win01",
@@ -257,7 +258,7 @@ Deno.test("a completed delete of a dynamic base disk parses, whichever form the 
 });
 
 Deno.test("deleteDisk's script sends null for an empty ParentPath", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   const fn = src.slice(
     src.indexOf("async function deleteDisk("),
     src.indexOf("async function buildWindowsImage("),
@@ -283,7 +284,7 @@ Deno.test("the deleteDisks script is too long for the Windows command line", () 
 });
 
 Deno.test("delete is sent over stdin, with no data", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   const fn = src.slice(
     src.indexOf("async function deleteVm("),
     src.indexOf("return [];", src.indexOf("async function deleteVm(")),

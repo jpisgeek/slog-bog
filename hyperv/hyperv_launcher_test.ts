@@ -23,6 +23,7 @@ import {
   STDIN_LAUNCHER,
   stdinRequest,
 } from "./hyperv.ts";
+import { readHypervSource } from "./test_source.ts";
 
 const ADMIN_FIXTURE = "Fixture-Admin-Value-42!";
 const OTP = "Kq7-Vt2_Mx9.Rb4!Hn6#Pz3%Wc8+Ld5=";
@@ -183,7 +184,7 @@ Deno.test("every SECRET_DATA_KEYS entry is a field some request actually sends",
 });
 
 Deno.test("scripts read the lifted fields only through .NET, and never pass $Data whole", async () => {
-  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const src = await readHypervSource();
   const code = src.split("\n").filter((l) => !/^\s*(#|\/\/|\*)/.test(l));
   for (const key of SECRET_DATA_KEYS) {
     const use = new RegExp(`\\$Data\\.${key}\\b`, "g");

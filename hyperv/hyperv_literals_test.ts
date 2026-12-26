@@ -10,6 +10,7 @@
  */
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import { hasControlChar, SshPublicKey } from "./hyperv.ts";
+import { HYPERV_SOURCES } from "./test_source.ts";
 
 type Finding = { line: number; what: string };
 
@@ -169,7 +170,7 @@ export function scanLiterals(
   return { findings, literals, regexes };
 }
 
-const PUBLISHED_TS = ["hyperv.ts"];
+const PUBLISHED_TS = [...HYPERV_SOURCES];
 
 Deno.test("published source has no raw control characters except line feed", async () => {
   for (const f of PUBLISHED_TS) {
@@ -183,14 +184,18 @@ Deno.test("published source has no raw control characters except line feed", asy
 });
 
 Deno.test("published string literals produce no control characters", async () => {
+  let literals = 0;
+  let regexes = 0;
   for (const f of PUBLISHED_TS) {
     const src = await Deno.readTextFile(new URL(`./${f}`, import.meta.url));
-    const { findings, literals, regexes } = scanLiterals(src);
-    assertEquals(findings, [], `${f} literals produce control characters`);
-    // The tokenizer really walked the file rather than stopping early.
-    assert(literals > 500, `only ${literals} literals seen`);
-    assert(regexes > 20, `only ${regexes} regular expressions seen`);
+    const scan = scanLiterals(src);
+    assertEquals(scan.findings, [], `${f} literals produce control characters`);
+    literals += scan.literals;
+    regexes += scan.regexes;
   }
+  // The tokenizer really walked the files rather than stopping early.
+  assert(literals > 500, `only ${literals} literals seen`);
+  assert(regexes > 20, `only ${regexes} regular expressions seen`);
 });
 
 Deno.test("the literal scanner catches every control-producing form", () => {
