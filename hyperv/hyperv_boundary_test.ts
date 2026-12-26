@@ -354,10 +354,14 @@ let queue: string[] = [];
 let spawned = 0;
 /** Every PowerShell script the methods sent, argv or stdin, in order. */
 let sent: string[] = [];
+/** Every spawn's full argv and stdin text, in order, for the golden test. */
+let raw: { argv: string[]; stdin: string | null }[] = [];
 
 class FakeCommand {
   args: string[];
-  constructor(_cmd: string, opts: unknown) {
+  cmd: string;
+  constructor(cmd: string, opts: unknown) {
+    this.cmd = cmd;
     this.args = (opts as { args?: string[] }).args ?? [];
   }
   spawn() {
@@ -378,6 +382,11 @@ class FakeCommand {
       );
     }
     const chunks: Uint8Array[] = [];
+    const record: { argv: string[]; stdin: string | null } = {
+      argv: [this.cmd, ...this.args],
+      stdin: null,
+    };
+    raw.push(record);
     return {
       stdout: new Blob([new TextEncoder().encode(reply)]).stream(),
       stderr: new Blob([]).stream(),
@@ -390,6 +399,7 @@ class FakeCommand {
           const text = new TextDecoder().decode(
             Uint8Array.from(chunks.flatMap((c) => [...c])),
           );
+          record.stdin = text;
           try {
             sent.push(String(JSON.parse(text).script));
           } catch {
@@ -1046,4 +1056,161 @@ Deno.test("discover reads nesting and generation-specific Secure Boot in one cal
   ) {
     await assertRejects(() => run(c, [{ ...reply, vms: [{ ...vm, ...bad }] }]));
   }
+});
+
+// --- golden requests: the bytes each method sends, fixed before a refactor ---
+//
+// Every case runs against the fake host with fixed randomness. The full argv
+// and the stdin text of every spawn, and every record written (timestamps
+// masked), must equal hyperv/testdata/requests.golden.json. A move of code
+// that changes one byte of a script, a launcher or a record fails here.
+// Regenerate only on purpose: UPDATE_GOLDEN=1 deno test -A hyperv/.
+
+const GOLDEN_URL = new URL("./testdata/requests.golden.json", import.meta.url);
+
+/** Cases beyond the boundary set: the other argument paths of each method. */
+const VARIANTS: (Case & { name: string })[] = [
+  {
+    name: "stop force",
+    method: "stop",
+    args: { vmName: "vm1", force: true },
+    replies: ALT("stop").replies,
+  },
+  {
+    name: "delete with disks and power-off",
+    method: "delete",
+    args: {
+      vmName: "vm1",
+      confirmName: "vm1",
+      deleteDisks: true,
+      confirmForcePowerOff: true,
+    },
+    replies: [
+      STATE("Running"),
+      { diskCount: 1, results: [{ index: 0, removed: true }] },
+      STATE(null),
+    ],
+  },
+  {
+    name: "createVm Linux template, copy",
+    method: "createVm",
+    args: {
+      ...ALT("createVm").args,
+      diskMode: "copy",
+      secureBootTemplate: "MicrosoftUEFICertificateAuthority",
+    },
+    replies: [{ ...VM_CREATED, parentPath: null }],
+  },
+  {
+    name: "provisionLinux Secure Boot on, differencing, packages, no sudo",
+    method: "provisionLinux",
+    args: {
+      ...ALT("provisionLinux").args,
+      secureBoot: "on",
+      diskMode: "differencing",
+      nestedVirtualization: false,
+      guest: {
+        hostname: "vm1",
+        user: "ops",
+        authorizedKeys: [LINUX_KEY],
+        sudo: false,
+        packages: ["linux-cloud-tools-virtual"],
+      },
+    },
+    replies: [{
+      ...ALT("provisionLinux").replies[0],
+      parentPath: "C:\\images\\linux.vhdx",
+      secureBoot: "On",
+      secureBootTemplate: "MicrosoftUEFICertificateAuthority",
+      nestedVirtualization: false,
+    }],
+  },
+  {
+    name: "waitReady with a port and the neighbour table",
+    method: "waitReady",
+    args: {
+      vmName: "vm1",
+      tcpPort: 22,
+      timeoutSec: 120,
+      addressFrom: "kvp-or-neighbor",
+    },
+    replies: [VM_READY],
+  },
+  {
+    name: "guestExec storing output",
+    method: "guestExec",
+    args: { ...ALT("guestExec").args, storeOutput: true, timeoutSec: 30 },
+    replies: ALT("guestExec").replies,
+  },
+];
+
+/** Replace crypto randomness with a counter for the duration of fn. */
+async function withFixedRandom<T>(fn: () => Promise<T>): Promise<T> {
+  const realValues = crypto.getRandomValues.bind(crypto);
+  const realUuid = crypto.randomUUID.bind(crypto);
+  let n = 0;
+  // deno-lint-ignore no-explicit-any
+  (crypto as any).getRandomValues = <A extends ArrayBufferView | null>(
+    a: A,
+  ) => {
+    if (a) {
+      const bytes = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = (n++ * 37 + 11) & 0xff;
+    }
+    return a;
+  };
+  let u = 0;
+  // deno-lint-ignore no-explicit-any
+  (crypto as any).randomUUID = () =>
+    `00000000-0000-4000-8000-${(u++).toString(16).padStart(12, "0")}`;
+  try {
+    return await fn();
+  } finally {
+    // deno-lint-ignore no-explicit-any
+    (crypto as any).getRandomValues = realValues;
+    // deno-lint-ignore no-explicit-any
+    (crypto as any).randomUUID = realUuid;
+  }
+}
+
+const ISO_NOW = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g;
+
+async function captureGolden(): Promise<Record<string, unknown>> {
+  const out: Record<string, unknown> = {};
+  const all = [
+    ...CASES.map((c) => ({ ...c, name: c.method })),
+    ...VARIANTS,
+  ];
+  for (const c of all) {
+    raw = [];
+    const written: unknown[] = [];
+    await withFixedRandom(() => run(c, c.replies, written));
+    out[c.name] = {
+      spawns: raw,
+      written: JSON.parse(JSON.stringify(written).replace(ISO_NOW, "<now>")),
+    };
+  }
+  return out;
+}
+
+Deno.test("golden: every method sends and writes exactly the recorded bytes", async () => {
+  const actual = await captureGolden();
+  if (Deno.env.get("UPDATE_GOLDEN") === "1") {
+    await Deno.writeTextFile(
+      GOLDEN_URL,
+      JSON.stringify(actual, null, 2) + "\n",
+    );
+  }
+  const expected = JSON.parse(await Deno.readTextFile(GOLDEN_URL));
+  assertEquals(Object.keys(actual).sort(), Object.keys(expected).sort());
+  for (const name of Object.keys(expected)) {
+    assertEquals(actual[name], expected[name], `golden differs: ${name}`);
+  }
+});
+
+Deno.test("golden: the capture is deterministic", async () => {
+  assertEquals(
+    JSON.stringify(await captureGolden()),
+    JSON.stringify(await captureGolden()),
+  );
 });
