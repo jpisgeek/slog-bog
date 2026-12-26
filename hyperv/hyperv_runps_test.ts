@@ -139,3 +139,56 @@ for (const active of ["stdout", "stderr"] as const) {
     });
   });
 }
+
+/** A fake ssh that exits 0 with a reply, but whose stdin write failed. */
+function fakeBrokenStdin(onWrite: () => void) {
+  return class {
+    spawn() {
+      return {
+        stdout: new Blob(["{}"]).stream(),
+        stderr: new Blob([]).stream(),
+        status: Promise.resolve({ code: 0, success: true, signal: null }),
+        stdin: new WritableStream<Uint8Array>({
+          write() {
+            onWrite();
+            return Promise.reject(new TypeError("pipe broke"));
+          },
+        }),
+        kill() {},
+      };
+    }
+  };
+}
+
+Deno.test("a broken stdin write with exit 0 is a cancel, a timeout or a write failure, by its cause", async () => {
+  const caller = new AbortController();
+  await withFake(
+    fakeBrokenStdin(() => caller.abort()),
+    () =>
+      assertRejects(
+        () => runPowerShell(G, "", caller.signal, REQUEST),
+        Error,
+        "cancelled before the remote command completed",
+      ),
+  );
+  const timer = new AbortController();
+  await withFake(
+    fakeBrokenStdin(() => timer.abort()),
+    () =>
+      assertRejects(
+        () => runPowerShell(G, "", new AbortController().signal, REQUEST),
+        Error,
+        "timed out locally",
+      ),
+    timer,
+  );
+  await withFake(
+    fakeBrokenStdin(() => {}),
+    () =>
+      assertRejects(
+        () => runPowerShell(G, "", new AbortController().signal, REQUEST),
+        Error,
+        "could not write the complete PowerShell request",
+      ),
+  );
+});

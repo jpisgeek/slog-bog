@@ -10,7 +10,7 @@ not a periodic sweep. Lifecycle methods mutate, and each destructive one makes
 the caller name what it is about to destroy. There is no REST or JSON-RPC
 surface for Hyper-V, so PowerShell is the API and SSH is how it is reached.
 
-**Version** `2026.12.23.1` · **License** MIT · **Source**
+**Version** `2026.12.26.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/hyperv
 
 ## Install
@@ -101,27 +101,29 @@ Build a generic Windows image from an exact ISO edition.
 
 #### `createVm`
 
-Create a stopped Generation 2 VM from a Windows image, with no guest setup. For
-a configured Windows guest use provisionWindows. For a differencing child, leave
+Create a stopped Generation 2 VM from a prepared disk image, with no guest
+setup. Secure Boot is on; for a Linux image set secureBootTemplate. For a
+configured Windows guest use provisionWindows. For a differencing child, leave
 disks in place when deleting the VM, then remove only its child with deleteDisk.
 
-| argument     | type                     | required | default          | description                         |
-| ------------ | ------------------------ | -------- | ---------------- | ----------------------------------- |
-| `vmName`     | string                   | yes      |                  | Name of the target virtual machine. |
-| `baseImage`  | string                   | yes      |                  |                                     |
-| `switchName` | string                   | yes      |                  |                                     |
-| `cpuCount`   | integer                  | no       | `2`              |                                     |
-| `memoryGb`   | integer                  | no       | `4`              |                                     |
-| `diskMode`   | `differencing` \| `copy` | no       | `"differencing"` |                                     |
+| argument             | type                                                      | required | default              | description                                                                                                                                                                                                          |
+| -------------------- | --------------------------------------------------------- | -------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vmName`             | string                                                    | yes      |                      | Name of the target virtual machine.                                                                                                                                                                                  |
+| `baseImage`          | string                                                    | yes      |                      |                                                                                                                                                                                                                      |
+| `switchName`         | string                                                    | yes      |                      |                                                                                                                                                                                                                      |
+| `cpuCount`           | integer                                                   | no       | `2`                  |                                                                                                                                                                                                                      |
+| `memoryGb`           | integer                                                   | no       | `4`                  |                                                                                                                                                                                                                      |
+| `diskMode`           | `differencing` \| `copy`                                  | no       | `"differencing"`     |                                                                                                                                                                                                                      |
+| `secureBootTemplate` | `MicrosoftWindows` \| `MicrosoftUEFICertificateAuthority` | no       | `"MicrosoftWindows"` | Whose boot loaders Secure Boot accepts. MicrosoftWindows (default) is for Windows; MicrosoftUEFICertificateAuthority is for Linux distributions with a Microsoft-signed boot loader. Secure Boot stays on with both. |
 
 #### `provisionWindows`
 
 Create, boot and configure a Windows guest in one run. Setup uses a random
 one-time administrator password, rotated to adminPassword and proven rejected
 before success; adminPassword is never written to a guest file or passed to a
-cmdlet in plain text. A failure before rotation removes the VM and its disk; if
-that cleanup fails, the one-time password may still work on that disk, so the
-disk must be deleted.
+cmdlet in plain text. A failure before the rotation is verified removes the VM
+and its disk; if that cleanup fails, the one-time password may still work on
+that disk, so the disk must be deleted.
 
 | argument     | type                     | required | default          | description                                                                                                                                                                                                                                                                                                                                          |
 | ------------ | ------------------------ | -------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -272,7 +274,41 @@ globalArguments:
 
 ## Caveats
 
-**Windows updates (2026.12.23.1).** Four methods patch the Hyper-V host.
+**Change notes (2026.12.26.1).**
+
+- **A scan-only run has its own result.** The `@jpisgeek/windows-updates` report
+  said `NOT clean` for a workflow that only scans, because no install ran. It
+  now says, for example, `scan only: 1 update pending`, and adds a pending
+  restart or a leftover install task or folder. If the last scan failed or its
+  record cannot be read, it says `scan only:
+  FAILED` and gives no count. The
+  report's JSON has two new fields, `scanOnly` and `result`. **JSON change:**
+  `clean` is `null` for a scan-only run (it was `false`), and `reasons` is
+  empty.
+- **A skipped step no longer counts as a step that failed.** The report leaves
+  out steps that the workflow skipped. A restart that was needed but skipped is
+  still not clean.
+- **`createVm` takes `secureBootTemplate`.** The default, `MicrosoftWindows`, is
+  what earlier versions always set. Set `MicrosoftUEFICertificateAuthority` for
+  a Linux image; see "Linux guests". `provisionWindows` refuses the argument.
+  The new value has unit tests only; it has not been run on a host.
+- **An unknown VM state is stored as `unrecognised-state`.** `discover` stored
+  whatever text the host reported.
+- **A cancel or a timeout while the request is sent is reported as one.** It
+  could be reported as `could not write the complete PowerShell
+  request`.
+- **`provisionWindows` errors say "before the administrator password's rotation
+  was verified".** They said "before the administrator password was rotated",
+  but the password can be changed before the check that proves it fails.
+
+**Linux guests.** `createVm` can start from a Linux disk image that is already
+on the host as a `.vhdx`, with
+`secureBootTemplate:
+MicrosoftUEFICertificateAuthority`. This model does not
+upload an image, attach a DVD or write a cloud-init seed, so the image must
+already hold its user, SSH key and network settings.
+
+**Windows updates (since 2026.12.23.1).** Four methods patch the Hyper-V host.
 **Approving an update accepts its license terms:** `updatesInstall` accepts the
 Microsoft license (EULA) of each update you approve that has one, and of no
 other update. Read `eulaAccepted` in the scan before you approve.
@@ -330,20 +366,22 @@ other update. Read `eulaAccepted` in the scan before you approve.
    so it waits until the boot time is newer than `sinceBootTime`, stays the same
    for `stableSec`, and no restart is pending.
 
-The `@jpisgeek/windows-updates` report says clean only in one state: exactly one
-install ran, its step succeeded and its record was read; every approved update
-was installed, none failed, installed with errors, was no longer offered, or was
-left unchecked or unknown, and the install task and folder were removed; a final
-scan after every change succeeded and lists no pending update at all (approved
-or not), no restart signal and no leftover; and when a restart ran or the
-install needed one, both the restart and the wait succeeded, and the wait ran
-after the restart from the boot time it recorded. These records decide it, and
-each one missing or unreadable counts against clean: the install record, the
-final scan, every restart record and every successful wait's record. The first
-scan only fills the "before" part of the report. The report lists each reason.
-When the approved updates are installed but other updates are still pending, it
-says so and is not clean. The update agent's restart signal is unknown over SSH;
-the report shows a line when it is. Host text in its Markdown is escaped.
+For a run that only scans, the `@jpisgeek/windows-updates` report gives a
+`scan only` result and no clean verdict. For every other run it says clean only
+in one state: exactly one install ran, its step succeeded and its record was
+read; every approved update was installed, none failed, installed with errors,
+was no longer offered, or was left unchecked or unknown, and the install task
+and folder were removed; a final scan after every change succeeded and lists no
+pending update at all (approved or not), no restart signal and no leftover; and
+when a restart ran or the install needed one, both the restart and the wait
+succeeded, and the wait ran after the restart from the boot time it recorded.
+These records decide it, and each one missing or unreadable counts against
+clean: the install record, the final scan, every restart record and every
+successful wait's record. The first scan only fills the "before" part of the
+report. The report lists each reason. When the approved updates are installed
+but other updates are still pending, it says so and is not clean. The update
+agent's restart signal is unknown over SSH; the report shows a line when it is.
+Host text in its Markdown is escaped.
 
 **What the report stores.** Swamp keeps the report's Markdown and JSON with the
 workflow run, in the repository's Swamp datastore, where `swamp report get`
@@ -684,11 +722,11 @@ logs as able to hold any script you run.
 - **The one-time password is on the guest disk.** Unattended Windows setup reads
   it from the answer file, and deleting that file does not erase its bytes. Once
   `provisionWindows` succeeds it is useless: rotated away and proven rejected.
-  If setup fails before rotation, the method removes the VM and its disk. **If
-  that cleanup also fails**, the failure message says the disk was left, or the
-  VM was turned off or left running, and that disk may still hold a working
-  administrator password. Delete the VM and its `system.vhdx` before anything
-  else can read the disk.
+  If setup fails before the rotation is verified, the method removes the VM and
+  its disk. **If that cleanup also fails**, the failure message says the disk
+  was left, or the VM was turned off or left running, and that disk may still
+  hold a working administrator password. Delete the VM and its `system.vhdx`
+  before anything else can read the disk.
 - Output stored with `guestExec`'s opt-in `storeOutput` can hold secrets or
   personal data the script read.
 - Resource IDs and tags expose the login user, host address and VM, switch,

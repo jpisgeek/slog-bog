@@ -5,6 +5,10 @@
  * It reads only the records this run's hyperv steps wrote. The first
  * updatesScan is "before", the last one is "after". An update counts as left
  * when the same {updateId, revision} that was approved is still pending after.
+ *
+ * A run that only scanned gets its own result ("scan only: 1 update
+ * pending"), not a clean verdict: nothing was installed, so there is nothing
+ * to call clean or not clean.
  */
 import { z } from "npm:zod@4";
 import {
@@ -148,6 +152,31 @@ export type CleanInput = RunFacts & {
   boot: Boot | null;
 };
 
+/** Any restart signal of a scan; the agent's null (unknown) is not one. */
+function restartSignalled(a: Scan): boolean {
+  const d = a.restartPendingDetail;
+  return a.restartPending || d.componentServicing || d.windowsUpdate ||
+    d.updateAgent === true || d.restartRequested;
+}
+
+/**
+ * The result of a run that only scanned, from its last scan. Null means that
+ * scan failed or its record is missing or unreadable: the text says so and
+ * never gives a count.
+ */
+export function scanOnlyResult(scan: Scan | null): string {
+  if (scan === null) return "scan only: FAILED, no scan result was read";
+  const n = scan.updates.length;
+  if (scan.pendingCount !== n || scan.approvable.length !== n) {
+    return "scan only: FAILED, the scan record disagrees with itself";
+  }
+  return [
+    `scan only: ${n === 0 ? "no" : n} update${n === 1 ? "" : "s"} pending`,
+    ...(restartSignalled(scan) ? ["a restart is pending"] : []),
+    ...(scan.leftovers.length ? ["an install task or folder is left"] : []),
+  ].join(", ");
+}
+
 /**
  * Decide whether the run is clean, and say why not. Clean is the one full
  * good state: exactly one install, read; every approved update installed
@@ -208,11 +237,7 @@ export function judgeClean(
     if (a.pendingCount !== a.updates.length || a.approvable.length) {
       why.push("the final scan record disagrees with itself");
     }
-    const d = a.restartPendingDetail;
-    if (
-      a.restartPending || d.componentServicing || d.windowsUpdate ||
-      d.updateAgent === true || d.restartRequested
-    ) why.push("a restart is pending");
+    if (restartSignalled(a)) why.push("a restart is pending");
     if (a.leftovers.length) why.push("an install task or folder is left");
   }
   if (i.unreadableRecords > 0) {
@@ -265,6 +290,7 @@ export function summarise(
   restart: Restart | null,
   boot: Boot | null,
   facts: RunFacts,
+  scanOnly = false,
 ) {
   const names = new Map<string, { title: string; kbs: string[] }>();
   for (const s of [before, after]) {
@@ -283,7 +309,11 @@ export function summarise(
     ? approved.filter((r) => afterKeys.has(key(r)))
     : [];
   const approvedKeys = new Set(approved.map(key));
-  const verdict = judgeClean({ ...facts, install, after, restart, boot });
+  // A scan-only run is not judged: clean is null, and result says what the
+  // scan found.
+  const verdict = scanOnly
+    ? { clean: null, reasons: [] }
+    : judgeClean({ ...facts, install, after, restart, boot });
   // Proof that every approved pair installed, and nothing else went wrong
   // with the install: only then may the report say so.
   const installedKeys = new Set((install?.installed ?? []).map(key));
@@ -331,6 +361,12 @@ export function summarise(
       }
       : null,
     // The workflow's own assert decides; this repeats it for the reader.
+    scanOnly,
+    result: scanOnly
+      ? scanOnlyResult(before)
+      : verdict.clean
+      ? "clean"
+      : "NOT clean",
     clean: verdict.clean,
     reasons: verdict.reasons,
     approvedAllInstalled,
@@ -356,6 +392,19 @@ function lines(
 
 export function render(s: ReturnType<typeof summarise>): string {
   const out: string[] = ["# Windows updates\n"];
+  if (s.scanOnly) {
+    if (s.before) {
+      out.push(
+        `Scan: build ${mdText(s.before.osBuild)}, booted ${
+          mdText(s.before.lastBootTime)
+        }.\n`,
+      );
+      out.push(lines("Pending", s.before.pending));
+      if (s.before.updateAgentUnknown) out.push(AGENT_UNKNOWN);
+    }
+    out.push(`Result: ${s.result}.\n`);
+    return out.join("\n");
+  }
   if (!s.before) {
     out.push("Before: no successful scan before the install was read.\n");
   }
@@ -419,7 +468,7 @@ export function render(s: ReturnType<typeof summarise>): string {
       );
     }
   }
-  out.push(`Result: ${s.clean ? "clean" : "NOT clean"}.\n`);
+  out.push(`Result: ${s.result}.\n`);
   if (!s.clean) {
     out.push(
       "Not clean because:\n\n" +
@@ -439,7 +488,12 @@ export const report = {
     ctx.signal?.throwIfAborted();
     // One host per report: the model of the install step, or of the first
     // scan. Steps of any other model in the same run are left out.
-    const ours = ctx.stepExecutions.filter((s) => String(s.modelType) === TYPE);
+    // A skipped step did not run, so it is no install, restart or scan. What
+    // a missing step means is still judged: a needed restart that was skipped
+    // is not clean.
+    const ours = ctx.stepExecutions.filter((s) =>
+      String(s.modelType) === TYPE && s.status !== "skipped"
+    );
     const anchor = ours.find((s) => s.methodName === "updatesInstall") ??
       ours.find((s) => s.methodName === "updatesScan");
     const mine = ours.filter((s) => s.modelId === anchor?.modelId);
@@ -453,9 +507,15 @@ export const report = {
     const scanAt = mine.map((s, i) => ({ s, i })).filter(({ s }) =>
       s.methodName === "updatesScan"
     );
-    const beforeStep = scanAt.find(({ s, i }) =>
-      ok(s) && (installAt < 0 || i < installAt)
-    );
+    // Only scans ran: the last one is the result, and an earlier scan never
+    // stands in for it when it failed.
+    const scanOnly = scanAt.length > 0 &&
+      !mine.some((s) =>
+        ["updatesInstall", "restartHost", "waitHost"].includes(s.methodName)
+      );
+    const beforeStep = scanOnly
+      ? scanAt.slice(-1).find(({ s }) => ok(s))
+      : scanAt.find(({ s, i }) => ok(s) && (installAt < 0 || i < installAt));
     // "After" is the final scan of the run, and only if it succeeded: an
     // earlier scan never stands in for a final scan that failed.
     // It must also come after every install, restart and wait step.
@@ -514,7 +574,15 @@ export const report = {
       .length;
     const restart = restarts.at(-1) ?? null;
     const boot = boots.at(-1) ?? null;
-    const summary = summarise(before, install, after, restart, boot, facts);
+    const summary = summarise(
+      before,
+      install,
+      after,
+      restart,
+      boot,
+      facts,
+      scanOnly,
+    );
     const markdown = render(summary) +
       (installs > 1
         ? "\nThis run has more than one install on this host; it is not judged.\n"

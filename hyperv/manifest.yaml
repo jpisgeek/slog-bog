@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@jpisgeek/hyperv"
-version: 2026.12.23.1
+version: 2026.12.26.1
 license: MIT
 description: >
   Read a Hyper-V host over SSH and act on its VMs. Collection is read-only:

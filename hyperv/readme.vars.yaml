@@ -18,7 +18,41 @@ example: |
     port: 22
     timeoutSec: 30
 caveats: |
-  **Windows updates (2026.12.23.1).** Four methods patch the Hyper-V host.
+  **Change notes (2026.12.26.1).**
+
+  - **A scan-only run has its own result.** The `@jpisgeek/windows-updates`
+    report said `NOT clean` for a workflow that only scans, because no
+    install ran. It now says, for example, `scan only: 1 update pending`,
+    and adds a pending restart or a leftover install task or folder. If the
+    last scan failed or its record cannot be read, it says `scan only:
+    FAILED` and gives no count. The report's JSON has two new fields,
+    `scanOnly` and `result`. **JSON change:** `clean` is `null` for a
+    scan-only run (it was `false`), and `reasons` is empty.
+  - **A skipped step no longer counts as a step that failed.** The report
+    leaves out steps that the workflow skipped. A restart that was needed
+    but skipped is still not clean.
+  - **`createVm` takes `secureBootTemplate`.** The default,
+    `MicrosoftWindows`, is what earlier versions always set. Set
+    `MicrosoftUEFICertificateAuthority` for a Linux image; see "Linux
+    guests". `provisionWindows` refuses the argument. The new value has unit
+    tests only; it has not been run on a host.
+  - **An unknown VM state is stored as `unrecognised-state`.** `discover`
+    stored whatever text the host reported.
+  - **A cancel or a timeout while the request is sent is reported as one.**
+    It could be reported as `could not write the complete PowerShell
+    request`.
+  - **`provisionWindows` errors say "before the administrator password's
+    rotation was verified".** They said "before the administrator password
+    was rotated", but the password can be changed before the check that
+    proves it fails.
+
+  **Linux guests.** `createVm` can start from a Linux disk image that is
+  already on the host as a `.vhdx`, with `secureBootTemplate:
+  MicrosoftUEFICertificateAuthority`. This model does not upload an image,
+  attach a DVD or write a cloud-init seed, so the image must already hold
+  its user, SSH key and network settings.
+
+  **Windows updates (since 2026.12.23.1).** Four methods patch the Hyper-V host.
   **Approving an update accepts its license terms:** `updatesInstall`
   accepts the Microsoft license (EULA) of each update you approve that has
   one, and of no other update. Read `eulaAccepted` in the scan before you
@@ -81,7 +115,9 @@ caveats: |
      time, so it waits until the boot time is newer than `sinceBootTime`,
      stays the same for `stableSec`, and no restart is pending.
 
-  The `@jpisgeek/windows-updates` report says clean only in one state:
+  For a run that only scans, the `@jpisgeek/windows-updates` report gives a
+  `scan only` result and no clean verdict. For every other run it says clean
+  only in one state:
   exactly one install ran, its step succeeded and its record was read; every approved update
   was installed, none failed, installed with errors, was no longer
   offered, or was left unchecked or unknown, and the install task and folder were removed; a final scan after
@@ -458,7 +494,7 @@ security: |
   - **The one-time password is on the guest disk.** Unattended Windows setup
     reads it from the answer file, and deleting that file does not erase its
     bytes. Once `provisionWindows` succeeds it is useless: rotated away and
-    proven rejected. If setup fails before rotation, the method removes the
+    proven rejected. If setup fails before the rotation is verified, the method removes the
     VM and its disk. **If that cleanup also fails**, the failure message says
     the disk was left, or the VM was turned off or left running, and that
     disk may still hold a working administrator password. Delete the VM and its

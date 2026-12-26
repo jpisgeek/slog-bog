@@ -979,3 +979,103 @@ Deno.test("an install record whose lists disagree with its items is unreadable, 
     assert(j.reasons.includes("the install record is missing or unreadable"));
   }
 });
+
+Deno.test("a scan-only run gets its own result, never a clean verdict", async () => {
+  const good = (n: number) =>
+    scan([upd(A, 1, "KB1"), upd(B, 1, "KB2")].slice(0, n), "26100.1");
+  const one = step("updatesScan", "updateScan", good(1));
+  const cases: [Parameters<typeof run>[0], string][] = [
+    [[one], "scan only: 1 update pending"],
+    [
+      [step("updatesScan", "updateScan", good(0))],
+      "scan only: no updates pending",
+    ],
+    [
+      [step("updatesScan", "updateScan", {
+        ...good(2),
+        restartPending: true,
+        leftovers: [{ kind: "task", name: "swamp-wu-x", state: "Ready" }],
+      })],
+      "scan only: 2 updates pending, a restart is pending, an install task or folder is left",
+    ],
+    // The last scan decides; an earlier good one never stands in for it.
+    [
+      [one, { ...one, status: "failed" }],
+      "scan only: FAILED, no scan result was read",
+    ],
+    [
+      [step("updatesScan", "updateScan", { nope: 1 })],
+      "scan only: FAILED, no scan result was read",
+    ],
+    [
+      [step("updatesScan", "updateScan", { ...good(1), pendingCount: 0 })],
+      "scan only: FAILED, the scan record disagrees with itself",
+    ],
+  ];
+  for (const [steps, result] of cases) {
+    const out = await run(steps);
+    // deno-lint-ignore no-explicit-any
+    const j = out.json as any;
+    assertEquals([j.scanOnly, j.result, j.clean, j.reasons], [
+      true,
+      result,
+      null,
+      [],
+    ]);
+    assertStringIncludes(out.markdown, `Result: ${result}.`);
+    assertFalse(out.markdown.includes("clean"));
+    assertFalse(out.markdown.includes("Installed"));
+  }
+});
+
+Deno.test("skipped steps did not run: a scan stays scan-only, a skipped needed restart is not clean", async () => {
+  const first = step("updatesScan", "updateScan", scan([], "26100.1"));
+  const skipped = (method: string) => ({
+    ...step(method, "none", {}),
+    status: "skipped",
+    dataHandles: [],
+  });
+  const nothing = await run([
+    first,
+    skipped("updatesInstall"),
+    skipped("restartHost"),
+    skipped("waitHost"),
+    skipped("updatesScan"),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  assertEquals((nothing.json as any).result, "scan only: no updates pending");
+
+  const installed = (rebootRequired: boolean) =>
+    run([
+      first,
+      step("updatesInstall", "updateInstall", {
+        ...install,
+        approved: [{ updateId: A, revision: 1 }],
+        failed: [],
+        notOffered: [],
+        rebootRequired,
+      }),
+      skipped("restartHost"),
+      skipped("waitHost"),
+      step("updatesScan", "updateScan", scan([], "26100.2")),
+    ]);
+  // deno-lint-ignore no-explicit-any
+  assertEquals(((await installed(false)).json as any).result, "clean");
+  // deno-lint-ignore no-explicit-any
+  const needed = (await installed(true)).json as any;
+  assertEquals([needed.clean, needed.reasons], [false, [
+    "the install needs a restart and none completed",
+  ]]);
+});
+
+Deno.test("a restart or a wait without an install is judged, not scan-only", async () => {
+  for (const method of ["restartHost", "waitHost"]) {
+    const out = await run([
+      step("updatesScan", "updateScan", scan([], "26100.1")),
+      step(method, "none", {}),
+    ]);
+    // deno-lint-ignore no-explicit-any
+    const j = out.json as any;
+    assertEquals([j.scanOnly, j.clean, j.result], [false, false, "NOT clean"]);
+  }
+});

@@ -1809,3 +1809,68 @@ Deno.test("claims: discover is read-only, and deleteDisks is off by default", as
     false,
   );
 });
+
+Deno.test("discover stores a state Hyper-V does not define as unrecognised-state", async () => {
+  const real = Deno.Command;
+  const vm = (Name: string, State: string) => ({
+    Name,
+    State,
+    Status: "Operating normally",
+    Generation: 2,
+    ProcessorCount: 2,
+    MemoryAssigned: 0,
+    Uptime: null,
+  });
+  const reply = {
+    host: {
+      Name: "HV",
+      LogicalProcessorCount: 4,
+      MemoryCapacity: 1024,
+      VirtualMachinePath: "C:\\vm",
+    },
+    vms: [vm("a", "Healthy"), vm("b", "Running")],
+    switches: [],
+  };
+  // deno-lint-ignore no-explicit-any
+  (Deno as any).Command = class {
+    spawn() {
+      return {
+        stdout: new Blob([JSON.stringify(reply)]).stream(),
+        stderr: new Blob([]).stream(),
+        status: Promise.resolve({ code: 0, success: true, signal: null }),
+        stdin: new WritableStream<Uint8Array>(),
+        kill() {},
+      };
+    }
+  };
+  const states: unknown[] = [];
+  try {
+    // deno-lint-ignore no-explicit-any
+    await (model.methods.discover.execute as any)({}, {
+      globalArgs: {
+        host: "hv.example",
+        user: "admin",
+        port: 22,
+        timeoutSec: 30,
+      },
+      signal: new AbortController().signal,
+      logger: { info() {}, warning() {} },
+      writeResource: (
+        spec: string,
+        _id: string,
+        data: { state?: string },
+        opts?: { tags?: { state?: string } },
+      ) => {
+        if (spec === "vm") states.push([data.state, opts?.tags?.state]);
+        return Promise.resolve({});
+      },
+    });
+  } finally {
+    // deno-lint-ignore no-explicit-any
+    (Deno as any).Command = real;
+  }
+  assertEquals(states, [
+    ["unrecognised-state", "unrecognised-state"],
+    ["Running", "Running"],
+  ]);
+});

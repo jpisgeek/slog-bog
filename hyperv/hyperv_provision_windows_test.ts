@@ -19,6 +19,7 @@ import {
   AdminPassword,
   AUTH_FAILURE_CAP,
   CreateBareVmArgsSchema,
+  createVmRequest,
   DONE_MARKER,
   encodeCommand,
   encodeUnattendPassword,
@@ -746,4 +747,36 @@ Deno.test("a replacement that makes the password again drops the whole output", 
   );
   assert(guard > script.indexOf("$output = $buffer.ToString()"));
   assert(guard < script.indexOf("ConvertTo-Json -Compress", guard));
+});
+
+Deno.test("createVm sets the Secure Boot template it is given; provisionWindows takes none", () => {
+  const { guest: _g, ...bare } = ARGS;
+  const template = (extra: Record<string, unknown>) =>
+    // deno-lint-ignore no-explicit-any
+    (createVmRequest({ ...bare, ...extra }).data as any).secureBootTemplate;
+  assertEquals(template({}), "MicrosoftWindows");
+  const linux = "MicrosoftUEFICertificateAuthority";
+  assertEquals(template({ secureBootTemplate: linux }), linux);
+  assertFalse(
+    CreateBareVmArgsSchema.safeParse({ ...bare, secureBootTemplate: "Off" })
+      .success,
+  );
+  const line =
+    "Set-VMFirmware -VM $vm -EnableSecureBoot On -SecureBootTemplate $Data.secureBootTemplate";
+  assertStringIncludes(createVmRequest(bare).script, line);
+  const request = provisionWindowsRequest(
+    ARGS,
+    oneTimePassword(),
+    "0".repeat(32),
+  );
+  assertStringIncludes(request.script, line);
+  assertEquals(
+    // deno-lint-ignore no-explicit-any
+    (request.data as any).secureBootTemplate,
+    "MicrosoftWindows",
+  );
+  assertFalse(
+    ProvisionWindowsArgsSchema.safeParse({ ...ARGS, secureBootTemplate: linux })
+      .success,
+  );
 });

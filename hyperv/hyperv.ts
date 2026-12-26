@@ -498,6 +498,12 @@ export const CreateVmArgsSchema = VmNameArgs.extend({
   ]).optional(),
 });
 
+/** Hyper-V's Secure Boot templates for a Windows and for a Linux guest. */
+export const SECURE_BOOT_TEMPLATES = [
+  "MicrosoftWindows",
+  "MicrosoftUEFICertificateAuthority",
+] as const;
+
 /**
  * Arguments for the createVm method: a bare VM and nothing else.
  *
@@ -512,6 +518,13 @@ export const CreateBareVmArgsSchema = CreateVmArgsSchema.omit({ guest: true })
     // setup here would otherwise get an unconfigured VM and no error.
     guest: z.never({ error: "guest setup moved to provisionWindows" })
       .optional(),
+    secureBootTemplate: z.enum(SECURE_BOOT_TEMPLATES)
+      .default("MicrosoftWindows").describe(
+        "Whose boot loaders Secure Boot accepts. MicrosoftWindows (default) " +
+          "is for Windows; MicrosoftUEFICertificateAuthority is for Linux " +
+          "distributions with a Microsoft-signed boot loader. Secure Boot " +
+          "stays on with both.",
+      ),
   });
 
 /** The Windows guest that provisionWindows sets up. */
@@ -535,6 +548,10 @@ export const WindowsGuest = z.discriminatedUnion("os", [
 /** Arguments for provisioning a Windows guest in one run. */
 export const ProvisionWindowsArgsSchema = CreateBareVmArgsSchema.extend({
   guest: WindowsGuest,
+  // Refused rather than ignored: a Windows guest has one right template.
+  secureBootTemplate: z.never({
+    error: "provisionWindows always uses the MicrosoftWindows template",
+  }).optional(),
   timeoutSec: z.number().int().min(300).max(1800).default(1200).describe(
     "Seconds for first boot, setup, rotation and the setup-complete " +
       "check. Creating the VM and cleaning up after a failure get 300 more, " +
@@ -1048,11 +1065,15 @@ export async function runPowerShell(
   // false, and for a mutation it would throw away the proof that it succeeded.
   //
   // A failed stream read or a failed wait also means the response is not
-  // whole, so our abort is checked for those too before either is reported.
+  // whole, and a failed stdin write means the host never got the whole
+  // request, so our abort is checked for those too before any is reported.
   const status = statusRes.status === "fulfilled" ? statusRes.value : null;
   const readFailed = stdoutRes.status === "rejected" ||
     stderrRes.status === "rejected";
-  if (readFailed || status === null || status.code !== 0) {
+  const inputWritten = inputRes.status === "fulfilled" && inputRes.value;
+  if (
+    readFailed || !inputWritten || status === null || status.code !== 0
+  ) {
     if (signal.aborted) {
       throw new Error("cancelled before the remote command completed");
     }
@@ -1067,7 +1088,6 @@ export async function runPowerShell(
   if (stdoutRes.status === "rejected") throw stdoutRes.reason;
   if (stderrRes.status === "rejected") throw stderrRes.reason;
   if (status === null) throw new Error("waiting for ssh to exit failed");
-  const inputWritten = inputRes.status === "fulfilled" && inputRes.value;
   const stdoutRaw = stdoutRes.value;
   const stderrRaw = stderrRes.value;
   const stdout = new TextDecoder().decode(stdoutRaw).trim();
@@ -1539,8 +1559,7 @@ export const DiskDeleteEnvelope = z.object({
  * The states Hyper-V reports. Remote strings are interpolated into logs and
  * errors, so the set they can come from is closed rather than "whatever the
  * host said" -- an unrecognised value is rendered as a fixed token instead of
- * echoed. Collection still stores the raw string; this governs what is
- * allowed to reach a message.
+ * echoed. This governs messages, tags and the state that discover stores.
  */
 export const KNOWN_VM_STATES = new Set([
   "Other",
@@ -1817,17 +1836,18 @@ $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
         await resourceId(targetKey(g), "vm", v.Name),
         {
           name: v.Name,
-          state: v.State,
+          // One odd VM must not hide the rest of the inventory, so a state
+          // Hyper-V does not define is stored as "unrecognised-state".
+          state: safeState(v.State),
           status: v.Status,
           generation: v.Generation,
           cpuCount: v.ProcessorCount,
           memoryAssignedBytes: v.MemoryAssigned,
           uptimeSeconds: up ? up.TotalSeconds : null,
         },
-        // The tag gets the screened form. A tag is a queryable index, and
+        // The tag gets the same screened form. A tag is a queryable index, and
         // RemoteText does not carry SafeName's wildcard refusal, so a state of
         // "*" or one full of glob metacharacters would otherwise land in it.
-        // The raw string is still stored in the attribute above.
         { tags: { state: safeState(v.State) } },
       ),
     );
@@ -2932,7 +2952,7 @@ try {
     } finally { Dismount-VHD -Path $diskPath }
   }
   $vm = New-VM -Name $name -Path $root -Generation 2 -VHDPath $diskPath -SwitchName $Data.switchName -MemoryStartupBytes ($Data.memoryGb * 1GB)
-  Set-VMFirmware -VM $vm -EnableSecureBoot On -SecureBootTemplate MicrosoftWindows
+  Set-VMFirmware -VM $vm -EnableSecureBoot On -SecureBootTemplate $Data.secureBootTemplate
   Set-VMMemory -VM $vm -DynamicMemoryEnabled $false
   Set-VMProcessor -VM $vm -Count $Data.cpuCount
   Enable-VMIntegrationService -VM $vm -Name 'Guest Service Interface'
@@ -3040,8 +3060,9 @@ export function provisionUnresolvedMessage(e: unknown): string {
       "created nothing, so do not delete that VM for this reason.";
   }
   return `${msg}. If this run created the VM (it did not exist before), ` +
-    "provisioning may have stopped before the administrator password was " +
-    `rotated, and the one-time password may still be valid. ${REMEDY}`;
+    "provisioning may have stopped before the administrator password's " +
+    "rotation was verified, and the one-time password may still be valid. " +
+    REMEDY;
 }
 
 /** The cap on failed one-time-password logons, well below any lockout threshold. */
@@ -3239,6 +3260,7 @@ export function provisionWindowsRequest(
   return {
     data: {
       ...vm,
+      secureBootTemplate: "MicrosoftWindows",
       unattend: renderUnattend({ ...guest, adminPassword: oneTime }),
       setupComplete: renderSetupComplete(guest, run),
       timeoutSec,
@@ -3283,11 +3305,12 @@ export function provisionFailureMessage(
   }
   if (cleanup === "removed") {
     return `provisionWindows failed while ${at}, before the administrator ` +
-      `password was rotated. The VM and its disk were removed.`;
+      `password's rotation was verified. The VM and its disk were removed.`;
   }
   if (cleanup === "disk-left") {
     return `provisionWindows failed while ${at}, before the administrator ` +
-      `password was rotated. The VM was removed, but a virtual disk in its ` +
+      `password's rotation was verified. The VM was removed, but a virtual ` +
+      `disk in its ` +
       `folder could not be. Delete that VM's system.vhdx and any .avhdx ` +
       `beside it: the one-time password set during setup may still be ` +
       `valid on that disk.`;
@@ -3296,7 +3319,7 @@ export function provisionFailureMessage(
     ? "The VM was turned off but could not be removed."
     : "The VM could not be turned off or removed.";
   return `provisionWindows failed while ${at}, before the administrator ` +
-    `password was rotated. ${state} ${REMEDY}`;
+    `password's rotation was verified. ${state} ${REMEDY}`;
 }
 
 async function provisionWindows(
@@ -5788,7 +5811,7 @@ export function logged<A>(
  */
 export const model = {
   type: "@jpisgeek/hyperv",
-  version: "2026.12.23.1",
+  version: "2026.12.26.1",
   globalArguments: GlobalArgsSchema,
   /**
    * Swamp runs these before the methods named in appliesTo. Checks receive
@@ -5815,8 +5838,8 @@ export const model = {
    * 2026.12.04.1 caps timeoutSec at 3600; 2026.11.25.1 accepted any positive
    * integer. A larger stored number is clamped to 3600, the most any SSH call
    * may now take. Anything else, including a value that is not a plain number,
-   * is left exactly as it was. 2026.12.12.1 and 2026.12.23.1 change no
-   * stored argument.
+   * is left exactly as it was. Later versions change no stored
+   * argument.
    */
   upgrades: [
     {
@@ -5840,6 +5863,14 @@ export const model = {
       toVersion: "2026.12.23.1",
       description: "No argument changes; the release adds Windows update " +
         "and host restart methods",
+      upgradeAttributes: (
+        old: Record<string, unknown>,
+      ): Record<string, unknown> => old,
+    },
+    {
+      toVersion: "2026.12.26.1",
+      description: "No stored argument changes; createVm gains " +
+        "secureBootTemplate",
       upgradeAttributes: (
         old: Record<string, unknown>,
       ): Record<string, unknown> => old,
@@ -5970,13 +6001,13 @@ export const model = {
     },
     createVm: {
       description:
-        "Create a stopped Generation 2 VM from a Windows image, with no guest setup. For a configured Windows guest use provisionWindows. For a differencing child, leave disks in place when deleting the VM, then remove only its child with deleteDisk.",
+        "Create a stopped Generation 2 VM from a prepared disk image, with no guest setup. Secure Boot is on; for a Linux image set secureBootTemplate. For a configured Windows guest use provisionWindows. For a differencing child, leave disks in place when deleting the VM, then remove only its child with deleteDisk.",
       arguments: CreateBareVmArgsSchema,
       execute: logged("createVm", createVm),
     },
     provisionWindows: {
       description:
-        "Create, boot and configure a Windows guest in one run. Setup uses a random one-time administrator password, rotated to adminPassword and proven rejected before success; adminPassword is never written to a guest file or passed to a cmdlet in plain text. A failure before rotation removes the VM and its disk; if that cleanup fails, the one-time password may still work on that disk, so the disk must be deleted.",
+        "Create, boot and configure a Windows guest in one run. Setup uses a random one-time administrator password, rotated to adminPassword and proven rejected before success; adminPassword is never written to a guest file or passed to a cmdlet in plain text. A failure before the rotation is verified removes the VM and its disk; if that cleanup fails, the one-time password may still work on that disk, so the disk must be deleted.",
       arguments: ProvisionWindowsArgsSchema,
       execute: logged("provisionWindows", provisionWindows),
     },
