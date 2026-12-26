@@ -78,6 +78,12 @@ any instance holds a slot. Windows updates are scanned and installed by
 `@jpisgeek/hyperv/updates`; the restart and the wait for a stable boot are here.
 See that type's page for the whole update procedure.
 
+**Fake-host proof of the restart guard.** `hyperv_restart_refusal_test.ts`
+checks that the restart script takes the install lock and the gate, then checks
+for work before it stops VMs or requests a restart. With fake SSH replies, the
+handlers report conflicts in either direction and write no resources. Only a
+real host can verify the named semaphore and mutex.
+
 **Network adapters.** `discover` records up to 128 adapters per VM, more than
 Hyper-V allows; a VM reported with more would fail the whole discovery. Each
 entry has a MAC address, switch name and the IPv4 addresses Hyper-V reports,

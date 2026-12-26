@@ -1,0 +1,239 @@
+/** Exercise both sides of the restart guard through the real handlers. */
+import {
+  assert,
+  assertEquals,
+  assertFalse,
+  assertRejects,
+} from "jsr:@std/assert@1.0.13";
+import { model } from "./hyperv.ts";
+import { HOST_WORK } from "./_lib/host_state.ts";
+
+type Json = Record<string, unknown>;
+type Case = {
+  method: keyof typeof model.methods;
+  args: Json;
+  before?: Json;
+  readBack?: boolean;
+};
+
+const LINUX_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV1K2ZLpIKGtS1ULVwlvdP1Q2kFqYn9+jfNIHVSzFJd fixture@example.invalid";
+
+const HOST_STATE = (lastBootTime: string): Json => ({
+  osBuild: "26100.1000",
+  lastBootTime,
+  restartPending: {
+    componentServicing: false,
+    windowsUpdate: false,
+    updateAgent: false,
+    restartRequested: false,
+  },
+});
+const BOOTMGR = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}";
+const BOOT_ORDER: Json = {
+  firmwareType: 2,
+  displayOrder: [BOOTMGR],
+  bootSequence: [],
+  error: null,
+};
+
+const work: Case[] = [
+  {
+    method: "createVm",
+    args: {
+      vmName: "vm1",
+      baseImage: "C:\\images\\ws.vhdx",
+      switchName: "lan",
+    },
+  },
+  {
+    method: "provisionLinux",
+    args: {
+      vmName: "vm1",
+      baseImage: "C:\\images\\linux.vhdx",
+      switchName: "lan",
+      diskMode: "copy",
+      secureBoot: "off",
+      nestedVirtualization: true,
+      guest: { hostname: "vm1", user: "ops", authorizedKeys: [LINUX_KEY] },
+    },
+  },
+  {
+    method: "delete",
+    args: { vmName: "vm1", confirmName: "vm1" },
+    before: { state: "Off" },
+  },
+  {
+    method: "resizeDisk",
+    args: {
+      vmName: "vm1",
+      confirmName: "vm1",
+      diskPath: "C:\\vm1.vhdx",
+      sizeGb: 8,
+      confirmGrow: true,
+    },
+    before: {
+      vmName: "vm1",
+      diskPath: "C:\\vm1.vhdx",
+      fileId: "A".repeat(48),
+      sizeBytes: 2 ** 32,
+      vhdType: "Dynamic",
+    },
+    readBack: true,
+  },
+  {
+    method: "attachIso",
+    args: {
+      vmName: "vm1",
+      confirmName: "vm1",
+      isoPath: "C:\\VMs\\setup.iso",
+      isoSha256: "a".repeat(64),
+      bootFirst: true,
+    },
+    before: { vmId: "vm-id", driveId: "", path: "", firstBoot: false },
+    readBack: true,
+  },
+  {
+    method: "buildWindowsImage",
+    args: {
+      isoPath: "C:\\iso\\ws.iso",
+      edition: "Windows Server 2025 Standard",
+      outputPath: "C:\\images\\ws.vhdx",
+    },
+  },
+  {
+    method: "deleteDisk",
+    args: {
+      path: "C:\\VMs\\vm1\\child.avhdx",
+      confirmPath: "C:\\VMs\\vm1\\child.avhdx",
+    },
+  },
+  {
+    method: "uploadImage",
+    args: {
+      destPath: "C:\\VMs\\cloud.vhdx",
+      sha256:
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    },
+  },
+];
+
+// Count every spawn, including unexpected calls whose errors a handler catches.
+async function refuse(c: Case, marker: string, reason: string) {
+  const calls: string[] = [];
+  const scripts: string[] = [];
+  const failure = c.before ? 1 : 0;
+  class FakeCommand {
+    constructor(private cmd: string) {}
+    spawn() {
+      const index = calls.push(this.cmd) - 1;
+      const failed = index === failure;
+      const chunks: Uint8Array[] = [];
+      return {
+        stdout: new Blob([failed ? "" : JSON.stringify(c.before ?? {})])
+          .stream(),
+        stderr: new Blob([failed ? `REMOTE-BEGIN ${marker} REMOTE-END` : ""])
+          .stream(),
+        status: Promise.resolve({
+          code: failed ? 1 : 0,
+          success: !failed,
+          signal: null,
+        }),
+        stdin: new WritableStream<Uint8Array>({
+          write(chunk) {
+            chunks.push(chunk);
+          },
+          close() {
+            const text = new TextDecoder().decode(
+              Uint8Array.from(chunks.flatMap((chunk) => [...chunk])),
+            );
+            scripts[index] = JSON.parse(text).script;
+          },
+        }),
+        kill() {},
+      };
+    }
+  }
+  const silent = () => {};
+  let writes = 0;
+  const ctx = {
+    globalArgs: { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 },
+    signal: new AbortController().signal,
+    logger: { info: silent, warning: silent, debug: silent, error: silent },
+    writeResource: (spec: string, id: string) => {
+      writes++;
+      return Promise.resolve({ spec, id });
+    },
+    readResource: () => Promise.resolve(undefined),
+  };
+  const fixture = c.method === "uploadImage"
+    ? await Deno.makeTempFile({ suffix: ".vhdx" })
+    : undefined;
+  const real = Deno.Command;
+  try {
+    if (fixture) await Deno.writeTextFile(fixture, "abc");
+    Deno.Command = FakeCommand as unknown as typeof Deno.Command;
+    const def = model.methods[c.method];
+    const args = def.arguments.parse(
+      fixture ? { ...c.args, localPath: fixture } : c.args,
+    );
+    const error = await assertRejects(
+      () => def.execute(args as never, ctx as never),
+      Error,
+      reason,
+    );
+    assertFalse(error.message.includes("REMOTE-"));
+    assertEquals(writes, 0);
+    assertEquals(calls, Array(failure + 1 + (c.readBack ? 1 : 0)).fill("ssh"));
+    if (c.readBack) assertEquals(scripts[failure + 1], scripts[0]);
+    return { script: scripts[failure], message: error.message };
+  } finally {
+    Deno.Command = real;
+    if (fixture) await Deno.remove(fixture);
+  }
+}
+
+for (const reason of ["vm-work-running", "restart-running"]) {
+  Deno.test(`restartHost refuses ${reason} after a clean preflight`, async () => {
+    const { script, message } = await refuse(
+      {
+        method: "restartHost",
+        args: { shutdownVms: [] },
+        before: {
+          host: HOST_STATE("2026-12-23T10:00:00.0000000Z"),
+          bootOrder: BOOT_ORDER,
+          vms: [],
+          installRunning: false,
+        },
+      },
+      `hyperv-updates:${reason}`,
+      reason,
+    );
+    assertEquals(
+      message,
+      `powershell over ssh failed (exit 1): ${reason}. Run updatesScan to see whether a restart is pending.`,
+    );
+    const commands = script.replace(/^\s*#.*$/gm, "");
+    const lock = commands.indexOf("$installLock = Enter-InstallLock");
+    const gate = commands.indexOf("$restartGate = Enter-RestartGate");
+    const check = commands.indexOf(
+      'if (Test-HostWorkRunning) { throw "hyperv-updates:vm-work-running" }',
+    );
+    assert(lock >= 0 && gate > lock && check > gate);
+    assert(commands.search(/\bStop-VM\b/i) > check);
+    assert(commands.search(/\bshutdown\.exe\b/i) > check);
+  });
+}
+
+for (const c of work) {
+  Deno.test(`${c.method} refuses while a restart holds the gate`, async () => {
+    const { script } = await refuse(
+      c,
+      "hyperv-host:restart-running",
+      "host-restart-running",
+    );
+    assert(
+      script.startsWith(HOST_WORK + "$hostWork = Enter-HostWork\ntry {\n"),
+    );
+  });
+}
