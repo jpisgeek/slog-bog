@@ -435,6 +435,67 @@ export const DELETE_REFUSALS = [
 ] as const;
 
 /**
+ * The fixed refusal texts the scripts throw (`throw '<text>'`). A remote
+ * failure that holds one of them is reported by its code (the text in lower
+ * case, words joined by "-"), never as "unclassified" and never with other
+ * remote text. A test keeps this list equal to the scripts' throws.
+ */
+export const FIXED_REFUSALS = [
+  "CPU count read-back differs",
+  "Cannot inspect Hyper-V commands",
+  "EFI partition has no drive letter",
+  "ISO has no drive letter",
+  "Secure Boot read-back differs",
+  "Secure Boot template read-back differs",
+  "VM already exists",
+  "VM folder already exists",
+  "VM must be Off",
+  "VM must have no checkpoints",
+  "VM name is not a safe directory component",
+  "VM volume free space unreadable",
+  "access list not as set",
+  "automatic checkpoints read-back differs",
+  "automatic stop action read-back differs",
+  "base disk refused",
+  "base image is missing",
+  "bcdboot failed",
+  "boot order read-back differs",
+  "case sensitivity unreadable",
+  "copied system disk has a parent disk",
+  "copy mode needs a base image without a parent disk",
+  "disk chain is cyclic",
+  "disk chain too deep",
+  "disk chain unreadable",
+  "disk is attached",
+  "disk is missing",
+  "disk remains present",
+  "dynamic memory must be off",
+  "dynamic memory read-back differs",
+  "existing image does not match the request",
+  "expected exactly one Windows partition",
+  "expected exactly one volume for the VM path",
+  "file identity unreadable",
+  "image is attached",
+  "nested virtualization read-back differs",
+  "new VM has checkpoints",
+  "path is under a case-sensitive folder",
+  "seed volume got no drive letter",
+  "sshd configuration test failed",
+  "sshd effective settings unreadable",
+  "sshd service has arguments or another binary",
+  "sshd service missing",
+  "sshd still allows password sign-in",
+  "static memory read-back differs",
+  "switch does not exist",
+  "system disk drive not found",
+] as const;
+
+/** The code of a fixed refusal text. */
+export function refusalCode(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
+/**
  * Turn remote stderr into one of a fixed set of verdicts, and let nothing
  * else out.
  *
@@ -510,6 +571,10 @@ export function classifyRemote(stderr: string): string {
     ],
   ];
   for (const [re, code] of patterns) if (re.test(stderr)) return code;
+  // Any other fixed refusal of the scripts, by its code.
+  for (const text of FIXED_REFUSALS) {
+    if (stderr.includes(text)) return refusalCode(text);
+  }
   return stderr.trim() ? "unclassified" : "no-stderr";
 }
 

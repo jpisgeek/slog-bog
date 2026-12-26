@@ -685,6 +685,13 @@ typeCaveats:
     image or attach a DVD: copy the `.vhdx` to the host first (a `qcow2` cloud
     image converts with `qemu-img convert -O vhdx -o subformat=dynamic`).
 
+    **Guest address of a Linux VM.** `waitReady` reads the address from the
+    guest's Hyper-V data exchange (KVP) daemon. Ubuntu cloud images do not run
+    it by default: add `linux-cloud-tools-generic` to `guest.packages` (on
+    Fedora-family images, `hyperv-daemons`). Without it, use `addressFrom:
+    kvp-or-neighbor`, or look the guest up by its host name on your router or
+    DHCP server, which learns the name from the guest's DHCP request.
+
     **Windows guest (`provisionWindows`).** One run creates the VM, boots it,
     waits for first-boot setup, and sets the administrator password:
 

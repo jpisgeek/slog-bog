@@ -1198,6 +1198,7 @@ if ($name -match '[\\/:<>|"?*]' -or $name.EndsWith('.', [StringComparison]::Ordi
 $folder = Join-Path $root $name
 Assert-CaseInsensitivePath $folder
 Assert-CaseInsensitivePath $Data.baseImage
+if (-not (Test-Present $Data.baseImage)) { throw 'base image is missing' }
 if (Test-Present $folder) { throw 'VM folder already exists' }
 $diskPath = Join-Path $folder 'system.vhdx'
 $parentPath = $null
@@ -1680,6 +1681,7 @@ if ($name -match '[\\/:<>|"?*]' -or $name.EndsWith('.', [StringComparison]::Ordi
 $folder = Join-Path $root $name
 Assert-CaseInsensitivePath $folder
 Assert-CaseInsensitivePath $Data.baseImage
+if (-not (Test-Present $Data.baseImage)) { throw 'base image is missing' }
 if (Test-Present $folder) { throw 'VM folder already exists' }
 # A copy of a differencing disk still needs its parent, so delete would
 # refuse its disks (base-disk-in-chain). Copy mode takes a standalone disk only.
