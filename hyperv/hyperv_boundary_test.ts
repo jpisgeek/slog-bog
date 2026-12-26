@@ -1,5 +1,5 @@
 /**
- * Every reply that crosses the PowerShell boundary, in all 18 methods, is
+ * Every reply that crosses the PowerShell boundary, in all 19 methods, is
  * parsed whole against a closed schema before any field is read.
  *
  * These tests run each method's real handler with `Deno.Command` replaced by
@@ -116,6 +116,16 @@ const TASK_RESULT = {
 
 /** One successful run per method, listing every boundary reply in order. */
 const CASES: Case[] = [
+  {
+    method: "gpuState",
+    args: {},
+    replies: [{
+      partitionable: [],
+      hostDevices: [],
+      adapters: [],
+      vmDevices: [],
+    }],
+  },
   {
     method: "discover",
     args: {},
@@ -423,7 +433,7 @@ Deno.test("every method is covered by a boundary case", () => {
     new Set(CASES.map((c) => c.method)),
     new Set(Object.keys(model.methods)),
   );
-  assertEquals(CASES.length, 18);
+  assertEquals(CASES.length, 19);
 });
 
 /** The four globals, without timeoutSec for a method that has its own. */

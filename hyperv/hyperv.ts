@@ -1904,6 +1904,68 @@ export function assertUniqueIdentities(kind: string, ids: string[][]): void {
   }
 }
 
+const GpuIdentity = RemoteText(2048).refine((v) => v.trim().length > 0);
+// Hyper-V can report UInt64 values above Number.MAX_SAFE_INTEGER.
+const GpuTotal = z.string().regex(/^(0|[1-9][0-9]{0,19})$/)
+  .refine((v) => v.length < 20 || v <= "18446744073709551615").nullable();
+const GpuDevice = z.object({
+  InstanceId: GpuIdentity,
+  LocationPath: GpuIdentity,
+}).strict();
+
+export const GpuEnvelope = z.object({
+  partitionable: z.array(
+    z.object({
+      Name: GpuIdentity,
+      PartitionCount: z.number().int().nonnegative(),
+      ValidPartitionCounts: z.array(z.number().int().positive()).max(512),
+      TotalVRAM: GpuTotal,
+      TotalEncode: GpuTotal,
+      TotalDecode: GpuTotal,
+      TotalCompute: GpuTotal,
+    }).strict(),
+  ).max(512),
+  hostDevices: z.array(GpuDevice).max(512),
+  adapters: z.array(
+    z.object({
+      VMName: SafeName,
+      Id: GpuIdentity,
+      InstancePath: GpuIdentity.nullable(),
+    }).strict(),
+  ).max(2048),
+  vmDevices: z.array(GpuDevice.extend({ VMName: SafeName })).max(2048),
+}).strict();
+
+async function gpuState(_args: unknown, ctx: Ctx) {
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const raw = await runPowerShell(g, GPU_STATE_PS, ctx.signal);
+  const snapshot = parseRow(
+    GpuEnvelope,
+    oneEnvelope(raw, "gpuState"),
+    "gpuState envelope",
+  );
+  const { partitionable, hostDevices, adapters, vmDevices } = snapshot;
+  assertUniqueIdentities("GPU", partitionable.map((v) => [v.Name]));
+  assertUniqueIdentities(
+    "partition adapter",
+    adapters.map((v) => [v.VMName, v.Id]),
+  );
+  assertUniqueIdentities(
+    "DDA device",
+    [...hostDevices, ...vmDevices].map((v) => [v.LocationPath]),
+  );
+  const handle = await ctx.writeResource(
+    "gpu",
+    await resourceId(targetKey(g), "gpu"),
+    snapshot,
+  );
+  ctx.logger.info(
+    `hyper-v: ${partitionable.length} partitionable GPU(s), ${hostDevices.length} host device(s), ` +
+      `${adapters.length} partition adapter(s), ${vmDevices.length} VM device(s)`,
+  );
+  return [handle];
+}
+
 async function discover(_args: unknown, ctx: Ctx) {
   const g = GlobalArgsSchema.parse(ctx.globalArgs);
   const handles = [];
@@ -2162,6 +2224,54 @@ function Test-TextIn($a, $list) {
   return $false
 }
 `;
+
+// Load Hyper-V with a required read. Only an absent export skips a query.
+// Pass VM objects so names never become wildcard selectors.
+export const GPU_STATE_PS = `
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+${PsText}
+$vms = @(Get-VM)
+$commands = @(Get-Command -Module Hyper-V -Name 'Get-*' | Select-Object -ExpandProperty Name)
+function HasCommand($name) {
+  foreach ($command in $commands) {
+    if (Test-SameName $command $name) { return $true }
+  }
+  return $false
+}
+if (-not (HasCommand 'Get-VM')) { throw 'Cannot inspect Hyper-V commands' }
+function Total($value) {
+  if ($null -ne $value) { [string]$value }
+}
+[pscustomobject]@{
+  partitionable = @(if (HasCommand 'Get-VMHostPartitionableGpu') {
+    foreach ($gpu in @(Get-VMHostPartitionableGpu)) {
+      [pscustomobject]@{
+        Name=$gpu.Name
+        PartitionCount=$gpu.PartitionCount
+        ValidPartitionCounts=@($gpu.ValidPartitionCounts)
+        TotalVRAM=(Total $gpu.TotalVRAM)
+        TotalEncode=(Total $gpu.TotalEncode)
+        TotalDecode=(Total $gpu.TotalDecode)
+        TotalCompute=(Total $gpu.TotalCompute)
+      }
+    }
+  })
+  hostDevices = @(if (HasCommand 'Get-VMHostAssignableDevice') {
+    Get-VMHostAssignableDevice | Select-Object InstanceId,LocationPath
+  })
+  adapters = @(if (HasCommand 'Get-VMGpuPartitionAdapter') {
+    foreach ($vm in $vms) {
+      Get-VMGpuPartitionAdapter -VM $vm | Select-Object VMName,Id,InstancePath
+    }
+  })
+  vmDevices = @(if (HasCommand 'Get-VMAssignableDevice') {
+    foreach ($vm in $vms) {
+      Get-VMAssignableDevice -VM $vm | Select-Object VMName,InstanceId,LocationPath
+    }
+  })
+} | ConvertTo-Json -Depth 5 -Compress
+`.trim();
 
 /**
  * PowerShell that resolves a VM name to exactly one machine, or refuses.
@@ -6248,6 +6358,12 @@ export const model = {
   ],
 
   resources: {
+    gpu: {
+      description: "Host GPU partitions, VM adapters and assignable devices.",
+      schema: GpuEnvelope,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
     updateScan: {
       description: "Pending software updates and host restart facts, from " +
         "updatesScan.",
@@ -6404,6 +6520,14 @@ export const model = {
       description: "Remove one unattached disk after exact confirmation.",
       arguments: DeleteDiskArgsSchema,
       execute: logged("deleteDisk", deleteDisk),
+    },
+    gpuState: {
+      description:
+        "Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU devices. " +
+        "A missing Hyper-V command leaves its list empty, as does a query with no results. " +
+        "A command that fails stops the read. Capacity totals are decimal strings or null when unavailable.",
+      arguments: DiscoverArgsSchema,
+      execute: logged("gpuState", gpuState),
     },
     discover: {
       description: "Read-only sweep of the Hyper-V host, its VMs, and its " +

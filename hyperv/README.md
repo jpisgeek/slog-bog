@@ -202,6 +202,15 @@ Remove one unattached disk after exact confirmation.
 | `confirmPath`   | string  | yes      |         |             |
 | `allowBaseDisk` | boolean | no       | `false` |             |
 
+#### `gpuState`
+
+Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU
+devices. A missing Hyper-V command leaves its list empty, as does a query with
+no results. A command that fails stops the read. Capacity totals are decimal
+strings or null when unavailable.
+
+No arguments.
+
 #### `discover`
 
 Read-only sweep of the Hyper-V host, its VMs, and its virtual switches. Writes
@@ -281,6 +290,7 @@ disks in place and use deleteDisk on its child.
 
 | resource        | lifetime | fields                                                                                                                                                                                                                                                                   | description                                                                                               |
 | --------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `gpu`           | infinite | `partitionable`, `hostDevices`, `adapters`, `vmDevices`                                                                                                                                                                                                                  | Host GPU partitions, VM adapters and assignable devices.                                                  |
 | `updateScan`    | infinite | `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                                                                                   | Pending software updates and host restart facts, from updatesScan.                                        |
 | `updateInstall` | infinite | `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `unchecked`, `unknown`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete`                                  | Each approved update's outcome, from updatesInstall.                                                      |
 | `hostRestart`   | infinite | `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                                              | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
