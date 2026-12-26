@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/reachy-mini",
+  "version": "2026.12.26.1",
+  "reviewedAt": "2026-12-26T12:38:09Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "na",
+      "note": "Tests are outside the supplied published-file set."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:1638: a failed post-upload ledger write leaves an unowned audio file; documented operator decision."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:286: reply validation deliberately permits unchecked backend details."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:1638: an unowned upload needs manual cleanup after a ledger-write failure."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "issue",
+      "note": "reachy-mini/reachy_mini.ts:286: the documented partial reply check accepts unchecked backend fields."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The extension does not define a general CRUD interface."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": ""
+    }
+  ]
+}
