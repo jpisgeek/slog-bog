@@ -424,8 +424,10 @@ const ThumbnailScript = RESOLVE_ONE_VM_FROM_DATA + String.raw`
 if (-not (Test-SameText $vm.State.ToString() 'Running')) { throw 'VM must be running' }
 $ns = 'root\virtualization\v2'
 $service = @(Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemManagementService)
-# The realised settings use the VM ID. Checkpoint settings have their own IDs.
-$settings = @(Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemSettingData -Filter "InstanceID='Microsoft:$($vm.Id)'")
+$system = @(Get-CimInstance -Namespace $ns -ClassName Msvm_ComputerSystem -Filter "Name='$($vm.Id)'")
+if ($system.Count -ne 1) { throw 'expected one service and one VM configuration' }
+$settings = @(Get-CimAssociatedInstance -InputObject $system[0] -ResultClassName Msvm_VirtualSystemSettingData |
+  Where-Object { Test-SameText $_.VirtualSystemType 'Microsoft:Hyper-V:System:Realized' })
 if ($service.Count -ne 1 -or $settings.Count -ne 1) { throw 'expected one service and one VM configuration' }
 $w = [int]$Data.width
 $h = [int]$Data.height
@@ -434,7 +436,10 @@ $result = Invoke-CimMethod -InputObject $service[0] -MethodName GetVirtualSystem
 }
 if ($null -eq $result.ReturnValue -or $result.ReturnValue -ne 0) { throw 'thumbnail failed' }
 [byte[]]$rgb = $result.ImageData
-if ($rgb.Length -ne (2 * $w * $h)) { throw 'unexpected thumbnail length' }
+if ($rgb.Length -ne (2 * $w * $h)) {
+  [pscustomobject]@{ actualBytes=[int]$rgb.Length } | ConvertTo-Json -Compress
+  return
+}
 Add-Type -AssemblyName System.Drawing
 $format = [Drawing.Imaging.PixelFormat]::Format16bppRgb565
 $bitmap = [Drawing.Bitmap]::new($w, $h, $format)
@@ -465,10 +470,20 @@ export async function consoleThumbnail(input: unknown, ctx: Ctx) {
     data: args,
   });
   const reply = parseRow(
-    ThumbnailReply,
+    z.union([
+      ThumbnailReply,
+      z.object({ actualBytes: z.number().int().min(0).max(2147483647) })
+        .strict(),
+    ]),
     oneEnvelope(raw, "consoleThumbnail"),
     "consoleThumbnail",
   );
+  if ("actualBytes" in reply) {
+    const expected = 2 * args.width * args.height;
+    throw new Error(
+      `consoleThumbnail: unexpected-thumbnail-length (expected ${expected} bytes, actual ${reply.actualBytes} bytes)`,
+    );
+  }
   if (reply.width !== args.width || reply.height !== args.height) {
     throw new Error("consoleThumbnail returned unexpected dimensions");
   }

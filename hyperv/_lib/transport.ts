@@ -540,7 +540,6 @@ export const FIXED_REFUSALS = [
   "system disk drive not found",
   "thumbnail failed",
   "thumbnail too large",
-  "unexpected thumbnail length",
 ] as const;
 
 /** The code of a fixed refusal text. */

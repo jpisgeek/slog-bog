@@ -337,12 +337,19 @@ with the requested boot priority, or an absent drive for `detachIso`. If
 rollback fails, inspect both the drive and the boot order.
 
 **Guest address of a Linux VM.** `waitReady` reads the address from the guest's
-Hyper-V data exchange (KVP) daemon. Ubuntu cloud images do not run it by
-default: add `linux-cloud-tools-generic` to `guest.packages` (on Fedora-family
-images, `hyperv-daemons`). Without it, use `addressFrom:
-kvp-or-neighbor`, or
-look the guest up by its host name on your router or DHCP server, which learns
-the name from the guest's DHCP request.
+Hyper-V data exchange (KVP) daemon. On Ubuntu cloud images,
+`linux-cloud-tools-generic` installs tools for the newest kernel. If the image
+boots an older kernel, KVP reports no address on first boot. Reboot once after
+cloud-init finishes to use the new kernel, or put the tools package for the
+image's boot kernel (`linux-cloud-tools-<kernel-release>`) in `guest.packages`.
+On Fedora-family images, use `hyperv-daemons`.
+
+Do not rely on the router to resolve a new VM's name. In two tests with a
+package list, the router gave no answer. In two tests without one, it answered
+in 16 to 31 seconds. The cause is unknown. Check the DHCP lease for the address.
+The neighbour lookup in `addressFrom: kvp-or-neighbor` works only after the host
+has exchanged traffic with the guest. Ping the leased address from the host,
+then run `waitReady` again.
 
 **Windows guest (`provisionWindows`).** One run creates the VM, boots it, waits
 for first-boot setup, and sets the administrator password:

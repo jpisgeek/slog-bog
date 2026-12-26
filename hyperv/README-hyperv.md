@@ -459,13 +459,21 @@ package page. Its methods are the same definitions as theirs.
   kvp-or-neighbor`, a guest that reports no address through the
   Hyper-V data exchange daemon is found by its MAC address in the host's IPv4
   neighbour (ARP) table. The host has an entry only after traffic with the
-  guest. Two different addresses for one MAC are refused. The default, `kvp`, is
-  unchanged. If it times out waiting for `ipv4`, the host has no entry yet: find
-  the guest's address where your network's DHCP server leases it, or let the
-  host reach the guest once (for example, ping the leased address from the
-  host), then run `waitReady` again. Many cloud images do not run the daemon;
-  the package that has it (for example `linux-cloud-tools-virtual` on Ubuntu,
-  `hyperv-daemons` on Fedora-family images) can go in `guest.packages`.
+  guest. Two different addresses for one MAC are refused. The default is `kvp`.
+
+  On Ubuntu cloud images, `linux-cloud-tools-generic` installs tools for the
+  newest kernel. If the image boots an older kernel, KVP reports no address on
+  first boot. Reboot once after cloud-init finishes to use the new kernel, or
+  put the tools package for the image's boot kernel
+  (`linux-cloud-tools-<kernel-release>`) in `guest.packages`. On Fedora-family
+  images, use `hyperv-daemons`.
+
+  Do not rely on the router to resolve a new VM's name. In two tests with a
+  package list, the router gave no answer. In two tests without one, it answered
+  in 16 to 31 seconds. The cause is unknown. Check the DHCP lease for the
+  address. The neighbour lookup in `addressFrom: kvp-or-neighbor` works only
+  after the host has exchanged traffic with the guest. Ping the leased address
+  from the host, then run `waitReady` again.
 - **`delete` with `deleteDisks` removes the seed disk too**, because it removes
   every disk attached to the VM, for a VM made with `diskMode:
   copy`. With

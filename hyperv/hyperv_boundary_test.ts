@@ -1215,7 +1215,26 @@ Deno.test("consoleThumbnail checks the running VM, CIM result and PNG before wri
     before,
     "if (-not (Test-SameText $vm.State.ToString() 'Running')) { throw",
   );
-  assertStringIncludes(before, "Msvm_VirtualSystemSettingData");
+  assertStringIncludes(
+    before,
+    `Msvm_ComputerSystem -Filter "Name='$($vm.Id)'"`,
+  );
+  assertStringIncludes(before, "if ($system.Count -ne 1) { throw");
+  assertStringIncludes(
+    before,
+    "Get-CimAssociatedInstance -InputObject $system[0] -ResultClassName Msvm_VirtualSystemSettingData",
+  );
+  assertStringIncludes(
+    before,
+    "Test-SameText $_.VirtualSystemType 'Microsoft:Hyper-V:System:Realized'",
+  );
+  assertStringIncludes(
+    before,
+    "$service.Count -ne 1 -or $settings.Count -ne 1",
+  );
+  assertStringIncludes(script, "TargetSystem=$settings[0]");
+  assertStringIncludes(script, "$rgb.Length -ne (2 * $w * $h)");
+  assertStringIncludes(script, "actualBytes=[int]$rgb.Length");
   assertStringIncludes(script, "$result.ReturnValue -ne 0");
   assertStringIncludes(script, "Format16bppRgb565");
   assertStringIncludes(script, "$png.Length -gt 2097152");
@@ -1239,6 +1258,32 @@ Deno.test("consoleThumbnail checks the running VM, CIM result and PNG before wri
     await assertRejects(() => run(c, [{ ...c.replies[0], ...bad }], writes));
     assertEquals(writes, []);
   }
+});
+
+Deno.test("consoleThumbnail reports only byte counts on a length mismatch", async () => {
+  const c = ALT("consoleThumbnail");
+  const writes: unknown[] = [];
+  for (const actualBytes of [0, 123456]) {
+    const err = await assertRejects(
+      () => run(c, [{ actualBytes }], writes),
+      Error,
+    );
+    assertEquals(
+      err.message,
+      `consoleThumbnail: unexpected-thumbnail-length (expected 614400 bytes, actual ${actualBytes} bytes)`,
+    );
+  }
+  for (
+    const bad of [{ actualBytes: "private" }, { actualBytes: -1 }, {
+      actualBytes: 1,
+      detail: "private",
+    }]
+  ) {
+    const err = await assertRejects(() => run(c, [bad], writes), Error);
+    assert(!err.message.includes("private"));
+    assert(!err.message.includes("unexpected-thumbnail-length"));
+  }
+  assertEquals(writes, []);
 });
 
 Deno.test("setNetworkAdapter selects one MAC and verifies the read-back", async () => {
