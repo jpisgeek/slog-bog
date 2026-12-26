@@ -500,7 +500,7 @@ Deno.test("discover reads the new fields read-only, in the same round trip", asy
       "FreeMemoryBytes=$freeKiB * 1024",
       "@(Get-Volume -FilePath ([string]$vmHost.VirtualMachinePath))",
       "if ($vmVolume.Count -ne 1) { throw 'expected exactly one volume for the VM path' }",
-      "$vmFree = [uint64]$vmVolume[0].SizeRemaining",
+      "if ($null -eq $vmVolume[0].SizeRemaining) { throw 'VM volume free space unreadable' }\n  $vmFree = [uint64]$vmVolume[0].SizeRemaining",
       "[regex]::IsMatch([string]$vmHost.VirtualMachinePath, '^[A-Za-z]:\\\\\\\\')",
       "Id=$vm.Id.ToString(); DiskPaths=$disks",
       "foreach ($drive in @(Get-VMHardDiskDrive -VM $vm)) { if ($drive.Path) { [string]$drive.Path } }",

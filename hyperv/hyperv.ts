@@ -2009,6 +2009,8 @@ $vmFree = $null
 if ([regex]::IsMatch([string]$vmHost.VirtualMachinePath, '^[A-Za-z]:\\\\')) {
   $vmVolume = @(Get-Volume -FilePath ([string]$vmHost.VirtualMachinePath))
   if ($vmVolume.Count -ne 1) { throw 'expected exactly one volume for the VM path' }
+  # [uint64]$null is 0: a missing reading must fail, not read as a full volume.
+  if ($null -eq $vmVolume[0].SizeRemaining) { throw 'VM volume free space unreadable' }
   $vmFree = [uint64]$vmVolume[0].SizeRemaining
 }
 $h = [pscustomobject]@{
