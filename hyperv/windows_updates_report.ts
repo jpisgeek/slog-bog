@@ -55,6 +55,10 @@ type Install = z.infer<typeof UpdateInstallSchema>;
 type Ref = { updateId: string; revision: number };
 
 const TYPE = "@jpisgeek/hyperv";
+/** Since the split: scan and install run on an updates instance, restart and wait on a host instance. */
+const UPDATES_TYPE = "@jpisgeek/hyperv/updates";
+const HOST_TYPE = "@jpisgeek/hyperv/host";
+const HOST_STEPS = ["restartHost", "waitHost"];
 
 /**
  * Read one record a step wrote, from the handle or from the store. Null means
@@ -501,11 +505,29 @@ export const report = {
     // a missing step means is still judged: a needed restart that was skipped
     // is not clean.
     const ours = ctx.stepExecutions.filter((s) =>
-      String(s.modelType) === TYPE && s.status !== "skipped"
+      [TYPE, UPDATES_TYPE, HOST_TYPE].includes(String(s.modelType)) &&
+      s.status !== "skipped"
     );
     const anchor = ours.find((s) => s.methodName === "updatesInstall") ??
       ours.find((s) => s.methodName === "updatesScan");
-    const mine = ours.filter((s) => s.modelId === anchor?.modelId);
+    // With the split types, the restart and wait steps of the one host
+    // instance in the run belong to this host too. Two host instances in one
+    // run cannot be told apart: neither is taken, and the run is not judged.
+    const hostIds = [
+      ...new Set(
+        ours.filter((s) =>
+          String(s.modelType) === HOST_TYPE &&
+          HOST_STEPS.includes(s.methodName)
+        ).map((s) => s.modelId),
+      ),
+    ];
+    const split = String(anchor?.modelType) === UPDATES_TYPE;
+    const mine = ours.filter((s) =>
+      s.modelId === anchor?.modelId ||
+      (split && hostIds.length === 1 && s.modelId === hostIds[0] &&
+        HOST_STEPS.includes(s.methodName))
+    );
+    const hostsAmbiguous = split && hostIds.length > 1;
     // Run order matters: "before" is a scan before the install, "after" a
     // scan after it. Without an install there is no "after".
     const installAt = mine.findIndex((s) => s.methodName === "updatesInstall");
@@ -595,13 +617,16 @@ export const report = {
     const markdown = render(summary) +
       (installs > 1
         ? "\nThis run has more than one install on this host; it is not judged.\n"
+        : "") +
+      (hostsAmbiguous
+        ? "\nThis run restarts more than one Hyper-V host instance; it is not judged.\n"
         : "");
     return {
       markdown,
       json: {
         workflowRunId: ctx.workflowRunId,
         workflowStatus: ctx.workflowStatus,
-        ambiguous: installs > 1,
+        ambiguous: installs > 1 || hostsAmbiguous,
         ...summary,
       },
     };

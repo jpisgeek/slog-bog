@@ -1089,3 +1089,88 @@ Deno.test("a restart or a wait without an install is judged, not scan-only", asy
     assertEquals([j.scanOnly, j.clean, j.result], [false, false, "NOT clean"]);
   }
 });
+
+// --- the split types: updates and host instances in one run -----------------
+
+const SPLIT_RESTART = {
+  requestedAt: "t",
+  restartIssued: true,
+  vmStateKnown: true,
+  markerRemains: false,
+  failure: null,
+  lastBootTimeBefore: "2026-12-23T09:00:00Z",
+  bootOrder: "windowsFirst",
+  vmsStopped: [],
+};
+const SPLIT_BOOT = {
+  checkedAt: "t",
+  sinceBootTime: "2026-12-23T09:00:00Z",
+  lastBootTime: "2026-12-23T10:32:00Z",
+  bootsSeen: 1,
+  osBuild: "26100.2",
+  stableSec: 180,
+};
+const as = (
+  s: ReturnType<typeof step>,
+  modelType: string,
+  modelId: string,
+) => ({
+  ...s,
+  modelType,
+  modelId,
+});
+const U = "@jpisgeek/hyperv/updates";
+const H = "@jpisgeek/hyperv/host";
+
+Deno.test("split types: the host instance's restart and wait count for the updates instance", async () => {
+  const run1 = [
+    as(
+      step("updatesInstall", "updateInstall", { ...ONE, rebootRequired: true }),
+      U,
+      "u1",
+    ),
+    as(step("restartHost", "hostRestart", SPLIT_RESTART), H, "h1"),
+    as(step("waitHost", "hostBoot", SPLIT_BOOT), H, "h1"),
+    as(step("updatesScan", "updateScan", scan([], "26100.2")), U, "u1"),
+  ];
+  // deno-lint-ignore no-explicit-any
+  const j = (await run(run1)).json as any;
+  assertEquals(j.clean, true);
+  assertEquals(j.ambiguous, false);
+  // Without the host steps, the needed restart is missing: not clean.
+  // deno-lint-ignore no-explicit-any
+  const k = (await run([run1[0], run1[3]])).json as any;
+  assertEquals(k.clean, false);
+});
+
+Deno.test("split types: two host instances restarting in one run are not judged", async () => {
+  const out = await run([
+    as(
+      step("updatesInstall", "updateInstall", { ...ONE, rebootRequired: true }),
+      U,
+      "u1",
+    ),
+    as(step("restartHost", "hostRestart", SPLIT_RESTART), H, "h1"),
+    as(step("waitHost", "hostBoot", SPLIT_BOOT), H, "h1"),
+    as(step("restartHost", "hostRestart", SPLIT_RESTART), H, "h2"),
+    as(step("updatesScan", "updateScan", scan([], "26100.2")), U, "u1"),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.ambiguous, true);
+  assertEquals(j.clean, false);
+  assertStringIncludes(out.markdown, "more than one Hyper-V host instance");
+});
+
+Deno.test("split types: an old-type run ignores host-type steps, as before", async () => {
+  const out = await run([
+    step("updatesInstall", "updateInstall", { ...ONE, rebootRequired: true }),
+    as(step("restartHost", "hostRestart", SPLIT_RESTART), H, "h1"),
+    as(step("waitHost", "hostBoot", SPLIT_BOOT), H, "h1"),
+    step("updatesScan", "updateScan", scan([], "26100.2")),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.clean, false);
+  assertEquals(j.ambiguous, false);
+});
