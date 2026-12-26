@@ -287,6 +287,7 @@ drive. Optionally boot from it first.
 | ------------- | ------- | -------- | ------- | ----------------------------------------------- |
 | `vmName`      | string  | yes      |         |                                                 |
 | `confirmName` | string  | yes      |         | Repeat vmName exactly, including case.          |
+| `timeoutSec`  | integer | no       | `1800`  |                                                 |
 | `isoPath`     | string  | yes      |         | Existing ISO under the host VirtualMachinePath. |
 | `isoSha256`   | string  | yes      |         | Expected SHA-256 in lower-case hexadecimal.     |
 | `bootFirst`   | boolean | no       | `false` |                                                 |
@@ -403,6 +404,7 @@ package page. Its methods are the same definitions as theirs.
 
 **Change notes (2026.12.26.2).**
 
+- `attachIso` verifies and mounts an ISO. `detachIso` removes the DVD drive.
 - `resizeDisk` grows a VHDX. A failure can leave the disk grown. `uploadImage`
   copies a VHDX to the host. `consoleThumbnail` captures the VM screen as a PNG.
 - **Read GPU and VM settings.** `gpuState` reads GPU partitions and assignable

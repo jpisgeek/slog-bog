@@ -30,6 +30,7 @@ Deno.test("ISO methods require exact confirmation and change both types", () => 
   assertEquals(attachIso.arguments.parse({ ...args, host: "hv.example" }), {
     ...args,
     bootFirst: false,
+    timeoutSec: 1800,
   });
   for (
     const bad of [
@@ -40,27 +41,49 @@ Deno.test("ISO methods require exact confirmation and change both types", () => 
       { isoSha256: "A".repeat(64) },
       { isoSha256: "g".repeat(64) },
       { bootFirst: "true" },
+      ...[59, 60.5, 3601].map((timeoutSec) => ({ timeoutSec })),
     ]
   ) {
     assertFalse(attachIso.arguments.safeParse({ ...args, ...bad }).success);
   }
 });
 
+const empty = { vmId: "vm-id", driveId: "", path: "", firstBoot: false };
+const mounted = {
+  ...empty,
+  driveId: "dvd-id",
+  path: media.isoPath,
+  firstBoot: true,
+};
 async function run(
   method: typeof attachIso | typeof detachIso,
   reply: unknown,
   writes: unknown[],
   bootFirst = true,
+  scripts: string[] = [],
+  timers: number[] = [],
+  timeoutSec?: number,
 ) {
   const real = Deno.Command;
-  let input = "";
-  const failed = typeof reply === "string";
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms) => {
+    timers.push(ms);
+    return timeout(ms);
+  };
+  const before = method === attachIso ? empty : mounted;
+  const replies = Array.isArray(reply) ? [...reply] : [before, reply, before];
   class FakeCommand {
     spawn() {
+      const reply = replies.shift();
+      const failed = typeof reply === "string";
+      let input = "";
       return {
         stdin: new WritableStream<Uint8Array>({
           write(chunk) {
             input += new TextDecoder().decode(chunk);
+          },
+          close() {
+            scripts.push(JSON.parse(input).script);
           },
         }),
         stdout: new Blob([failed ? "" : JSON.stringify(reply)]).stream(),
@@ -73,7 +96,7 @@ async function run(
   Deno.Command = FakeCommand as unknown as typeof Deno.Command;
   try {
     await method.execute(
-      method === attachIso ? { ...args, bootFirst } : target,
+      method === attachIso ? { ...args, bootFirst, timeoutSec } : target,
       {
         signal: new AbortController().signal,
         modelType: model.type,
@@ -91,9 +114,10 @@ async function run(
         },
       },
     );
-    return String(JSON.parse(input).script);
+    return scripts[1];
   } finally {
     Deno.Command = real;
+    AbortSignal.timeout = timeout;
   }
 }
 
@@ -113,37 +137,58 @@ Deno.test("attachIso checks the host and hash before adding a drive and rolls ba
     spec: "dvdDrive",
     data: { vmName: "vm1", ...media, firstBoot: true },
   }]);
-  assertFalse(script.includes("Enter-HostWork"));
+  assertStringIncludes(script, "$hostWork = Enter-HostWork");
   const before = script.split("Add-VMDvdDrive")[0];
   assertFalse(before.includes("Set-VMFirmware"));
   ordered(before, [
-    "$hits.Count -ne 1",
-    "VM must be Off",
-    "ISO requires Generation 2",
-    "VM already has a DVD drive",
-    "ISO file missing",
-    "ReparsePoint",
-    "ISO outside VirtualMachinePath",
+    "if ($hits.Count -ne 1)",
+    "if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }",
+    "if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }",
+    "if (-not (Test-SameText $vm.Generation.ToString() '2')) { throw 'ISO requires Generation 2' }",
+    "if ($dvds.Count -gt 1) { throw 'VM already has a DVD drive' }",
+    "$path = [IO.Path]::GetFullPath($Data.isoPath)",
+    "if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'ISO file missing' }",
+    "$root = [IO.Path]::GetFullPath((Get-VMHost).VirtualMachinePath).TrimEnd('\\')",
+    "$inside = $false",
+    "for ($cur = $path; $cur; $cur = [IO.Path]::GetDirectoryName($cur)) {",
+    "if ((Get-Item -LiteralPath $cur -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'ISO path has a reparse point' }",
+    "if (Test-SameName ($cur.TrimEnd('\\')) $root) { $inside = $true }",
+    "if (-not $inside) { throw 'ISO outside VirtualMachinePath' }",
     "Assert-CaseInsensitivePath $path",
-    "Get-FileHash -LiteralPath $path -Algorithm SHA256",
-    "Test-SameName $hash $Data.isoSha256",
-    "ISO hash mismatch",
-    "VM must be Off",
-    "VM already has a DVD drive",
-    "$order = @((Get-VMFirmware",
+    "$hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash",
+    "if (-not (Test-SameName $hash $Data.isoSha256)) { throw 'ISO hash mismatch' }",
+    "$vm = Get-VM -Id $vm.Id",
+    "if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }",
+    "if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }",
+    "$dvds = @(Get-VMDvdDrive -VM $vm)",
+    "if ($dvds.Count -gt 0) {",
+    "if ($dvds.Count -ne 1 -or -not (Test-SameName $dvds[0].Path $path)) { throw 'VM already has a DVD drive' }",
+    "$firstBoot = Test-FirstDevice $dvds[0]",
+    "if ($Data.bootFirst -and -not $firstBoot) { throw 'boot order read-back differs' }",
+    "[pscustomobject]@{ firstBoot = $firstBoot } | ConvertTo-Json -Compress",
+    "return",
+    "if ($Data.bootFirst -and @(Get-VMHardDiskDrive -VM $vm).Count -eq 0) { throw 'no hard disk for boot' }",
+    "$order = @((Get-VMFirmware -VM $vm).BootOrder)",
+    "$dvd = $null",
+    "try {",
   ]);
   ordered(script, [
-    "Add-VMDvdDrive -VM $vm -Path $path -PassThru",
+    "$dvd = Add-VMDvdDrive -VM $vm -Path $path -PassThru",
+    "if ($Data.bootFirst) { Set-VMFirmware -VM $vm -FirstBootDevice $dvd }",
+    "$after = @(Get-VMDvdDrive -VM $vm)",
+    "if ($after.Count -ne 1 -or -not (Test-SameName $after[0].Path $path)) { throw 'DVD read-back differs' }",
+    "$firstBoot = Test-FirstDevice $after[0]",
+    "if ($Data.bootFirst -and -not $firstBoot) { throw 'boot order read-back differs' }",
+    "[pscustomobject]@{ firstBoot = $firstBoot } | ConvertTo-Json -Compress",
+    "} catch {",
     "try {",
-    "if ($Data.bootFirst)",
-    "Set-VMFirmware -VM $vm -FirstBootDevice $dvd",
-    "Get-VMDvdDrive -VM $vm",
-    "Test-SameName $after[0].Path $Data.isoPath",
-    "Test-FirstDevice $after[0]",
-    "boot order read-back differs",
-    "catch {",
-    "Remove-VMDvdDrive -VMDvdDrive $dvd",
-    "finally { Set-VMFirmware -VM $vm -BootOrder $order",
+    "if ($null -eq $dvd) {",
+    "# Add can fail after creating a drive. Do not remove an unidentified drive.",
+    "if (@(Get-VMDvdDrive -VM $vm).Count -ne 0) { throw 'DVD read-back differs' }",
+    "} else {",
+    "try { Remove-VMDvdDrive -VMDvdDrive $dvd -Confirm:$false }",
+    "finally { Set-VMFirmware -VM $vm -BootOrder $order }",
+    "} catch { throw 'ISO rollback failed drive or boot order may have changed' }",
     "throw",
   ]);
   const second: unknown[] = [];
@@ -158,19 +203,40 @@ Deno.test("detachIso repairs the boot order before removal and checks for no rem
   const writes: unknown[] = [];
   const script = await run(detachIso, { firstBoot: false }, writes);
   ordered(script, [
-    "$hits.Count -ne 1",
-    "VM must be Off",
-    "$dvds.Count -ne 1",
-    "Get-VMBios",
-    "Test-FirstDevice $dvds[0]",
-    "if ($firstBoot)",
-    "Get-VMHardDiskDrive",
-    "no hard disk for boot",
-    "Set-VMBios",
-    "Set-VMFirmware -VM $vm -FirstBootDevice $disks[0]",
-    "Test-FirstDevice $disks[0]",
-    "Remove-VMDvdDrive -VMDvdDrive $dvds[0]",
-    "Get-VMDvdDrive -VM $vm).Count -ne 0",
+    "if ($hits.Count -ne 1)",
+    "if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }",
+    "if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }",
+    "if (-not (Test-SameName ([string]$vm.Id) $Data.vmId)) { throw 'VM name differs' }",
+    "if ($dvds.Count -eq 0) {",
+    "[pscustomobject]@{ firstBoot = $false } | ConvertTo-Json -Compress",
+    "return",
+    "if ($dvds.Count -ne 1) { throw 'expected exactly one DVD drive' }",
+    "if (-not (Test-SameName ([string]$dvds[0].Id) $Data.driveId)) { throw 'DVD read-back differs' }",
+    "$legacy = Test-SameText $vm.Generation.ToString() '1'",
+    "if ($legacy) {",
+    "$order = @((Get-VMBios -VM $vm).StartupOrder)",
+    "$firstBoot = Test-SameName ([string]$order[0]) 'CD'",
+    "} else {",
+    "$firstBoot = Test-FirstDevice $dvds[0]",
+    "if ($firstBoot) {",
+    "$disks = @(Get-VMHardDiskDrive -VM $vm)",
+    "if ($disks.Count -eq 0) { throw 'no hard disk for boot' }",
+    "if ($legacy) {",
+    "$rest = @($order | Where-Object { -not (Test-SameName ([string]$_) 'IDE') })",
+    "Set-VMBios -VM $vm -StartupOrder (@('IDE') + $rest)",
+    "if (-not (Test-SameName ([string](Get-VMBios -VM $vm).StartupOrder[0]) 'IDE')) { throw 'boot order read-back differs' }",
+    "} else {",
+    "$bootDisk = $disks[0]",
+    ":chooseDisk foreach ($entry in (Get-VMFirmware -VM $vm).BootOrder) {",
+    "foreach ($disk in $disks) {",
+    "if ($entry.Device -and $disk.Id -and (Test-SameName ([string]$entry.Device.Id) ([string]$disk.Id))) {",
+    "$bootDisk = $disk",
+    "break chooseDisk",
+    "Set-VMFirmware -VM $vm -FirstBootDevice $bootDisk",
+    "if (-not (Test-FirstDevice $bootDisk)) { throw 'boot order read-back differs' }",
+    "Remove-VMDvdDrive -VMDvdDrive $dvds[0] -Confirm:$false",
+    "if (@(Get-VMDvdDrive -VM $vm).Count -ne 0) { throw 'DVD read-back differs' }",
+    "[pscustomobject]@{ firstBoot = $false } | ConvertTo-Json -Compress",
   ]);
   assertEquals(writes, [{
     spec: "dvdDrive",
@@ -184,11 +250,13 @@ Deno.test("ISO refusals and inconsistent read-back never write a resource or ech
     for (
       const reason of [
         "VM must be Off",
+        "VM name differs",
         "DVD read-back differs",
         "boot order read-back differs",
         ...(method === attachIso
           ? [
             "ISO requires Generation 2",
+            "ISO rollback failed drive or boot order may have changed",
             "VM already has a DVD drive",
             "ISO hash mismatch",
             "ISO file missing",
@@ -209,4 +277,115 @@ Deno.test("ISO refusals and inconsistent read-back never write a resource or ech
     );
   }
   assertEquals(writes, []);
+});
+
+Deno.test("attachIso uses its hash timeout and verifies a lost reply without changing the VM again", async () => {
+  for (const seconds of [undefined, 60, 3600]) {
+    const writes: unknown[] = [], scripts: string[] = [], timers: number[] = [];
+    await run(
+      attachIso,
+      [empty, "connection lost", mounted, { firstBoot: true }],
+      writes,
+      true,
+      scripts,
+      timers,
+      seconds,
+    );
+    const limit = ((seconds ?? 1800) + 10) * 1000;
+    assertEquals(timers, [40000, limit, 40000, limit]);
+    assertEquals(writes, [{
+      spec: "dvdDrive",
+      data: { vmName: "vm1", ...media, firstBoot: true },
+    }]);
+    assertEquals(scripts[0], scripts[2]);
+    assertFalse(scripts[2].includes("Enter-HostWork"));
+    ordered(scripts[3], [
+      "$hostWork = Enter-HostWork",
+      "Get-FileHash",
+      "Test-SameName $dvds[0].Path $path",
+      "if ($Data.bootFirst -and -not $firstBoot)",
+      "return",
+      "throw 'DVD read-back differs'",
+    ]);
+    for (const script of scripts.slice(2)) {
+      assertFalse(
+        /Add-VMDvdDrive|Remove-VMDvdDrive|Set-VMFirmware/.test(script),
+      );
+    }
+  }
+});
+
+Deno.test("detachIso records an absent drive after a lost reply and both retries accept verified state", async () => {
+  const scripts: string[] = [], writes: unknown[] = [];
+  await run(
+    detachIso,
+    [mounted, "connection lost", empty],
+    writes,
+    true,
+    scripts,
+  );
+  assertEquals(scripts[0], scripts[2]);
+  assertFalse(/Set-VMBios|Set-VMFirmware|Remove-VMDvdDrive/.test(scripts[2]));
+  assertEquals(writes, [{
+    spec: "dvdDrive",
+    data: { vmName: "vm1", isoPath: null, isoSha256: null, firstBoot: false },
+  }]);
+  await run(detachIso, [empty, { firstBoot: false }], writes);
+  await run(attachIso, [mounted, { firstBoot: true }], writes);
+  assertEquals(writes.length, 3);
+});
+
+Deno.test("ISO recovery distinguishes unchanged from unknown and fails closed on rollback or unverified media", async () => {
+  const writes: unknown[] = [];
+  for (const method of [attachIso, detachIso]) {
+    const before = method === attachIso ? empty : mounted;
+    await assertRejects(
+      () => run(method, [before, "lost", before], writes),
+      Error,
+      "unchanged at read-back",
+    );
+    for (
+      const after of ["lost", { ...empty, vmId: "other" }, {
+        ...mounted,
+        firstBoot: false,
+      }]
+    ) {
+      await assertRejects(
+        () => run(method, [before, "lost", after, "ISO hash mismatch"], writes),
+        Error,
+        "DVD state unknown",
+      );
+    }
+  }
+  const rollback = "ISO rollback failed drive or boot order may have changed";
+  const error = await assertRejects(
+    () =>
+      run(attachIso, [empty, rollback, mounted, { firstBoot: true }], writes),
+    Error,
+    refusalCode(rollback),
+  );
+  assertStringIncludes(String(error), "DVD state unknown");
+  assertFalse(String(error).includes("PRIVATE"));
+  assertEquals(writes, []);
+});
+
+Deno.test("ISO documentation covers both types and delayed completion", async () => {
+  for (const file of ["README.md", "README-hyperv.md", "README-vm.md"]) {
+    const doc = await Deno.readTextFile(new URL(file, import.meta.url));
+    const section = file === "README.md"
+      ? doc.split("What is new")[1].split("Linux images")[0]
+      : file === "README-hyperv.md"
+      ? doc.split("Change notes")[1]
+      : doc;
+    for (const method of ["attachIso", "detachIso"]) {
+      assertStringIncludes(section, method);
+    }
+    assertFalse(doc.includes("This model does not attach a DVD"));
+    if (file === "README-vm.md") {
+      assertStringIncludes(
+        doc.replace(/\s+/g, " "),
+        "still finish after a timeout",
+      );
+    }
+  }
 });

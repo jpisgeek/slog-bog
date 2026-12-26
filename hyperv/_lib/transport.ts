@@ -467,6 +467,7 @@ export const DELETE_REFUSALS = [
  * remote text. A test keeps this list equal to the scripts' throws.
  */
 export const FIXED_REFUSALS = [
+  "ISO rollback failed drive or boot order may have changed",
   "DVD read-back differs",
   "ISO file missing",
   "ISO hash mismatch",

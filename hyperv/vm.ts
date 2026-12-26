@@ -2940,6 +2940,7 @@ const DetachIsoArgs = IsoTarget.refine((v) => v.vmName === v.confirmName, {
   path: ["confirmName"],
 });
 const AttachIsoArgs = IsoTarget.extend({
+  timeoutSec: z.number().int().min(60).max(3600).default(1800),
   isoPath: IsoPath.describe("Existing ISO under the host VirtualMachinePath."),
   isoSha256: IsoHash.describe("Expected SHA-256 in lower-case hexadecimal."),
   bootFirst: z.boolean().default(false),
@@ -2950,6 +2951,7 @@ const AttachIsoArgs = IsoTarget.extend({
 
 const IsoVm = RESOLVE_ONE_VM_FROM_DATA + String.raw`
 if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
+if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }
 $dvds = @(Get-VMDvdDrive -VM $vm)
 function Test-FirstDevice($drive) {
   $first = @((Get-VMFirmware -VM $vm).BootOrder)[0]
@@ -2957,10 +2959,35 @@ function Test-FirstDevice($drive) {
 }
 `;
 
-const AttachIsoScript = IsoVm + PathPresence + FileIdentity + FolderCase +
+const IsoRead = IsoVm + String.raw`
+if ($dvds.Count -gt 1) { throw 'expected exactly one DVD drive' }
+$firstBoot = $false
+$driveId = ''
+$mediaPath = ''
+if ($dvds.Count -eq 1) {
+  $driveId = [string]$dvds[0].Id
+  if (-not $driveId) { throw 'DVD read-back differs' }
+  $mediaPath = [string]$dvds[0].Path
+  if (Test-SameText $vm.Generation.ToString() '1') {
+    $firstBoot = Test-SameName ([string](Get-VMBios -VM $vm).StartupOrder[0]) 'CD'
+  } else { $firstBoot = Test-FirstDevice $dvds[0] }
+}
+[pscustomobject]@{
+  vmId = [string]$vm.Id
+  driveId = $driveId
+  path = $mediaPath
+  firstBoot = $firstBoot
+} | ConvertTo-Json -Compress
+`;
+
+const IsoPinned = IsoVm + String.raw`
+if (-not (Test-SameName ([string]$vm.Id) $Data.vmId)) { throw 'VM name differs' }
+`;
+
+const VerifyIso = IsoPinned + PathPresence + FileIdentity + FolderCase +
   CasePath + String.raw`
 if (-not (Test-SameText $vm.Generation.ToString() '2')) { throw 'ISO requires Generation 2' }
-if ($dvds.Count -ne 0) { throw 'VM already has a DVD drive' }
+if ($dvds.Count -gt 1) { throw 'VM already has a DVD drive' }
 $path = [IO.Path]::GetFullPath($Data.isoPath)
 if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'ISO file missing' }
 $root = [IO.Path]::GetFullPath((Get-VMHost).VirtualMachinePath).TrimEnd('\')
@@ -2976,25 +3003,52 @@ if (-not (Test-SameName $hash $Data.isoSha256)) { throw 'ISO hash mismatch' }
 # Hashing can take time. Check the same VM again before adding the drive.
 $vm = Get-VM -Id $vm.Id
 if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
-if (@(Get-VMDvdDrive -VM $vm).Count -ne 0) { throw 'VM already has a DVD drive' }
+if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }
+$dvds = @(Get-VMDvdDrive -VM $vm)
+if ($dvds.Count -gt 0) {
+  if ($dvds.Count -ne 1 -or -not (Test-SameName $dvds[0].Path $path)) { throw 'VM already has a DVD drive' }
+  $firstBoot = Test-FirstDevice $dvds[0]
+  if ($Data.bootFirst -and -not $firstBoot) { throw 'boot order read-back differs' }
+  [pscustomobject]@{ firstBoot = $firstBoot } | ConvertTo-Json -Compress
+  return
+}
+`;
+
+const AttachIsoScript = withHostWork(
+  VerifyIso + String.raw`
+if ($Data.bootFirst -and @(Get-VMHardDiskDrive -VM $vm).Count -eq 0) { throw 'no hard disk for boot' }
 $order = @((Get-VMFirmware -VM $vm).BootOrder)
-$dvd = Add-VMDvdDrive -VM $vm -Path $path -PassThru
+$dvd = $null
 try {
+  $dvd = Add-VMDvdDrive -VM $vm -Path $path -PassThru
   if ($Data.bootFirst) { Set-VMFirmware -VM $vm -FirstBootDevice $dvd }
   $after = @(Get-VMDvdDrive -VM $vm)
-  if ($after.Count -ne 1 -or -not (Test-SameName $after[0].Path $Data.isoPath)) { throw 'DVD read-back differs' }
+  if ($after.Count -ne 1 -or -not (Test-SameName $after[0].Path $path)) { throw 'DVD read-back differs' }
   $firstBoot = Test-FirstDevice $after[0]
   if ($Data.bootFirst -and -not $firstBoot) { throw 'boot order read-back differs' }
   [pscustomobject]@{ firstBoot = $firstBoot } | ConvertTo-Json -Compress
 } catch {
-  try { Remove-VMDvdDrive -VMDvdDrive $dvd -Confirm:$false }
-  finally { Set-VMFirmware -VM $vm -BootOrder $order }
+  try {
+    if ($null -eq $dvd) {
+      # Add can fail after creating a drive. Do not remove an unidentified drive.
+      if (@(Get-VMDvdDrive -VM $vm).Count -ne 0) { throw 'DVD read-back differs' }
+    } else {
+      try { Remove-VMDvdDrive -VMDvdDrive $dvd -Confirm:$false }
+      finally { Set-VMFirmware -VM $vm -BootOrder $order }
+    }
+  } catch { throw 'ISO rollback failed drive or boot order may have changed' }
   throw
 }
-`;
+`,
+);
 
-const DetachIsoScript = IsoVm + String.raw`
+const DetachIsoScript = IsoPinned + String.raw`
+if ($dvds.Count -eq 0) {
+  [pscustomobject]@{ firstBoot = $false } | ConvertTo-Json -Compress
+  return
+}
 if ($dvds.Count -ne 1) { throw 'expected exactly one DVD drive' }
+if (-not (Test-SameName ([string]$dvds[0].Id) $Data.driveId)) { throw 'DVD read-back differs' }
 $legacy = Test-SameText $vm.Generation.ToString() '1'
 if ($legacy) {
   $order = @((Get-VMBios -VM $vm).StartupOrder)
@@ -3010,8 +3064,17 @@ if ($firstBoot) {
     Set-VMBios -VM $vm -StartupOrder (@('IDE') + $rest)
     if (-not (Test-SameName ([string](Get-VMBios -VM $vm).StartupOrder[0]) 'IDE')) { throw 'boot order read-back differs' }
   } else {
-    Set-VMFirmware -VM $vm -FirstBootDevice $disks[0]
-    if (-not (Test-FirstDevice $disks[0])) { throw 'boot order read-back differs' }
+    $bootDisk = $disks[0]
+    :chooseDisk foreach ($entry in (Get-VMFirmware -VM $vm).BootOrder) {
+      foreach ($disk in $disks) {
+        if ($entry.Device -and $disk.Id -and (Test-SameName ([string]$entry.Device.Id) ([string]$disk.Id))) {
+          $bootDisk = $disk
+          break chooseDisk
+        }
+      }
+    }
+    Set-VMFirmware -VM $vm -FirstBootDevice $bootDisk
+    if (-not (Test-FirstDevice $bootDisk)) { throw 'boot order read-back differs' }
   }
 }
 Remove-VMDvdDrive -VMDvdDrive $dvds[0] -Confirm:$false
@@ -3024,17 +3087,67 @@ async function changeIso(input: unknown, ctx: Ctx, attach: boolean) {
   const args = iso ?? DetachIsoArgs.parse(input);
   const g = GlobalArgsSchema.parse(ctx.globalArgs);
   const what = attach ? "attachIso" : "detachIso";
-  const raw = await runPowerShell(g, "", ctx.signal, {
-    script: attach ? AttachIsoScript : DetachIsoScript,
-    data: args,
-  });
-  const { firstBoot } = parseRow(
-    z.object({ firstBoot: z.boolean() }).strict(),
-    oneEnvelope(raw, what),
-    what,
-  );
-  if (iso ? iso.bootFirst && !firstBoot : firstBoot) {
-    throw new Error("boot order read-back differs");
+  const host = iso ? { ...g, timeoutSec: iso.timeoutSec } : g;
+  async function observe() {
+    const raw = await runPowerShell(g, "", ctx.signal, {
+      script: IsoRead,
+      data: { vmName: args.vmName },
+    });
+    return parseRow(
+      z.object({
+        vmId: z.string().min(1),
+        driveId: z.string(),
+        path: z.string(),
+        firstBoot: z.boolean(),
+      }).strict(),
+      oneEnvelope(raw, what),
+      what,
+    );
+  }
+  const before = await observe();
+  async function execute(script: string) {
+    const raw = await runPowerShell(host, "", ctx.signal, {
+      script,
+      data: { ...args, vmId: before.vmId, driveId: before.driveId },
+    });
+    const { firstBoot } = parseRow(
+      z.object({ firstBoot: z.boolean() }).strict(),
+      oneEnvelope(raw, what),
+      what,
+    );
+    if (iso ? iso.bootFirst && !firstBoot : firstBoot) {
+      throw new Error("boot order read-back differs");
+    }
+    return firstBoot;
+  }
+  let firstBoot: boolean;
+  try {
+    firstBoot = await execute(attach ? AttachIsoScript : DetachIsoScript);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "ISO change failed";
+    const after = ctx.signal.aborted
+      ? undefined
+      : await observe().catch(() => undefined);
+    const sameVm = after && after.vmId === before.vmId;
+    const rollback = reason.includes("iso-rollback-failed");
+    let recovered: boolean | undefined;
+    if (sameVm && !rollback) {
+      if (iso && after.driveId) {
+        recovered = await execute(
+          withHostWork(VerifyIso + "throw 'DVD read-back differs'"),
+        ).catch(() => undefined);
+      } else if (!iso && !after.driveId && !after.path && !after.firstBoot) {
+        recovered = false;
+      }
+    }
+    if (recovered === undefined) {
+      const state = !rollback && sameVm && after.driveId === before.driveId &&
+          after.path === before.path && after.firstBoot === before.firstBoot
+        ? "unchanged at read-back"
+        : "unknown";
+      throw new Error(reason + "; DVD state " + state);
+    }
+    firstBoot = recovered;
   }
   return [
     await ctx.writeResource(

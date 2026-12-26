@@ -54,6 +54,7 @@ const WORK = [
   "provisionWindows",
   "provisionLinux",
   "resizeDisk",
+  "attachIso",
   "delete",
   "checkpoint",
   "restoreCheckpoint",

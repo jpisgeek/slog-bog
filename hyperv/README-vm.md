@@ -183,6 +183,7 @@ drive. Optionally boot from it first.
 | ------------- | ------- | -------- | ------- | ----------------------------------------------- |
 | `vmName`      | string  | yes      |         |                                                 |
 | `confirmName` | string  | yes      |         | Repeat vmName exactly, including case.          |
+| `timeoutSec`  | integer | no       | `1800`  |                                                 |
 | `isoPath`     | string  | yes      |         | Existing ISO under the host VirtualMachinePath. |
 | `isoSha256`   | string  | yes      |         | Expected SHA-256 in lower-case hexadecimal.     |
 | `bootFirst`   | boolean | no       | `false` |                                                 |
@@ -319,8 +320,21 @@ MicrosoftUEFICertificateAuthority`,
 but then the image must already hold its user, SSH key and network settings. Use
 `uploadImage` in `@jpisgeek/hyperv/image` to put the `.vhdx` on the host first.
 Convert a `qcow2` cloud image with
-`qemu-img convert -O vhdx -o subformat=dynamic`. This model does not attach a
-DVD.
+`qemu-img convert -O vhdx -o subformat=dynamic`.
+
+**Installer media.** Stop the VM and repeat its exact name in `confirmName`.
+`attachIso` checks the SHA-256 of an ISO already under the host's
+`VirtualMachinePath` and adds a DVD drive to a Generation 2 VM. Allow 60 to 3600
+seconds for `timeoutSec` (default 1800). Set `bootFirst` to boot from the DVD
+first. This requires a hard disk. `detachIso` removes the only DVD drive. If the
+DVD boots first, the method selects the first hard disk in firmware order, or
+the first available disk if none is listed.
+
+If a reply is lost, the method reads the DVD state again. The host can still
+finish after a timeout, even if the state was unchanged at read-back. Check the
+drive and boot order before you retry. A retry records a matching ISO and hash
+with the requested boot priority, or an absent drive for `detachIso`. If
+rollback fails, inspect both the drive and the boot order.
 
 **Guest address of a Linux VM.** `waitReady` reads the address from the guest's
 Hyper-V data exchange (KVP) daemon. Ubuntu cloud images do not run it by
@@ -364,7 +378,8 @@ checkpoint or copy a guest before `provisionWindows` returns. The run holds this
 behavior's lock for up to `timeoutSec` (default 1200 seconds) plus about five
 minutes for VM creation and cleanup.
 
-**Host work.** `createVm`, `provisionWindows`, `provisionLinux`, `delete` and
-the three checkpoint methods hold a slot in a host-wide count while they run, so
-`restartHost` (in `@jpisgeek/hyperv/host`) refuses until they end. They refuse
-with `host-restart-running` while a restart is under way.
+**Host work.** `createVm`, `provisionWindows`, `provisionLinux`, `resizeDisk`,
+`attachIso`, `delete` and the three checkpoint methods hold a slot in a
+host-wide count while they run, so `restartHost` (in `@jpisgeek/hyperv/host`)
+refuses until they end. They refuse with `host-restart-running` while a restart
+is under way.

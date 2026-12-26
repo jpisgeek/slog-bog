@@ -49,15 +49,15 @@ globalArguments:
 methods, arguments and guards as the old type, which still works unchanged. New
 in this version: `provisionLinux` (a Linux VM from a disk image with a
 cloud-init seed disk, a required Secure Boot choice and optional nested
-virtualization), `resizeDisk`, `uploadImage`, `consoleThumbnail`,
-`setProcessor`, `setMemory`, `setNetworkAdapter` (MAC address spoofing), a
-read-only `gpuState`, more fields in `discover` (VM ID, disk paths, network
-adapters with MAC, spoofing and VLAN, nesting, Secure Boot, free memory and free
-space of the VM volume), `waitReady
-addressFrom: kvp-or-neighbor`, and
-`restartHost` now refuses while VM or image work runs. These have unit tests
-with a fake host only. Details are on each type's page; the old type's page has
-the full change history.
+virtualization), `attachIso`, `detachIso`, `resizeDisk`, `uploadImage`,
+`consoleThumbnail`, `setProcessor`, `setMemory`, `setNetworkAdapter` (MAC
+address spoofing), a read-only `gpuState`, more fields in `discover` (VM ID,
+disk paths, network adapters with MAC, spoofing and VLAN, nesting, Secure Boot,
+free memory and free space of the VM volume),
+`waitReady
+addressFrom: kvp-or-neighbor`, and `restartHost` now refuses while VM
+or image work runs. These have unit tests with a fake host only. Details are on
+each type's page; the old type's page has the full change history.
 
 **Linux images.** Use `uploadImage` in `@jpisgeek/hyperv/image` to put the
 `.vhdx` on the host before you run `provisionLinux`.

@@ -229,12 +229,19 @@ const CASES: Case[] = [
       isoSha256: "a".repeat(64),
       bootFirst: true,
     },
-    replies: [{ firstBoot: true }],
+    replies: [{ vmId: "vm-id", driveId: "", path: "", firstBoot: false }, {
+      firstBoot: true,
+    }],
   },
   {
     method: "detachIso",
     args: { vmName: "vm1", confirmName: "vm1" },
-    replies: [{ firstBoot: false }],
+    replies: [{
+      vmId: "vm-id",
+      driveId: "dvd-id",
+      path: "C:\\VMs\\setup.iso",
+      firstBoot: true,
+    }, { firstBoot: false }],
   },
   {
     method: "start",
@@ -633,7 +640,9 @@ for (const c of CASES) {
           ...c.replies.slice(i + 1),
         ];
         // A failed resize reply triggers one read-only check.
-        const recover = c.method === "resizeDisk" && i === 1;
+        const recover =
+          ["resizeDisk", "attachIso", "detachIso"].includes(c.method) &&
+          i === 1;
         if (recover) replies.push(c.replies[0]);
         const written: unknown[] = [];
         const err = await assertRejects(() => run(c, replies, written));
