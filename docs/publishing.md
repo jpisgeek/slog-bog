@@ -101,9 +101,11 @@ fixed baseline), and one review per hash fills both records.
 
 ## Review in parts
 
-**2026-12-26 (claude-studio's decision).** Gate 6 applies these six rules.
+**Decision, 2026-12-26**
 
-1. The gate checks every file against the copy that gitleaks scanned. It checks
+Gate 6 applies these six rules.
+
+1. The gate checks every file against the copy scanned for secrets. It checks
    the complete file block in each assigned prompt. The verdict lists each path,
    byte count, SHA-256 and part numbers. Missing bytes stop the review. Each
    live change travels with its new file. Deleted files go to the cross part.
@@ -116,12 +118,12 @@ fixed baseline), and one review per hash fills both records.
    published, get a separate part. Each part names its index and files. All
    prompts must fit before the first call.
 3. The cross part checks public types and arguments, host-wide locks,
-   credentials, the upload path and the upgrade step. It includes the model
-   roots, shared code, manifest and argument schema excerpts. Only this part
-   fills the adversarial report. The existing skeleton checks and second Swamp
-   dry run still apply.
+   credentials, the upload path and the upgrade step. The public adversarial report
+   comes from the cross part only. That part saw the type roots, shared code,
+   manifest and argument excerpts. See `reviews/<name>/<hash>.md` for the other
+   parts and their verdicts. The skeleton checks and second dry run still apply.
 4. Each call starts with a fresh output path and a check of the package hash.
-   The gate checks the hash again before filing the verdict. The Markdown file
+   The gate checks the hash again before filing the verdict. The review file
    holds a JSON record with each part's index, files, file bytes, verdict and
    complete answer. A failed, missing, unreadable or wrong-hash answer makes the
    whole review FAIL. Each part must pass the findings checks.
@@ -132,3 +134,6 @@ fixed baseline), and one review per hash fills both records.
    scope note follows those rules. The release gate and CI check the multipart
    record against the package. Existing single reviews still stand for their
    exact bytes.
+
+The checks guard against mistakes but cannot stop the operator from assembling
+the parts record by hand or deleting a FAIL as they can today.

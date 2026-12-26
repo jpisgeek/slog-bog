@@ -323,6 +323,9 @@ check "PASS reaches JP-GO and pushes interactively (no --yes, no --json)" \
 check "the reviewer runs in an empty Git folder, with no file, shell or app access" \
   eval '[ "$(cat "$STUB_STATE/codex.dir")" = .git ] && ! grep -q -F -- "--cd $case_dir " "$STUB_STATE/codex.args" && grep -q -F -- "-c project_doc_max_bytes=0 --ignore-user-config --ephemeral -s read-only --disable shell_tool --disable unified_exec --disable apps --disable plugins" "$STUB_STATE/codex.args"'
 
+check "the single report has no cross-part statement" \
+  eval 'report && ! grep -Fq "cross part" "$case_dir"/reviews/pubtest/swamp-extension-review/*.json'
+
 # Compare the complete single prompt with the original wire format.
 single_prompt() {
   (cd "$case_dir" && python3 - "$STUB_STATE/prompt.txt" <<'PY'
@@ -363,6 +366,15 @@ parts_case pass
 run_publish JP-GO
 check "parts fit, include unchanged rules and live blocks, and pass both dry runs" \
   eval '[ "$rc" = 0 ] && pushed && report && [ "$(dry_runs)" = 2 ] && [ "$(codex_calls)" = 3 ] && has "coverage"'
+cross_scope() {
+  python3 - "${1#"$case_dir"/}" "$case_dir"/reviews/pubtest/swamp-extension-review/*.json <<'PY'
+import json, sys
+note = json.load(open(sys.argv[2]))["dimensions"][0]["note"]
+assert note.startswith("This report comes from the cross part only. It saw the type roots, shared code "
+                       f"and argument excerpts. See {sys.argv[1]} for the other parts and their verdicts.")
+PY
+}
+check "the cross report names its scope and verdict file" cross_scope "$(verdict_file)"
 check_parts() {
   (cd "$case_dir" && git add pubtest reviews && git -c user.name=t -c user.email=t@example.com commit -qm parts &&
     scripts/check-review-verdicts.sh pubtest/manifest.yaml)
@@ -382,6 +394,15 @@ PY
   if check_parts; then rejected=no; else rejected=yes; fi
   check "CI refuses a missing part even with a PASS line" test "$rejected" = yes
 fi
+parts_case pass
+# Change a covered file after the report is staged, before the final hash check.
+sed -i.bak '/^    if .*content-hash.ts.*!= "$hash"/i\
+    echo changed >> pubtest/LICENSE
+' "$case_dir/scripts/publish.sh"
+run_publish JP-GO
+check "a final hash change leaves no report, verdict or temporary file" \
+  eval '[ "$rc" != 0 ] && has "content hash changed before verdict" && [ -z "$(find "$case_dir/reviews/pubtest" -type f)" ] && ! pushed'
+
 for mode in stale fail missing invalid edit drop; do
   parts_case "$mode"
   if [ "$mode" = drop ]; then

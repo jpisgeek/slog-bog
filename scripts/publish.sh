@@ -510,17 +510,28 @@ if set(got) != set(want):
 out = {"extension": skel["extension"], "version": skel["version"],
        "reviewedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
        "dimensions": [{"id": i, "verdict": got[i][0], "note": got[i][1]} for i in want]}
+if sys.argv[4] == "2":
+    scope = ("This report comes from the cross part only. It saw the type roots, shared code "
+             "and argument excerpts. See " + sys.argv[5] + " for the other parts and their verdicts.")
+    first = out["dimensions"][0]
+    first["note"] = scope + ("\n" + first["note"] if first["note"] else "")
 with open(dest, "w") as f:
     json.dump(out, f, indent=2)
     f.write("\n")
-' "$report_input" "$skeleton" "$report_path.part" ||
+' "$report_input" "$skeleton" "$report_path.part" "$fits" "$verdict" ||
       { rm -f "$verdict.tmp" "$report_path.part" "$skeleton"; exit 1; }
-    mv "$report_path.part" "$report_path"
-    echo "wrote $report_path"
   fi
   if [ "$fits" -eq 2 ]; then
-    [ "$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" = "$hash" ] ||
-      { rm -f "$verdict.tmp" "$skeleton"; echo "REFUSING: content hash changed before verdict." >&2; exit 1; }
+    if [ "$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" != "$hash" ]; then
+      [ -z "$report_path" ] || rm -f "$report_path.part"
+      rm -f "$verdict.tmp" "$skeleton"
+      echo "REFUSING: content hash changed before verdict." >&2
+      exit 1
+    fi
+  fi
+  if [ -n "$report_path" ]; then
+    mv "$report_path.part" "$report_path"
+    echo "wrote $report_path"
   fi
   mv "$verdict.tmp" "$verdict"
   echo "wrote $verdict"
