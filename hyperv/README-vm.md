@@ -268,9 +268,11 @@ Set `sizeGb` to the new total size in GiB. Repeat the exact VM name in
 VHDX can grow. A failure can leave the disk grown. After a lost reply, the
 method checks the size again. An unchanged size at that check does not rule out
 later growth. Retry with the same target to verify and record it without growing
-it again. The method leaves the guest partition and file system unchanged. On
-most Linux cloud images, cloud-init runs `growpart` on the next boot. Check the
-file system size after boot.
+it again. Do not restart the host until such a retry has verified the size: a
+grow that outlives its session no longer holds the host-work slot that makes
+`restartHost` refuse. The method leaves the guest partition and file system
+unchanged. On most Linux cloud images, cloud-init runs `growpart` on the next
+boot. Check the file system size after boot.
 
 **Console pictures.** `consoleThumbnail` captures the screen of a running VM as
 a PNG (up to 2 MiB). The picture can show secrets typed on the guest console, so

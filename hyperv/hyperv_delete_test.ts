@@ -454,9 +454,11 @@ Deno.test("delete removes the VM's own folder only when it holds no file", () =>
       tidy,
       "for ($cur = $full; $cur; $cur = [System.IO.Path]::GetDirectoryName($cur)) {",
     );
+    const linkedAt = tidy.indexOf("$linked = $true");
+    const enumAt = tidy.indexOf("Get-ChildItem -LiteralPath $full -Recurse");
+    assert(linkedAt > 0 && enumAt > 0, "both lines exist");
     assert(
-      tidy.indexOf("$linked = $true") <
-        tidy.indexOf("Get-ChildItem -LiteralPath $full -Recurse"),
+      linkedAt < enumAt,
       "ancestors are checked before the folder is enumerated",
     );
     // No reparse point and no file at any depth.

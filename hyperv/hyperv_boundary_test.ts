@@ -575,8 +575,9 @@ Deno.test("every method accepts its arguments with the model's globals added", (
   // method arguments before it validates them; a strict top level refused
   // them live (provisionLinux, 2026-12-26).
   //
-  // Four methods have their own timeoutSec (provisionWindows, updatesInstall,
-  // restartHost, waitHost). The method's own value wins: updatesInstall
+  // Some methods have their own timeoutSec (for example provisionWindows,
+  // updatesInstall, restartHost, waitHost, uploadImage, resizeDisk). The
+  // method's own value wins: updatesInstall
   // (minimum 300 then) ran live on 2026-12-24 with the global default 30 and
   // passed. So those keep their own value here.
   for (const c of CASES) {
