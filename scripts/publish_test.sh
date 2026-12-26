@@ -118,7 +118,7 @@ import json, os, re, sys
 prompt = open(sys.argv[1] + ".prompt").read()
 os.remove(sys.argv[1] + ".prompt")
 env = os.environ.get
-text = "# Secrets & Security Review\nverdict: %s\n\n## Findings\n%s\n" % (env("STUB_VERDICT", "PASS"), env("STUB_FINDING", "none"))
+text = "# Secrets & Security Review\nverdict: %s\n\n## Findings\n%s\n%s" % (env("STUB_VERDICT", "PASS"), env("STUB_FINDING", "none"), env("STUB_AFTER", ""))
 m = re.search(r"=== \w{32} ADVERSARIAL SKELETON ===\n(.*?)\n=== \w{32} END ADVERSARIAL SKELETON ===", prompt, re.S)
 if m:
     rep = json.loads(m.group(1))
@@ -268,7 +268,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC STUB_MODELS STUB_WINDOW STUB_DAYBREAK
+  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC STUB_AFTER STUB_MODELS STUB_WINDOW STUB_DAYBREAK
   export STUB_NEW="$case_dir/pubtest"
   ext=pubtest
 }
@@ -839,6 +839,21 @@ with a note row~| 1 | block | x.ts:1 | The review input was truncated. | `…175
 with a fault in its report~| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |~issue
 whose one block is about the code~| 1 | block | x.ts:9 | Missing input validation. | `x` | fix |
 CASES
+
+sections='\n## Checked and clean\n1. Secrets and identifying information: not verified.\n7. Data written: see findings.\n\n## Data written by this extension\n- Not verified.\n'
+new_case
+export STUB_VERDICT="FAIL (incomplete input)" STUB_FINDING="$cut_row" STUB_REPORT=truncated STUB_AFTER="$(printf '%b' "$sections")"
+run_publish JP-GO
+check "an incomplete input with the fixed text in every section is no verdict" \
+  eval '[ $rc -ne 0 ] && has "NO VERDICT" && [ "$(records md)" = 1 ] && ! pushed'
+for extra in 'BLOCK: x.ts:9 logs a password.' '2. Credential handling: x.ts:9 logs a password.' '- `exec`: a password.'; do
+  new_case
+  export STUB_VERDICT="FAIL (incomplete input)" STUB_FINDING="$cut_row" STUB_REPORT=truncated STUB_AFTER="$(printf '%b%s\n' "$sections" "$extra")"
+  run_publish JP-GO
+  run_publish JP-GO
+  check "an incomplete input with other text after the findings is a real FAIL ($extra)" \
+    eval '[ $rc -ne 0 ] && has "review did not PASS" && [ "$(codex_calls)" = 1 ] && [ "$(records md)" = 0 ] && ! pushed'
+done
 
 new_case
 export STUB_VERDICT="FAIL (incomplete input)" STUB_FINDING="$cut_row" STUB_REPORT=truncated

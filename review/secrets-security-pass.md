@@ -46,6 +46,8 @@ missing, the evidence is `missing file: <path>`; for a cut, quote the mark of th
 
 `| 1 | block | <file>:1 | The review input was incomplete. | <evidence in backticks> | Provide the complete bordered input and request a new review. |`
 
+Under "Checked and clean" write only `<number>. <section title>: not verified.` for
+each section, and under "Data written by this extension" only `- Not verified.`
 Then give each dimension of the adversarial report the verdict `issue` and the note
 `input incomplete; cannot verify.` If the part that you did see has a fault, report
 the fault in its own row. The review is then a normal FAIL.

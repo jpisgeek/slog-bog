@@ -331,16 +331,27 @@ def old_faults(verdict, source=None):
     return ["| " + " | ".join(row) + " |" for row in rows]
 
 
-# The fixed text for an incomplete input (review/secrets-security-pass.md). Each
-# cell and each note must be that text and nothing more. Any other word can be a
-# finding about the code, so the review is then a real FAIL.
+# The fixed text for an incomplete input (review/secrets-security-pass.md). Every
+# line of the review, every cell of its one finding and every field of its report
+# must be that text and nothing more. Any other word can be a finding about the
+# code, so the review is then a real FAIL.
 INCOMPLETE = re.compile(r"^verdict:\s*FAIL \(incomplete input\)\s*$", re.M)
-INPUT_WHAT = re.compile(r"The review input was (?:truncated|incomplete)\."
-                        r"(?: The full published file set and all resource writes cannot be verified\.)?")
-INPUT_EVIDENCE = re.compile(r"`(?:…\d+ tokens truncated…|missing file: [\w./-]+)`")
-INPUT_FIX = re.compile(r"Provide the complete bordered input and request a new review\.")
+INPUT_CELLS = [re.compile(cell) for cell in (
+    r"1", r"block", r"`?[\w./-]+:\d+`?",
+    r"The review input was (?:truncated|incomplete)\."
+    r"(?: The full published file set and all resource writes cannot be verified\.)?",
+    r"`(?:…\d+ tokens truncated…|missing file: [\w./-]+)`",
+    r"Provide the complete bordered input and request a new review\.")]
 INPUT_NOTE = re.compile(r"(?:[\w./-]+(?::\d+)?: )?input (?:truncated|incomplete); "
                         r"cannot (?:verify|run mechanical (?:schema|name) checks)\.")
+INPUT_LINE = re.compile("|".join((
+    r"review-rule: (?:full|update of live version [\d.]+)", r"# Secrets & Security Review",
+    r"extension: [\w@/-]+\s+version: [\d.]+", r"content-hash: [0-9a-f]{64}",
+    r"reviewer: [\w.-]+(?: [\w.-]+)?\s+date: [\d-]+", r"verdict:\s*FAIL \(incomplete input\)",
+    r"## (?:%s)" % "|".join(re.escape(h) for h in HEADINGS[1:]),
+    r"\d\. (?:Secrets and identifying information|Credential handling|Transport and network|Untrusted input|"
+    r"Supply chain|Documentation matches code|Data written): (?:not verified|see findings)\.",
+    r"- Not verified\.")))
 
 
 def report_key(text):
@@ -365,14 +376,29 @@ def incomplete(verdict):
     if not INCOMPLETE.search(text):
         return False
     rows = findings(verdict)
-    if len(rows) != 1 or rows[0][1] != "block" or not (INPUT_WHAT.fullmatch(rows[0][3]) and
-            INPUT_EVIDENCE.fullmatch(rows[0][4]) and INPUT_FIX.fullmatch(rows[0][5])):
+    if len(rows) != 1 or not all(rule.fullmatch(cell) for rule, cell in zip(INPUT_CELLS, rows[0])):
         return False
-    if "```json" not in text:
+    # findings() read the table. Each other line must be fixed text too.
+    prose = re.sub(r"^```json[ \t]*\n.*?\n```[ \t]*$", "", text, count=1, flags=re.S | re.M)
+    prose = re.sub(r"^## Findings[ \t]*\n.*?(?=^## |\Z)", "", prose, flags=re.S | re.M)
+    if not all(INPUT_LINE.fullmatch(line.strip()) for line in prose.splitlines() if line.strip()):
+        return False
+    part = re.search(r"^## Findings[ \t]*\n(.*?)(?=^## |\Z)", text, re.S | re.M).group(1)
+    if any(line.strip() and "|" not in line for line in part.splitlines()):
+        return False
+    if "```" not in text:
         return True
     report = last_report(text)
-    return report is not None and bool(report[2]) and all(
-        v == "issue" and isinstance(note, str) and INPUT_NOTE.fullmatch(note) for _, v, note in report[2])
+    if report is None or not report[2]:
+        return False
+    raw = json.loads(re.findall(r"```json[ \t]*\n(.*?)\n```", text, re.S)[-1])
+    return set(raw) <= {"extension", "version", "reviewedAt", "dimensions"} and \
+        re.fullmatch(r"@[\w-]+/[\w-]+", str(raw["extension"])) is not None and \
+        re.fullmatch(r"[\d.]+", str(raw["version"])) is not None and \
+        re.fullmatch(r"[\dTZ:.+-]+|<ISO-8601 timestamp>", str(raw.get("reviewedAt", "0"))) is not None and \
+        all(set(d) <= {"id", "verdict", "note"} for d in raw["dimensions"]) and \
+        all(re.fullmatch(r"[a-z-]+", str(i)) and v == "issue" and isinstance(note, str) and INPUT_NOTE.fullmatch(note)
+            for i, v, note in report[2])
 
 
 def set_aside(verdict, reports):

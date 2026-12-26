@@ -86,7 +86,7 @@ its input was cut, and that FAIL then blocked the content for good. Three rules 
   list. A model that the list does not offer Daybreak for is refused too.
 - A review that says only "incomplete input" is no verdict. It stays in
   `reviews/<name>/` as `<hash>.incomplete-<time>.md`, never counts as a PASS, and
-  the same content can be reviewed again. Its finding and its report notes must be
+  the same content can be reviewed again. Every line of it must be
   the fixed text of the review format; else it is a real FAIL, which is never rerun.
 
 ## Why the 2026-12-17 refactor
