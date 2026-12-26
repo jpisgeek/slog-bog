@@ -1,5 +1,5 @@
 /**
- * Every reply that crosses the PowerShell boundary, in all 17 methods, is
+ * Every reply that crosses the PowerShell boundary, in all 18 methods, is
  * parsed whole against a closed schema before any field is read.
  *
  * These tests run each method's real handler with `Deno.Command` replaced by
@@ -77,6 +77,9 @@ const GUEST = {
   adminPassword: ADMIN_FIXTURE,
   authorizedKeys: [],
 };
+
+const LINUX_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV1K2ZLpIKGtS1ULVwlvdP1Q2kFqYn9+jfNIHVSzFJd fixture@example.invalid";
 
 const HOST_STATE = (lastBootTime: string): Json => ({
   osBuild: "26100.1000",
@@ -204,6 +207,27 @@ const CASES: Case[] = [
       guest: GUEST,
     },
     replies: [{ ...VM_CREATED, state: "Running" }],
+  },
+  {
+    method: "provisionLinux",
+    args: {
+      vmName: "vm1",
+      baseImage: "C:\\images\\linux.vhdx",
+      switchName: "lan",
+      diskMode: "copy",
+      secureBoot: "off",
+      nestedVirtualization: true,
+      guest: { hostname: "vm1", user: "ops", authorizedKeys: [LINUX_KEY] },
+    },
+    replies: [{
+      ...VM_CREATED,
+      parentPath: null,
+      secureBoot: "Off",
+      secureBootTemplate: null,
+      nestedVirtualization: true,
+      automaticCheckpoints: false,
+      seedPath: "C:\\VMs\\vm1\\seed.vhdx",
+    }],
   },
   {
     method: "waitReady",
@@ -399,7 +423,7 @@ Deno.test("every method is covered by a boundary case", () => {
     new Set(CASES.map((c) => c.method)),
     new Set(Object.keys(model.methods)),
   );
-  assertEquals(CASES.length, 17);
+  assertEquals(CASES.length, 18);
 });
 
 for (const c of CASES) {
@@ -699,4 +723,65 @@ Deno.test("a failed confirming read never claims disks a bad reply did not accou
   assertFalse(msg.includes("accounted for ("), msg);
   assertStringIncludes(msg, "keeps disks");
   assertStringIncludes(msg, "confirming read failed");
+});
+
+// --- provisionLinux and waitReady's neighbour fallback ----------------------
+
+Deno.test("provisionLinux refuses a reply whose settings differ from the request", async () => {
+  const c = ALT("provisionLinux");
+  const ok = c.replies[0];
+  for (
+    const bad of [
+      { ...ok, secureBoot: "On", secureBootTemplate: "x" },
+      { ...ok, secureBootTemplate: "MicrosoftUEFICertificateAuthority" },
+      { ...ok, nestedVirtualization: false },
+      { ...ok, name: "vm2" },
+    ]
+  ) {
+    const written: unknown[] = [];
+    await assertRejects(() => run(c, [bad], written));
+    assertEquals(written.length, 0, "a resource was written");
+  }
+});
+
+Deno.test("provisionLinux sends the seed in data, never as script text", async () => {
+  const c = ALT("provisionLinux");
+  sent = [];
+  await run(c, c.replies);
+  assertEquals(sent.length, 1);
+  assertFalse(sent[0].includes("AAAAC3NzaC1lZDI1NTE5"), "key in script text");
+  assertStringIncludes(sent[0], "$Data.userData");
+});
+
+Deno.test("waitReady stores where a neighbour-table address came from", async () => {
+  const c = ALT("waitReady");
+  const written: unknown[] = [];
+  await run(
+    { ...c, args: { vmName: "vm1", addressFrom: "kvp-or-neighbor" } },
+    [{ ...VM_READY, addressSource: "neighbor" }],
+    written,
+  );
+  assertEquals(written.length, 1);
+  assertStringIncludes(JSON.stringify(written), '"addressSource":"neighbor"');
+});
+
+Deno.test("waitReady refuses two neighbour addresses for one MAC", async () => {
+  const c = ALT("waitReady");
+  const written: unknown[] = [];
+  await assertRejects(
+    () =>
+      run(
+        { ...c, args: { vmName: "vm1", addressFrom: "kvp-or-neighbor" } },
+        [{ ambiguous: true, heartbeat: "OkApplicationsHealthy" }],
+        written,
+      ),
+    Error,
+    "more than one IPv4 address",
+  );
+  assertEquals(written.length, 0);
+  await assertRejects(
+    () => run(c, [{ ambiguous: true, heartbeat: "x", [MARK]: 1 }], written),
+    Error,
+    "did not match the expected shape",
+  );
 });

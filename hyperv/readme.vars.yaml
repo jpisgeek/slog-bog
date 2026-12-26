@@ -18,6 +18,57 @@ example: |
     port: 22
     timeoutSec: 30
 caveats: |
+  **Change notes (2026.12.26.2).**
+
+  - **New method `provisionLinux`.** It creates a stopped Generation 2 VM
+    from a Linux disk image that is already on the host as a `.vhdx`, and
+    adds a cloud-init seed disk. Its `diskMode` default is `copy` (not
+    `differencing` as in `createVm`). A copy keeps the image's virtual size:
+    grow the image before you copy it to the host, for example with
+    `qemu-img resize`. The seed is
+    `seed.vhdx` in the VM's folder: a 256 MB FAT32 disk with the volume label
+    `CIDATA` and the files `meta-data` and `user-data`, which cloud-init's
+    NoCloud source reads. It holds a host name, one user with SSH public keys
+    and no password, optional passwordless sudo (on by default) and up to 16
+    package names. There is no free-form cloud-config. The VM stays Off: run
+    `start`, then `waitReady`.
+  - **Secure Boot is a required choice in `provisionLinux`.** `on` uses the
+    `MicrosoftUEFICertificateAuthority` template, for an image with a
+    Microsoft-signed boot loader (shim). `off` turns Secure Boot off for
+    that VM only, for an unsigned boot loader or kernel. `createVm` and
+    `provisionWindows` still always keep Secure Boot on.
+  - **Nested virtualization.** `provisionLinux` takes
+    `nestedVirtualization` (default false). When it is true, the processor's
+    virtualization extensions are exposed to the guest, and the VM's
+    automatic stop action is `ShutDown`, because Hyper-V cannot save the
+    state of a VM with nested virtualization. Memory is static and automatic
+    checkpoints are off on every VM that `provisionLinux` makes. The method
+    reads each setting back (Secure Boot and its template, the system disk
+    first in the boot order, nested virtualization, static memory, no
+    checkpoints, the stop action) and fails, removing what it made, if one
+    differs.
+  - **`waitReady` can read the host's neighbour table.** With `addressFrom:
+    kvp-or-neighbor`, a guest that reports no address through the Hyper-V
+    data exchange daemon is found by its MAC address in the host's IPv4
+    neighbour (ARP) table. The host has an entry only after traffic with the
+    guest. Two different addresses for one MAC are refused. The default,
+    `kvp`, is unchanged. If it times out waiting for `ipv4`, the host has no
+    entry yet: find the guest's address where your network's DHCP server
+    leases it, or let the host reach the guest once (for example, ping the
+    leased address from the host), then run `waitReady` again. Many cloud images do not run the daemon; the
+    package that has it (for example `linux-cloud-tools-virtual` on Ubuntu,
+    `hyperv-daemons` on Fedora-family images) can go in `guest.packages`.
+  - **`delete` with `deleteDisks` removes the seed disk too**, because it
+    removes every disk attached to the VM, for a VM made with `diskMode:
+    copy`. With `differencing`, `delete` refuses `deleteDisks`
+    (`base-disk-in-chain`): delete the VM with its disks kept, then remove
+    `system.vhdx` with `deleteDisk`, and `seed.vhdx` with `deleteDisk` and
+    `allowBaseDisk: true` (the seed is not a differencing disk). A failure in `provisionLinux`
+    removes the VM, `system.vhdx`, `seed.vhdx` and the empty folder, and
+    never the base image.
+  - These changes have unit tests with a fake host only. They have not been
+    run on a host.
+
   **Change notes (2026.12.26.1).**
 
   - **A scan-only run has its own result.** The `@jpisgeek/windows-updates`
@@ -46,11 +97,13 @@ caveats: |
     was rotated", but the password can be changed before the check that
     proves it fails.
 
-  **Linux guests.** `createVm` can start from a Linux disk image that is
-  already on the host as a `.vhdx`, with `secureBootTemplate:
-  MicrosoftUEFICertificateAuthority`. This model does not upload an image,
-  attach a DVD or write a cloud-init seed, so the image must already hold
-  its user, SSH key and network settings.
+  **Linux guests.** Use `provisionLinux` for a cloud image: it writes the
+  seed that gives the guest its user and SSH key. `createVm` can also start
+  from a Linux disk image, with `secureBootTemplate:
+  MicrosoftUEFICertificateAuthority`, but then the image must already hold
+  its user, SSH key and network settings. This model does not upload an
+  image or attach a DVD: copy the `.vhdx` to the host first (a `qcow2` cloud
+  image converts with `qemu-img convert -O vhdx -o subformat=dynamic`).
 
   **Windows updates (since 2026.12.23.1).** Four methods patch the Hyper-V host.
   **Approving an update accepts its license terms:** `updatesInstall`
@@ -460,6 +513,13 @@ security: |
   script's text reaches PowerShell as a cmdlet argument on the host and as a
   script block in the guest, so Windows logging can record it (see below).
   Keep secrets out of scripts where you can.
+
+  **Linux seed.** The seed disk of `provisionLinux` is not encrypted and
+  stays attached to the VM. It holds only the host name, the user name, the
+  SSH public keys and the package names, so it holds no secret. The VM's
+  guest can read it, and so can anyone who can read the VM's folder on the
+  host. With `secureBoot: off`, the firmware runs any boot loader on the
+  disk; choose it only for an image you trust.
 
   **Guest passwords.** `provisionWindows` never writes `adminPassword` into
   a guest file. The one-time password it does write, in the answer file, is

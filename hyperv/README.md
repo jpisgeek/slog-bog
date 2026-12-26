@@ -10,7 +10,7 @@ not a periodic sweep. Lifecycle methods mutate, and each destructive one makes
 the caller name what it is about to destroy. There is no REST or JSON-RPC
 surface for Hyper-V, so PowerShell is the API and SSH is how it is reached.
 
-**Version** `2026.12.26.1` · **License** MIT · **Source**
+**Version** `2026.12.26.2` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/hyperv
 
 ## Install
@@ -136,15 +136,46 @@ that disk, so the disk must be deleted.
 | `guest`      | object                   | yes      |                  | Windows guest setup: os ("windows"), computerName (1-15 characters), adminPassword (sensitive, 14-127 characters; set by rotation, never written to a guest file or passed to a cmdlet in plain text), authorizedKeys (up to 16 unique SSH public keys), timeZone (optional, default "UTC") and enableSsh (default true). See "Windows guest" below. |
 | `timeoutSec` | integer                  | no       | `1200`           | Seconds for first boot, setup, rotation and the setup-complete check. Creating the VM and cleaning up after a failure get 300 more, and the SSH call itself up to 10 more, so a run (and the behavior's lock) takes up to about timeoutSec + 310 seconds; this is a time limit on the call, not a promise about the guest.                           |
 
+#### `provisionLinux`
+
+Create a stopped Generation 2 VM from a Linux disk image, with a cloud-init
+NoCloud seed disk (seed.vhdx, FAT32, label CIDATA) that holds the host name, one
+user with SSH public keys and no password, and optional packages. secureBoot is
+required: on uses the MicrosoftUEFICertificateAuthority template, off turns
+Secure Boot off for this VM. nestedVirtualization exposes the processor's
+virtualization extensions. Memory is static and automatic checkpoints are off. A
+failure removes the VM, its system disk and its seed disk. delete with
+deleteDisks removes both disks.
+
+| argument               | type                     | required | default  | description                                                                                                                                                                                                                                                                                                             |
+| ---------------------- | ------------------------ | -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vmName`               | string                   | yes      |          | Name of the target virtual machine.                                                                                                                                                                                                                                                                                     |
+| `baseImage`            | string                   | yes      |          |                                                                                                                                                                                                                                                                                                                         |
+| `switchName`           | string                   | yes      |          |                                                                                                                                                                                                                                                                                                                         |
+| `cpuCount`             | integer                  | no       | `2`      |                                                                                                                                                                                                                                                                                                                         |
+| `memoryGb`             | integer                  | no       | `4`      |                                                                                                                                                                                                                                                                                                                         |
+| `diskMode`             | `differencing` \| `copy` | no       | `"copy"` | copy (default) gives the VM its own system.vhdx, so delete with deleteDisks removes it and the seed. differencing makes a child of baseImage: delete then refuses deleteDisks (base-disk-in-chain), so delete with disks kept, then remove system.vhdx with deleteDisk and seed.vhdx with deleteDisk and allowBaseDisk. |
+| `guest`                | object                   | yes      |          |                                                                                                                                                                                                                                                                                                                         |
+| `guest.hostname`       | string                   | yes      |          |                                                                                                                                                                                                                                                                                                                         |
+| `guest.user`           | string                   | yes      |          |                                                                                                                                                                                                                                                                                                                         |
+| `guest.authorizedKeys` | array of string          | yes      |          |                                                                                                                                                                                                                                                                                                                         |
+| `guest.sudo`           | boolean                  | no       | `true`   | Give the user passwordless sudo. The account has no password, so sudo without this asks for one that does not exist.                                                                                                                                                                                                    |
+| `guest.packages`       | array of string          | no       | `[]`     | Packages cloud-init installs at first boot, for example the Hyper-V daemons that report the guest's address. Needs network in the guest.                                                                                                                                                                                |
+| `secureBoot`           | `on` \| `off`            | yes      |          | Required, no default. "on" keeps Secure Boot with the MicrosoftUEFICertificateAuthority template, for an image with a Microsoft-signed boot loader (shim). "off" turns Secure Boot off for this VM only, for an unsigned boot loader or kernel. Windows guests use provisionWindows, which never turns it off.          |
+| `nestedVirtualization` | boolean                  | no       | `false`  | Expose the processor's virtualization extensions to the guest, so it can run its own VMs. Memory is static on every VM this model makes. With this on, the VM's automatic stop action is ShutDown, because Hyper-V cannot save the state of a VM with nested virtualization.                                            |
+
 #### `waitReady`
 
-Wait for heartbeat, IPv4, and the optional TCP port.
+Wait for heartbeat, IPv4, and the optional TCP port. addressFrom kvp-or-neighbor
+also reads the host's neighbour table by MAC address when the guest reports no
+address.
 
-| argument     | type    | required | default | description                         |
-| ------------ | ------- | -------- | ------- | ----------------------------------- |
-| `vmName`     | string  | yes      |         | Name of the target virtual machine. |
-| `timeoutSec` | integer | no       | `600`   |                                     |
-| `tcpPort`    | integer | no       |         |                                     |
+| argument      | type                       | required | default | description                                                                                                                                                                                                                                                                                                                          |
+| ------------- | -------------------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `vmName`      | string                     | yes      |         | Name of the target virtual machine.                                                                                                                                                                                                                                                                                                  |
+| `timeoutSec`  | integer                    | no       | `600`   |                                                                                                                                                                                                                                                                                                                                      |
+| `tcpPort`     | integer                    | no       |         |                                                                                                                                                                                                                                                                                                                                      |
+| `addressFrom` | `kvp` \| `kvp-or-neighbor` | no       | `"kvp"` | Where the IPv4 address comes from. "kvp" (default): the guest's Hyper-V data exchange daemon only. "kvp-or-neighbor": if the guest reports none, the host's IPv4 neighbour (ARP) table, matched by the VM's MAC address. The host knows a neighbour only after traffic with it, and two different addresses for one MAC are refused. |
 
 #### `guestExec`
 
@@ -247,19 +278,19 @@ disks in place and use deleteDisk on its child.
 
 ### Data written
 
-| resource        | lifetime | fields                                                                                                                                                                                                                                  | description                                                                                               |
-| --------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `updateScan`    | infinite | `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                                                  | Pending software updates and host restart facts, from updatesScan.                                        |
-| `updateInstall` | infinite | `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `unchecked`, `unknown`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete` | Each approved update's outcome, from updatesInstall.                                                      |
-| `hostRestart`   | infinite | `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                             | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
-| `hostBoot`      | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                                       | Proof of a stable boot after a restart, from waitHost.                                                    |
-| `image`         | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                                                               | Windows golden image metadata.                                                                            |
-| `exec`          | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                           | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
-| `diskDelete`    | infinite | `path`, `vhdType`, `parentPath`                                                                                                                                                                                                         | Verified removal of one virtual disk.                                                                     |
-| `vmHost`        | infinite | `name`, `logicalProcessorCount`, `memoryCapacityBytes`, `virtualMachinePath`, `vmCount`, `switchCount`                                                                                                                                  | The Hyper-V host itself: capacity and where it keeps VMs.                                                 |
-| `vm`            | infinite | `name`, `state`, `status`, `generation`, `cpuCount`, `memoryAssignedBytes`, `uptimeSeconds`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`                                                                                 | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
-| `checkpoint`    | infinite | `vmName`, `name`, `checkpointType`, `createdAt`, `parentName`                                                                                                                                                                           | One record per checkpoint. createdAt is normalised to ISO-8601 from the /Date(ms)/ form PowerShell emits. |
-| `vmSwitch`      | infinite | `name`, `switchType`                                                                                                                                                                                                                    | One record per virtual switch, with its type resolved from the numeric form PowerShell returns.           |
+| resource        | lifetime | fields                                                                                                                                                                                                                                                                   | description                                                                                               |
+| --------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `updateScan`    | infinite | `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                                                                                   | Pending software updates and host restart facts, from updatesScan.                                        |
+| `updateInstall` | infinite | `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `unchecked`, `unknown`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete`                                  | Each approved update's outcome, from updatesInstall.                                                      |
+| `hostRestart`   | infinite | `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                                              | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
+| `hostBoot`      | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                                                                        | Proof of a stable boot after a restart, from waitHost.                                                    |
+| `image`         | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                                                                                                | Windows golden image metadata.                                                                            |
+| `exec`          | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                            | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
+| `diskDelete`    | infinite | `path`, `vhdType`, `parentPath`                                                                                                                                                                                                                                          | Verified removal of one virtual disk.                                                                     |
+| `vmHost`        | infinite | `name`, `logicalProcessorCount`, `memoryCapacityBytes`, `virtualMachinePath`, `vmCount`, `switchCount`                                                                                                                                                                   | The Hyper-V host itself: capacity and where it keeps VMs.                                                 |
+| `vm`            | infinite | `name`, `state`, `status`, `generation`, `cpuCount`, `memoryAssignedBytes`, `uptimeSeconds`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`, `addressSource`, `secureBoot`, `secureBootTemplate`, `nestedVirtualization`, `automaticCheckpoints`, `seedPath` | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
+| `checkpoint`    | infinite | `vmName`, `name`, `checkpointType`, `createdAt`, `parentName`                                                                                                                                                                                                            | One record per checkpoint. createdAt is normalised to ISO-8601 from the /Date(ms)/ form PowerShell emits. |
+| `vmSwitch`      | infinite | `name`, `switchType`                                                                                                                                                                                                                                                     | One record per virtual switch, with its type resolved from the numeric form PowerShell returns.           |
 
 ## Example
 
@@ -273,6 +304,56 @@ globalArguments:
 ```
 
 ## Caveats
+
+**Change notes (2026.12.26.2).**
+
+- **New method `provisionLinux`.** It creates a stopped Generation 2 VM from a
+  Linux disk image that is already on the host as a `.vhdx`, and adds a
+  cloud-init seed disk. Its `diskMode` default is `copy` (not `differencing` as
+  in `createVm`). A copy keeps the image's virtual size: grow the image before
+  you copy it to the host, for example with `qemu-img resize`. The seed is
+  `seed.vhdx` in the VM's folder: a 256 MB FAT32 disk with the volume label
+  `CIDATA` and the files `meta-data` and `user-data`, which cloud-init's NoCloud
+  source reads. It holds a host name, one user with SSH public keys and no
+  password, optional passwordless sudo (on by default) and up to 16 package
+  names. There is no free-form cloud-config. The VM stays Off: run `start`, then
+  `waitReady`.
+- **Secure Boot is a required choice in `provisionLinux`.** `on` uses the
+  `MicrosoftUEFICertificateAuthority` template, for an image with a
+  Microsoft-signed boot loader (shim). `off` turns Secure Boot off for that VM
+  only, for an unsigned boot loader or kernel. `createVm` and `provisionWindows`
+  still always keep Secure Boot on.
+- **Nested virtualization.** `provisionLinux` takes `nestedVirtualization`
+  (default false). When it is true, the processor's virtualization extensions
+  are exposed to the guest, and the VM's automatic stop action is `ShutDown`,
+  because Hyper-V cannot save the state of a VM with nested virtualization.
+  Memory is static and automatic checkpoints are off on every VM that
+  `provisionLinux` makes. The method reads each setting back (Secure Boot and
+  its template, the system disk first in the boot order, nested virtualization,
+  static memory, no checkpoints, the stop action) and fails, removing what it
+  made, if one differs.
+- **`waitReady` can read the host's neighbour table.** With
+  `addressFrom:
+  kvp-or-neighbor`, a guest that reports no address through the
+  Hyper-V data exchange daemon is found by its MAC address in the host's IPv4
+  neighbour (ARP) table. The host has an entry only after traffic with the
+  guest. Two different addresses for one MAC are refused. The default, `kvp`, is
+  unchanged. If it times out waiting for `ipv4`, the host has no entry yet: find
+  the guest's address where your network's DHCP server leases it, or let the
+  host reach the guest once (for example, ping the leased address from the
+  host), then run `waitReady` again. Many cloud images do not run the daemon;
+  the package that has it (for example `linux-cloud-tools-virtual` on Ubuntu,
+  `hyperv-daemons` on Fedora-family images) can go in `guest.packages`.
+- **`delete` with `deleteDisks` removes the seed disk too**, because it removes
+  every disk attached to the VM, for a VM made with `diskMode:
+  copy`. With
+  `differencing`, `delete` refuses `deleteDisks` (`base-disk-in-chain`): delete
+  the VM with its disks kept, then remove `system.vhdx` with `deleteDisk`, and
+  `seed.vhdx` with `deleteDisk` and `allowBaseDisk: true` (the seed is not a
+  differencing disk). A failure in `provisionLinux` removes the VM,
+  `system.vhdx`, `seed.vhdx` and the empty folder, and never the base image.
+- These changes have unit tests with a fake host only. They have not been run on
+  a host.
 
 **Change notes (2026.12.26.1).**
 
@@ -301,12 +382,14 @@ globalArguments:
   was verified".** They said "before the administrator password was rotated",
   but the password can be changed before the check that proves it fails.
 
-**Linux guests.** `createVm` can start from a Linux disk image that is already
-on the host as a `.vhdx`, with
-`secureBootTemplate:
-MicrosoftUEFICertificateAuthority`. This model does not
-upload an image, attach a DVD or write a cloud-init seed, so the image must
-already hold its user, SSH key and network settings.
+**Linux guests.** Use `provisionLinux` for a cloud image: it writes the seed
+that gives the guest its user and SSH key. `createVm` can also start from a
+Linux disk image, with `secureBootTemplate:
+MicrosoftUEFICertificateAuthority`,
+but then the image must already hold its user, SSH key and network settings.
+This model does not upload an image or attach a DVD: copy the `.vhdx` to the
+host first (a `qcow2` cloud image converts with
+`qemu-img convert -O vhdx -o subformat=dynamic`).
 
 **Windows updates (since 2026.12.23.1).** Four methods patch the Hyper-V host.
 **Approving an update accepts its license terms:** `updatesInstall` accepts the
@@ -689,6 +772,13 @@ sensitive, as are its `user` and `password` and `provisionWindows`'s whole
 redaction covers Swamp only, not Windows: the script's text reaches PowerShell
 as a cmdlet argument on the host and as a script block in the guest, so Windows
 logging can record it (see below). Keep secrets out of scripts where you can.
+
+**Linux seed.** The seed disk of `provisionLinux` is not encrypted and stays
+attached to the VM. It holds only the host name, the user name, the SSH public
+keys and the package names, so it holds no secret. The VM's guest can read it,
+and so can anyone who can read the VM's folder on the host. With
+`secureBoot: off`, the firmware runs any boot loader on the disk; choose it only
+for an image you trust.
 
 **Guest passwords.** `provisionWindows` never writes `adminPassword` into a
 guest file. The one-time password it does write, in the answer file, is rotated

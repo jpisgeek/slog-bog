@@ -395,6 +395,15 @@ const VmSchema = z.object({
   ipv4: z.ipv4().optional(),
   heartbeat: z.string().optional(),
   elapsedMs: z.number().nonnegative().optional(),
+  // waitReady with addressFrom kvp-or-neighbor, when the address came from
+  // the host's neighbour table.
+  addressSource: z.literal("neighbor").optional(),
+  // provisionLinux only: what it set and read back.
+  secureBoot: z.enum(["On", "Off"]).optional(),
+  secureBootTemplate: z.string().nullable().optional(),
+  nestedVirtualization: z.boolean().optional(),
+  automaticCheckpoints: z.boolean().optional(),
+  seedPath: z.string().optional(),
 });
 
 const CheckpointSchema = z.object({
@@ -561,10 +570,136 @@ export const ProvisionWindowsArgsSchema = CreateBareVmArgsSchema.extend({
   ),
 });
 
+/** A Linux host name: one lower-case DNS label. */
+export const LinuxHostname = z.string().min(1).max(63).regex(
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/,
+  "expected one lower-case DNS label",
+);
+
+/** A Linux login name that cloud-init creates. Never root. */
+export const LinuxUser = z.string().min(1).max(32).regex(
+  /^[a-z_][a-z0-9_-]*$/,
+  "expected a lower-case login name",
+).refine((name) => name !== "root", "the guest user cannot be root");
+
+/** A distribution package name, as apt and dnf spell them. */
+export const LinuxPackage = z.string().min(1).max(64).regex(
+  /^[a-z0-9][a-z0-9+._-]*$/,
+  "expected a plain package name",
+);
+
+/**
+ * The Linux guest that provisionLinux writes into the cloud-init seed. No
+ * password and no free-form cloud-config: every field is checked against a
+ * fixed pattern and the YAML is rendered from these fields only, so the seed
+ * holds no secret and no caller text that YAML could read as structure.
+ */
+export const LinuxGuest = z.object({
+  hostname: LinuxHostname,
+  user: LinuxUser,
+  authorizedKeys: AuthorizedKeys.refine(
+    (keys) => keys.length >= 1,
+    "at least one SSH public key is needed: the guest has no password",
+  ),
+  sudo: z.boolean().default(true).describe(
+    "Give the user passwordless sudo. The account has no password, so sudo " +
+      "without this asks for one that does not exist.",
+  ),
+  packages: z.array(LinuxPackage).max(16).default([]).describe(
+    "Packages cloud-init installs at first boot, for example the Hyper-V " +
+      "daemons that report the guest's address. Needs network in the guest.",
+  ),
+}).strict();
+
+/**
+ * Arguments for provisionLinux: a stopped Generation 2 VM from a Linux disk
+ * image, with a cloud-init NoCloud seed disk.
+ */
+export const ProvisionLinuxArgsSchema = CreateVmArgsSchema.omit({
+  guest: true,
+}).extend({
+  guest: LinuxGuest,
+  diskMode: z.enum(["differencing", "copy"]).default("copy").describe(
+    "copy (default) gives the VM its own system.vhdx, so delete with " +
+      "deleteDisks removes it and the seed. differencing makes a child of " +
+      "baseImage: delete then refuses deleteDisks (base-disk-in-chain), so " +
+      "delete with disks kept, then remove system.vhdx with deleteDisk and " +
+      "seed.vhdx with deleteDisk and allowBaseDisk.",
+  ),
+  secureBoot: z.enum(["on", "off"]).describe(
+    'Required, no default. "on" keeps Secure Boot with the ' +
+      "MicrosoftUEFICertificateAuthority template, for an image with a " +
+      'Microsoft-signed boot loader (shim). "off" turns Secure Boot off for ' +
+      "this VM only, for an unsigned boot loader or kernel. Windows guests " +
+      "use provisionWindows, which never turns it off.",
+  ),
+  nestedVirtualization: z.boolean().default(false).describe(
+    "Expose the processor's virtualization extensions to the guest, so it " +
+      "can run its own VMs. Memory is static on every VM this model makes. " +
+      "With this on, the VM's automatic stop action is ShutDown, because " +
+      "Hyper-V cannot save the state of a VM with nested virtualization.",
+  ),
+}).strict();
+
+/** The two seed files, rendered from checked fields only. */
+export type LinuxSeed = { metaData: string; userData: string };
+
+/** YAML double-quoted scalar for text that holds no quote or backslash. */
+function yamlQuoted(text: string): string {
+  if (/["\\]/.test(text) || hasControlChar(text)) {
+    throw new Error("seed text cannot be quoted");
+  }
+  return `"${text}"`;
+}
+
+/**
+ * Render the NoCloud seed. instanceId must be new for each VM: cloud-init
+ * runs its first-boot setup once per instance ID.
+ */
+export function renderLinuxSeed(input: unknown, instanceId: string): LinuxSeed {
+  const guest = LinuxGuest.parse(input);
+  ProvisionNonce.parse(instanceId);
+  const metaData = [
+    `instance-id: ${yamlQuoted(`iid-${instanceId}`)}`,
+    `local-hostname: ${yamlQuoted(guest.hostname)}`,
+    "",
+  ].join("\n");
+  const lines = [
+    "#cloud-config",
+    `hostname: ${yamlQuoted(guest.hostname)}`,
+    "preserve_hostname: false",
+    "manage_etc_hosts: true",
+    "ssh_pwauth: false",
+    "disable_root: true",
+    "users:",
+    `  - name: ${yamlQuoted(guest.user)}`,
+    '    shell: "/bin/bash"',
+    "    lock_passwd: true",
+  ];
+  if (guest.sudo) lines.push('    sudo: "ALL=(ALL) NOPASSWD:ALL"');
+  lines.push("    ssh_authorized_keys:");
+  for (const key of guest.authorizedKeys) {
+    lines.push(`      - ${yamlQuoted(key)}`);
+  }
+  if (guest.packages.length > 0) {
+    lines.push("packages:");
+    for (const pkg of guest.packages) lines.push(`  - ${yamlQuoted(pkg)}`);
+  }
+  lines.push("");
+  return { metaData, userData: lines.join("\n") };
+}
+
 /** Arguments for a readiness probe. */
 export const WaitReadyArgsSchema = VmNameArgs.extend({
   timeoutSec: z.number().int().min(30).max(1800).default(600),
   tcpPort: z.number().int().min(1).max(65535).optional(),
+  addressFrom: z.enum(["kvp", "kvp-or-neighbor"]).default("kvp").describe(
+    'Where the IPv4 address comes from. "kvp" (default): the guest\'s ' +
+      'Hyper-V data exchange daemon only. "kvp-or-neighbor": if the guest ' +
+      "reports none, the host's IPv4 neighbour (ARP) table, matched by the " +
+      "VM's MAC address. The host knows a neighbour only after traffic with " +
+      "it, and two different addresses for one MAC are refused.",
+  ),
 });
 
 /** Arguments for a PowerShell Direct invocation. */
@@ -2860,6 +2995,7 @@ export const VmResultRecord = z.object({
   ipv4: z.ipv4().optional(),
   heartbeat: z.enum(READY_HEARTBEATS).optional(),
   elapsedMs: Measure(0, 1e7).optional(),
+  addressSource: z.literal("neighbor").optional(),
 }).strict();
 
 /** createVm's and provisionWindows's success reply: no readiness fields. */
@@ -2867,6 +3003,7 @@ export const VmCreatedRecord = VmResultRecord.omit({
   ipv4: true,
   heartbeat: true,
   elapsedMs: true,
+  addressSource: true,
 }).strict();
 
 /** waitReady's ready reply: the readiness fields are all required. */
@@ -3371,6 +3508,204 @@ async function provisionWindows(
   return await writeProvisionVm(g, args.vmName, result, ctx);
 }
 
+/** provisionLinux's success reply: the VM record and what was set. */
+export const LinuxVmCreatedRecord = VmCreatedRecord.extend({
+  secureBoot: z.enum(["On", "Off"]),
+  secureBootTemplate: z.literal("MicrosoftUEFICertificateAuthority")
+    .nullable(),
+  nestedVirtualization: z.boolean(),
+  automaticCheckpoints: z.literal(false),
+  seedPath: WindowsPath,
+}).strict();
+
+/** The host request for provisionLinux. The seed travels only in $Data. */
+export function provisionLinuxRequest(
+  input: unknown,
+  instanceId: string,
+): StdinRequest {
+  const args = ProvisionLinuxArgsSchema.parse(input);
+  const seed = renderLinuxSeed(args.guest, instanceId);
+  const { guest: _guest, ...rest } = args;
+  return {
+    data: { ...rest, metaData: seed.metaData, userData: seed.userData },
+    script: ProvisionLinuxScript,
+  };
+}
+
+/**
+ * Create the VM, its system disk and its seed disk, then set firmware,
+ * memory, processor and checkpoints. The VM stays Off. On any failure it
+ * removes what it created (VM, system.vhdx, seed.vhdx, an empty folder) and
+ * rethrows; the base image is never touched.
+ *
+ * The seed is a small FAT32 disk with the volume label CIDATA and the files
+ * meta-data and user-data, which cloud-init's NoCloud source reads. It is
+ * made with the host's own disk cmdlets: no ISO tool and no upload.
+ */
+const ProvisionLinuxScript = PathPresence + PsText + FileIdentity +
+  FolderCase + CasePath + String.raw`
+$ProgressPreference = 'SilentlyContinue'
+$name = $Data.vmName
+if (@(Get-VM -ErrorAction Stop | Where-Object { Test-SameName $_.Name $name }).Count -ne 0) { throw 'VM already exists' }
+if (@(Get-VMSwitch -ErrorAction Stop | Where-Object { Test-SameName $_.Name $Data.switchName }).Count -ne 1) {
+  throw 'switch does not exist'
+}
+$root = (Get-VMHost).VirtualMachinePath
+if ($name -match '[\\/:<>|"?*]' -or $name.EndsWith('.', [StringComparison]::Ordinal)) { throw 'VM name is not a safe directory component' }
+$folder = Join-Path $root $name
+Assert-CaseInsensitivePath $folder
+Assert-CaseInsensitivePath $Data.baseImage
+if (Test-Present $folder) { throw 'VM folder already exists' }
+$diskPath = Join-Path $folder 'system.vhdx'
+$seedPath = Join-Path $folder 'seed.vhdx'
+$parentPath = $null
+$folderCreated = $false
+$created = $false
+$seedCreated = $false
+$seedMounted = $false
+$vm = $null
+try {
+  New-Item -Path $folder -ItemType Directory | Out-Null
+  $folderCreated = $true
+  # Set before each disk is made: the folder is new, so any file at these
+  # paths is this run's, also a partial copy or a disk whose read failed.
+  $created = $true
+  if (Test-SameText $Data.diskMode 'differencing') {
+    New-VHD -Path $diskPath -ParentPath $Data.baseImage -Differencing | Out-Null
+    $parentPath = (Get-VHD -Path $diskPath).ParentPath
+  } else {
+    Copy-Item -LiteralPath $Data.baseImage -Destination $diskPath
+  }
+  $seedCreated = $true
+  New-VHD -Path $seedPath -SizeBytes 256MB -Dynamic | Out-Null
+  $mounted = Mount-VHD -Path $seedPath -NoDriveLetter -PassThru
+  $seedMounted = $true
+  Initialize-Disk -Number $mounted.DiskNumber -PartitionStyle MBR
+  $partition = New-Partition -DiskNumber $mounted.DiskNumber -UseMaximumSize -AssignDriveLetter
+  Format-Volume -Partition $partition -FileSystem FAT32 -NewFileSystemLabel 'CIDATA' -Confirm:$false -Force | Out-Null
+  $letter = (Get-Partition -DiskNumber $mounted.DiskNumber -PartitionNumber $partition.PartitionNumber).DriveLetter
+  if (-not $letter) { throw 'seed volume got no drive letter' }
+  $utf8 = [System.Text.UTF8Encoding]::new($false)
+  [IO.File]::WriteAllText(($letter + ':\meta-data'), $Data.metaData, $utf8)
+  [IO.File]::WriteAllText(($letter + ':\user-data'), $Data.userData, $utf8)
+  Dismount-VHD -Path $seedPath
+  $seedMounted = $false
+  $vm = New-VM -Name $name -Path $root -Generation 2 -VHDPath $diskPath -SwitchName $Data.switchName -MemoryStartupBytes ($Data.memoryGb * 1GB)
+  Add-VMHardDiskDrive -VM $vm -Path $seedPath
+  $systemDrive = @(Get-VMHardDiskDrive -VM $vm | Where-Object { Test-SameName $_.Path $diskPath })
+  if ($systemDrive.Count -ne 1) { throw 'system disk drive not found' }
+  if (Test-SameText $Data.secureBoot 'off') {
+    Set-VMFirmware -VM $vm -EnableSecureBoot Off -FirstBootDevice $systemDrive[0]
+  } else {
+    Set-VMFirmware -VM $vm -EnableSecureBoot On -SecureBootTemplate 'MicrosoftUEFICertificateAuthority' -FirstBootDevice $systemDrive[0]
+  }
+  Set-VMMemory -VM $vm -DynamicMemoryEnabled $false
+  Set-VMProcessor -VM $vm -Count $Data.cpuCount -ExposeVirtualizationExtensions ([bool]$Data.nestedVirtualization)
+  if ([bool]$Data.nestedVirtualization) {
+    Set-VM -VM $vm -AutomaticCheckpointsEnabled $false -AutomaticStopAction ShutDown
+  } else {
+    Set-VM -VM $vm -AutomaticCheckpointsEnabled $false
+  }
+  Enable-VMIntegrationService -VM $vm -Name 'Guest Service Interface'
+  $vm = Get-VM -Id $vm.Id
+  # Read back what was set: a zero exit is not proof.
+  $firmware = Get-VMFirmware -VM $vm
+  $secureBoot = $firmware.SecureBoot.ToString()
+  $wantBoot = if (Test-SameText $Data.secureBoot 'off') { 'Off' } else { 'On' }
+  if (-not (Test-SameName $secureBoot $wantBoot)) { throw 'Secure Boot read-back differs' }
+  $nested = [bool](Get-VMProcessor -VM $vm).ExposeVirtualizationExtensions
+  if ($nested -xor [bool]$Data.nestedVirtualization) { throw 'nested virtualization read-back differs' }
+  if ((Get-VMMemory -VM $vm).DynamicMemoryEnabled) { throw 'dynamic memory read-back differs' }
+  if ($vm.AutomaticCheckpointsEnabled) { throw 'automatic checkpoints read-back differs' }
+  if (@(Get-VMSnapshot -VM $vm).Count -ne 0) { throw 'new VM has checkpoints' }
+  $template = $null
+  if (Test-SameText $wantBoot 'On') {
+    $template = [string]$firmware.SecureBootTemplate
+    if (-not (Test-SameName $template 'MicrosoftUEFICertificateAuthority')) { throw 'Secure Boot template read-back differs' }
+  }
+  $first = @($firmware.BootOrder)[0]
+  if ($null -eq $first -or $null -eq $first.Device -or -not (Test-SameName ([string]$first.Device.Path) $diskPath)) {
+    throw 'boot order read-back differs'
+  }
+  if ([bool]$Data.nestedVirtualization -and -not (Test-SameText $vm.AutomaticStopAction.ToString() 'ShutDown')) {
+    throw 'automatic stop action read-back differs'
+  }
+} catch {
+  if ($seedMounted) { try { Dismount-VHD -Path $seedPath } catch { <# cleanup goes on; the first error is rethrown #> } }
+  if ($vm) { Remove-VM -Force -VM $vm }
+  if ($seedCreated -and (Test-Present $seedPath)) { Remove-Item -LiteralPath $seedPath }
+  if ($created -and (Test-Present $diskPath)) { Remove-Item -LiteralPath $diskPath }
+  if ($folderCreated -and (Test-Path -LiteralPath $folder -PathType Container) -and
+      @([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0) {
+    [IO.Directory]::Delete($folder, $false)
+  }
+  throw
+}
+$additional = @{
+  secureBoot = $wantBoot; secureBootTemplate = $template
+  nestedVirtualization = $nested; automaticCheckpoints = $false
+  seedPath = [string]$seedPath
+}
+` + VmResultScript;
+
+async function provisionLinux(
+  input: z.infer<typeof ProvisionLinuxArgsSchema>,
+  ctx: Ctx,
+) {
+  const args = ProvisionLinuxArgsSchema.parse(input);
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const raw = await runPowerShell(
+    g,
+    "",
+    ctx.signal,
+    provisionLinuxRequest(args, provisionNonce()),
+  );
+  const record = parseRow(
+    LinuxVmCreatedRecord,
+    oneEnvelope(raw, "provisionLinux"),
+    "provisionLinux reply",
+  );
+  if (record.secureBoot !== (args.secureBoot === "off" ? "Off" : "On")) {
+    throw new Error("provisionLinux: Secure Boot differs from the request");
+  }
+  if ((record.secureBootTemplate === null) !== (args.secureBoot === "off")) {
+    throw new Error("provisionLinux: Secure Boot template differs");
+  }
+  if (record.nestedVirtualization !== args.nestedVirtualization) {
+    throw new Error("provisionLinux: nested virtualization differs");
+  }
+  return await writeProvisionVm(g, args.vmName, record, ctx);
+}
+
+/**
+ * The IPv4 addresses the host's neighbour (ARP) table holds for the VM's MAC
+ * addresses, each once. Only usable entries count (not Unreachable or
+ * Incomplete), and link-local, loopback and zero addresses never do. The
+ * table is listed whole with errors stopping, so a failed read is an error,
+ * not "no address". The caller refuses more than one.
+ */
+export const FindNeighborAddress = String.raw`
+function Format-Mac([string]$mac) {
+  if (-not [regex]::IsMatch($mac, '^[0-9A-Fa-f]{12}$')) { return $null }
+  $u = $mac.ToUpperInvariant()
+  return [string]::Join('-', @(0, 2, 4, 6, 8, 10 | ForEach-Object { $u.Substring($_, 2) }))
+}
+function Find-NeighborAddress($vm) {
+  $macs = @(Get-VMNetworkAdapter -VM $vm | ForEach-Object { Format-Mac ([string]$_.MacAddress) } |
+    Where-Object { $_ -and -not (Test-SameText $_ '00-00-00-00-00-00') })
+  if ($macs.Count -eq 0) { return @() }
+  $seen = New-Object System.Collections.Generic.HashSet[string] ([StringComparer]::Ordinal)
+  foreach ($n in @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction Stop)) {
+    if (-not (Test-TextIn ([string]$n.LinkLayerAddress).ToUpperInvariant() $macs)) { continue }
+    if (-not (Test-TextIn ([string]$n.State) @('Reachable', 'Stale', 'Delay', 'Probe', 'Permanent'))) { continue }
+    $a = [string]$n.IPAddress
+    if (-not [regex]::IsMatch($a, '^\d{1,3}(\.\d{1,3}){3}$') -or [regex]::IsMatch($a, '^(169\.254|127\.|0\.)')) { continue }
+    [void]$seen.Add($a)
+  }
+  return @($seen)
+}
+`;
+
 /**
  * waitReady's three replies. Each is closed, and their keys differ, so exactly
  * one can match: ready (a full VM record), a failed heartbeat (one of the
@@ -3385,6 +3720,10 @@ export const WaitReadyResponse = z.union([
   }).strict(),
   z.object({
     timeout: z.enum(["heartbeat", "ipv4", "tcp"]),
+    heartbeat: RemoteText(64).nullable(),
+  }).strict(),
+  z.object({
+    ambiguous: z.literal(true),
     heartbeat: RemoteText(64).nullable(),
   }).strict(),
 ]);
@@ -3414,7 +3753,7 @@ async function waitReady(input: z.infer<typeof WaitReadyArgsSchema>, ctx: Ctx) {
     },
     script: String.raw`
 $ProgressPreference = 'SilentlyContinue'
-` + RESOLVE_ONE_VM_FROM_DATA + String.raw`$vmId = $vm.Id
+` + FindNeighborAddress + RESOLVE_ONE_VM_FROM_DATA + String.raw`$vmId = $vm.Id
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $condition = 'heartbeat'
 while ($timer.Elapsed.TotalSeconds -lt $Data.timeoutSec) {
@@ -3429,12 +3768,20 @@ while ($timer.Elapsed.TotalSeconds -lt $Data.timeoutSec) {
     $ip = @(Get-VMNetworkAdapter -VM $vm | ForEach-Object { $_.IPAddresses } |
       Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$' -and $_ -notmatch '^(169\.254|127\.|0\.)' } |
       Select-Object -First 1)
+    $source = 'kvp'
+    if (-not $ip.Count -and (Test-SameText $Data.addressFrom 'kvp-or-neighbor')) {
+      $found = @(Find-NeighborAddress $vm)
+      if ($found.Count -gt 1) { @{ ambiguous = $true; heartbeat = $heartbeat } | ConvertTo-Json -Compress; return }
+      $ip = $found
+      $source = 'neighbor'
+    }
     if ($ip.Count) {
       $condition = 'tcp'
       if (-not $Data.tcpPort -or (Test-NetConnection -ComputerName $ip[0] -Port $Data.tcpPort -InformationLevel Quiet -WarningAction SilentlyContinue)) {
         $diskPath = Get-VMHardDiskDrive -VM $vm | Select-Object -First 1 -ExpandProperty Path
         $parentPath = if ($diskPath) { (Get-VHD -Path $diskPath).ParentPath } else { $null }
         $additional = @{ ipv4 = $ip[0]; heartbeat = $heartbeat; elapsedMs = $timer.ElapsedMilliseconds }
+        if (Test-SameText $source 'neighbor') { $additional.addressSource = 'neighbor' }
         break
       }
     }
@@ -3462,6 +3809,12 @@ if (-not $additional) { @{ timeout = $condition; heartbeat = $heartbeat } | Conv
   }
   if ("timeout" in result) {
     throw new Error(`waitReady timed out waiting for ${result.timeout}`);
+  }
+  if ("ambiguous" in result) {
+    throw new Error(
+      "waitReady refused: the host's neighbour table holds more than one " +
+        "IPv4 address for this VM's MAC address",
+    );
   }
   return await writeProvisionVm(g, args.vmName, result, ctx);
 }
@@ -5729,6 +6082,7 @@ export const MUTATING_METHODS = [
   "buildWindowsImage",
   "createVm",
   "provisionWindows",
+  "provisionLinux",
   "guestExec",
   "deleteDisk",
   "start",
@@ -5811,7 +6165,7 @@ export function logged<A>(
  */
 export const model = {
   type: "@jpisgeek/hyperv",
-  version: "2026.12.26.1",
+  version: "2026.12.26.2",
   globalArguments: GlobalArgsSchema,
   /**
    * Swamp runs these before the methods named in appliesTo. Checks receive
@@ -5871,6 +6225,14 @@ export const model = {
       toVersion: "2026.12.26.1",
       description: "No stored argument changes; createVm gains " +
         "secureBootTemplate",
+      upgradeAttributes: (
+        old: Record<string, unknown>,
+      ): Record<string, unknown> => old,
+    },
+    {
+      toVersion: "2026.12.26.2",
+      description: "No stored argument changes; adds provisionLinux and " +
+        "waitReady addressFrom",
       upgradeAttributes: (
         old: Record<string, unknown>,
       ): Record<string, unknown> => old,
@@ -6011,8 +6373,16 @@ export const model = {
       arguments: ProvisionWindowsArgsSchema,
       execute: logged("provisionWindows", provisionWindows),
     },
+    provisionLinux: {
+      description:
+        "Create a stopped Generation 2 VM from a Linux disk image, with a cloud-init NoCloud seed disk (seed.vhdx, FAT32, label CIDATA) that holds the host name, one user with SSH public keys and no password, and optional packages. secureBoot is required: on uses the MicrosoftUEFICertificateAuthority template, off turns Secure Boot off for this VM. nestedVirtualization exposes the processor's virtualization extensions. Memory is static and automatic checkpoints are off. A failure removes the VM, its system disk and its seed disk. delete with deleteDisks removes both disks.",
+      arguments: ProvisionLinuxArgsSchema,
+      execute: logged("provisionLinux", provisionLinux),
+    },
     waitReady: {
-      description: "Wait for heartbeat, IPv4, and the optional TCP port.",
+      description: "Wait for heartbeat, IPv4, and the optional TCP port. " +
+        "addressFrom kvp-or-neighbor also reads the host's neighbour table " +
+        "by MAC address when the guest reports no address.",
       arguments: WaitReadyArgsSchema,
       execute: logged("waitReady", waitReady),
     },

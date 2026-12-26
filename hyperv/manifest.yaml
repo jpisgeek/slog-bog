@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@jpisgeek/hyperv"
-version: 2026.12.26.1
+version: 2026.12.26.2
 license: MIT
 description: >
   Read a Hyper-V host over SSH and act on its VMs. Collection is read-only:
@@ -17,7 +17,9 @@ description: >
   mangles quoting twice before PowerShell sees it. Windows updates: a
   read-only scan, an install of exactly the named updates that never
   restarts, a guarded host restart that checks the UEFI boot order, and a
-  read-only wait for a stable boot.
+  read-only wait for a stable boot. Linux guests: a VM from a Linux disk
+  image with a cloud-init seed disk, a required Secure Boot choice and
+  optional nested virtualization.
 repository: https://github.com/jpisgeek/slog-bog/tree/main/hyperv
 paths:
   base: manifest
@@ -42,4 +44,6 @@ labels:
   - vm
   - checkpoint
   - windows-update
+  - linux
+  - cloud-init
 dependencies: []
