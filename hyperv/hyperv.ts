@@ -3194,9 +3194,11 @@ const VmResultScript = String.raw`
 } + $additional | ConvertTo-Json -Compress
 `;
 
+// Not strict: Swamp merges the model's global arguments into the method
+// arguments before it validates them (see provisionLinux).
 const ConfirmVmArgs = VmNameArgs.extend({
   confirmName: SafeName.describe("Repeat vmName exactly, including case."),
-}).strict();
+});
 
 const SetProcessorArgs = ConfirmVmArgs.extend({
   cpuCount: z.number().int().min(1).max(64).optional(),

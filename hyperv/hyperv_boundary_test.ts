@@ -484,9 +484,9 @@ Deno.test("every method accepts its arguments with the model's globals added", (
   // them live (provisionLinux, 2026-12-26).
   //
   // Four methods have their own timeoutSec (provisionWindows, updatesInstall,
-  // restartHost, waitHost). Whether Swamp's global timeoutSec replaces it is
-  // not known from a live run, so those keep their own value here; the
-  // lead's report lists it as open.
+  // restartHost, waitHost). The method's own value wins: updatesInstall
+  // (minimum 300 then) ran live on 2026-12-24 with the global default 30 and
+  // passed. So those keep their own value here.
   for (const c of CASES) {
     const schema = model.methods[c.method].arguments;
     const parsed = schema.safeParse({ ...withGlobals(c), ...c.args });
