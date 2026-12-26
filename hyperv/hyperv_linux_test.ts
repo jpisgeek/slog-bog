@@ -312,6 +312,34 @@ Deno.test("a failure removes the VM, both disks and an empty folder, never the b
   );
 });
 
+Deno.test("copy mode refuses a differencing base image before anything is made", () => {
+  const { script } = provisionLinuxRequest(ARGS, NONCE);
+  const guard =
+    "if ((Test-SameText $Data.diskMode 'copy') -and (Get-VHD -Path $Data.baseImage).ParentPath) {";
+  assertStringIncludes(script, guard);
+  assert(script.indexOf(guard) < script.indexOf("New-Item -Path $folder"));
+  assertStringIncludes(
+    script,
+    "if ((Get-VHD -Path $diskPath).ParentPath) { throw 'copied system disk has a parent disk' }",
+  );
+});
+
+Deno.test("the template is reported in one spelling after a case-insensitive match", () => {
+  const { script } = provisionLinuxRequest(
+    { ...ARGS, secureBoot: "on" },
+    NONCE,
+  );
+  const check = between(
+    script,
+    "Test-SameName $template 'MicrosoftUEFICertificateAuthority'",
+    "$first = ",
+  );
+  assertStringIncludes(
+    check,
+    "$template = 'MicrosoftUEFICertificateAuthority'",
+  );
+});
+
 Deno.test("provisionLinux's reply record is closed and names the seed", () => {
   const ok = {
     name: "proof-1",

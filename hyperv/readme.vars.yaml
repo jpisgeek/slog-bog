@@ -23,7 +23,8 @@ caveats: |
   - **New method `provisionLinux`.** It creates a stopped Generation 2 VM
     from a Linux disk image that is already on the host as a `.vhdx`, and
     adds a cloud-init seed disk. Its `diskMode` default is `copy` (not
-    `differencing` as in `createVm`). A copy keeps the image's virtual size:
+    `differencing` as in `createVm`), and a copy needs a base image without
+    a parent disk. A copy keeps the image's virtual size:
     grow the image before you copy it to the host, for example with
     `qemu-img resize`. The seed is
     `seed.vhdx` in the VM's folder: a 256 MB FAT32 disk with the volume label

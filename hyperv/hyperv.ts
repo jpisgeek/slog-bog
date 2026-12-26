@@ -3556,6 +3556,11 @@ $folder = Join-Path $root $name
 Assert-CaseInsensitivePath $folder
 Assert-CaseInsensitivePath $Data.baseImage
 if (Test-Present $folder) { throw 'VM folder already exists' }
+# A copy of a differencing disk still needs its parent, so delete would
+# refuse its disks (base-disk-in-chain). Copy mode takes a standalone disk only.
+if ((Test-SameText $Data.diskMode 'copy') -and (Get-VHD -Path $Data.baseImage).ParentPath) {
+  throw 'copy mode needs a base image without a parent disk'
+}
 $diskPath = Join-Path $folder 'system.vhdx'
 $seedPath = Join-Path $folder 'seed.vhdx'
 $parentPath = $null
@@ -3575,6 +3580,7 @@ try {
     $parentPath = (Get-VHD -Path $diskPath).ParentPath
   } else {
     Copy-Item -LiteralPath $Data.baseImage -Destination $diskPath
+    if ((Get-VHD -Path $diskPath).ParentPath) { throw 'copied system disk has a parent disk' }
   }
   $seedCreated = $true
   New-VHD -Path $seedPath -SizeBytes 256MB -Dynamic | Out-Null
@@ -3622,6 +3628,8 @@ try {
   if (Test-SameText $wantBoot 'On') {
     $template = [string]$firmware.SecureBootTemplate
     if (-not (Test-SameName $template 'MicrosoftUEFICertificateAuthority')) { throw 'Secure Boot template read-back differs' }
+    # Matched ignoring case, as Hyper-V names are; report the one spelling.
+    $template = 'MicrosoftUEFICertificateAuthority'
   }
   $first = @($firmware.BootOrder)[0]
   if ($null -eq $first -or $null -eq $first.Device -or -not (Test-SameName ([string]$first.Device.Path) $diskPath)) {
@@ -6375,7 +6383,7 @@ export const model = {
     },
     provisionLinux: {
       description:
-        "Create a stopped Generation 2 VM from a Linux disk image, with a cloud-init NoCloud seed disk (seed.vhdx, FAT32, label CIDATA) that holds the host name, one user with SSH public keys and no password, and optional packages. secureBoot is required: on uses the MicrosoftUEFICertificateAuthority template, off turns Secure Boot off for this VM. nestedVirtualization exposes the processor's virtualization extensions. Memory is static and automatic checkpoints are off. A failure removes the VM, its system disk and its seed disk. delete with deleteDisks removes both disks.",
+        "Create a stopped Generation 2 VM from a Linux disk image, with a cloud-init NoCloud seed disk (seed.vhdx, FAT32, label CIDATA) that holds the host name, one user with SSH public keys and no password, and optional packages. secureBoot is required: on uses the MicrosoftUEFICertificateAuthority template, off turns Secure Boot off for this VM. nestedVirtualization exposes the processor's virtualization extensions. Memory is static and automatic checkpoints are off. A failure removes the VM, its system disk and its seed disk. With diskMode copy (the default; the base image must have no parent), delete with deleteDisks removes both disks; with differencing, see the diskMode argument.",
       arguments: ProvisionLinuxArgsSchema,
       execute: logged("provisionLinux", provisionLinux),
     },

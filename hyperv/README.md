@@ -144,8 +144,9 @@ user with SSH public keys and no password, and optional packages. secureBoot is
 required: on uses the MicrosoftUEFICertificateAuthority template, off turns
 Secure Boot off for this VM. nestedVirtualization exposes the processor's
 virtualization extensions. Memory is static and automatic checkpoints are off. A
-failure removes the VM, its system disk and its seed disk. delete with
-deleteDisks removes both disks.
+failure removes the VM, its system disk and its seed disk. With diskMode copy
+(the default; the base image must have no parent), delete with deleteDisks
+removes both disks; with differencing, see the diskMode argument.
 
 | argument               | type                     | required | default  | description                                                                                                                                                                                                                                                                                                             |
 | ---------------------- | ------------------------ | -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -310,14 +311,14 @@ globalArguments:
 - **New method `provisionLinux`.** It creates a stopped Generation 2 VM from a
   Linux disk image that is already on the host as a `.vhdx`, and adds a
   cloud-init seed disk. Its `diskMode` default is `copy` (not `differencing` as
-  in `createVm`). A copy keeps the image's virtual size: grow the image before
-  you copy it to the host, for example with `qemu-img resize`. The seed is
-  `seed.vhdx` in the VM's folder: a 256 MB FAT32 disk with the volume label
-  `CIDATA` and the files `meta-data` and `user-data`, which cloud-init's NoCloud
-  source reads. It holds a host name, one user with SSH public keys and no
-  password, optional passwordless sudo (on by default) and up to 16 package
-  names. There is no free-form cloud-config. The VM stays Off: run `start`, then
-  `waitReady`.
+  in `createVm`), and a copy needs a base image without a parent disk. A copy
+  keeps the image's virtual size: grow the image before you copy it to the host,
+  for example with `qemu-img resize`. The seed is `seed.vhdx` in the VM's
+  folder: a 256 MB FAT32 disk with the volume label `CIDATA` and the files
+  `meta-data` and `user-data`, which cloud-init's NoCloud source reads. It holds
+  a host name, one user with SSH public keys and no password, optional
+  passwordless sudo (on by default) and up to 16 package names. There is no
+  free-form cloud-config. The VM stays Off: run `start`, then `waitReady`.
 - **Secure Boot is a required choice in `provisionLinux`.** `on` uses the
   `MicrosoftUEFICertificateAuthority` template, for an image with a
   Microsoft-signed boot loader (shim). `off` turns Secure Boot off for that VM
