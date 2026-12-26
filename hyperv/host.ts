@@ -20,7 +20,14 @@ import {
   RealInstant,
   safeState,
 } from "./_lib/parse.ts";
-import { PsVmStateRow } from "./_lib/records.ts";
+import {
+  hostAnswersChecks,
+  logged,
+  PsVmStateRow,
+  VM_RESOURCE,
+  VmHostSchema,
+  VmSwitchSchema,
+} from "./_lib/records.ts";
 import {
   foldName,
   Measure,
@@ -945,3 +952,94 @@ export async function waitHost(
   });
   return [await ctx.writeResource("hostBoot", "host-boot", record)];
 }
+
+/** The methods of this area. @jpisgeek/hyperv/host and @jpisgeek/hyperv share them. */
+export const HOST_METHODS = {
+  restartHost: {
+    description: "Restart the host. Refuses, with nothing changed, unless " +
+      "Windows Boot Manager is first in the UEFI boot order (not checked " +
+      "on BIOS), no install task runs, and every VM is Off or Saved or " +
+      "named in shutdownVms. Named VMs are shut down gracefully first; " +
+      "if a later step fails, they stay off, and the record names them " +
+      "when the host's reply arrives and can be used (otherwise the error " +
+      "says to check them). " +
+      "Returns once the restart is requested; follow with waitHost.",
+    arguments: RestartHostArgsSchema,
+    execute: logged("restartHost", restartHost),
+  },
+  waitHost: {
+    description: "Read-only: wait until the host has booted after " +
+      "sinceBootTime, kept the same boot time for stableSec, and reports " +
+      "no pending restart. Safe to run again.",
+    arguments: WaitHostArgsSchema,
+    execute: logged("waitHost", waitHost),
+  },
+  gpuState: {
+    description:
+      "Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU devices. " +
+      "A missing Hyper-V command leaves its list empty, as does a query with no results. " +
+      "A command that fails stops the read. Capacity totals are decimal strings or null when unavailable.",
+    arguments: DiscoverArgsSchema,
+    execute: logged("gpuState", gpuState),
+  },
+  discover: {
+    description: "Read-only sweep of the Hyper-V host, its VMs, and its " +
+      "virtual switches. Writes one resource each and never mutates.",
+    arguments: DiscoverArgsSchema,
+    execute: logged("discover", discover),
+  },
+};
+
+/** The records the methods of this area write. */
+export const HOST_RESOURCES = {
+  gpu: {
+    description: "Host GPU partitions, VM adapters and assignable devices.",
+    schema: GpuEnvelope,
+    lifetime: "infinite" as const,
+    garbageCollection: 20,
+  },
+  hostRestart: {
+    description: "A requested host restart: boot time before, boot order " +
+      "verdict, VMs stopped.",
+    schema: HostRestartSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 20,
+  },
+  hostBoot: {
+    description: "Proof of a stable boot after a restart, from waitHost.",
+    schema: HostBootSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 20,
+  },
+  vmHost: {
+    description: "The Hyper-V host itself: capacity and where it keeps VMs.",
+    schema: VmHostSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 10,
+  },
+  vmSwitch: {
+    description: "One record per virtual switch, with its type resolved " +
+      "from the numeric form PowerShell returns.",
+    schema: VmSwitchSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 10,
+  },
+  vm: VM_RESOURCE,
+};
+
+/** Methods of this area that change the host or a guest. */
+export const HOST_MUTATING_METHODS = ["restartHost"] as const;
+
+/**
+ * @jpisgeek/hyperv/host: The Hyper-V host: discover, GPU state, restart and the wait for a stable boot.
+ * The same methods, arguments and guards as in @jpisgeek/hyperv.
+ */
+export const model = {
+  type: "@jpisgeek/hyperv/host",
+  version: "2026.12.26.2",
+  globalArguments: GlobalArgsSchema,
+  checks: hostAnswersChecks(HOST_MUTATING_METHODS),
+  upgrades: [],
+  resources: HOST_RESOURCES,
+  methods: HOST_METHODS,
+};

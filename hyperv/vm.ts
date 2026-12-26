@@ -22,9 +22,13 @@ import {
   VmDrivePaths,
 } from "./_lib/ps.ts";
 import {
+  CheckpointSchema,
   FAILED_HEARTBEATS,
+  hostAnswersChecks,
+  logged,
   READY_HEARTBEATS,
   SettingsRecord,
+  VM_RESOURCE,
   VmCreatedRecord,
   VmNameArgs,
   VmReadyRecord,
@@ -2496,3 +2500,141 @@ export async function deleteVm(
  * accept the first half should not accept the resource records either, and
  * that is the operator-decision the README already asks them to make.
  */
+
+/** The methods of this area. @jpisgeek/hyperv/vm and @jpisgeek/hyperv share them. */
+export const VM_METHODS = {
+  createVm: {
+    description:
+      "Create a stopped Generation 2 VM from a prepared disk image, with no guest setup. Secure Boot is on; for a Linux image set secureBootTemplate. For a configured Windows guest use provisionWindows. For a differencing child, leave disks in place when deleting the VM, then remove only its child with deleteDisk.",
+    arguments: CreateBareVmArgsSchema,
+    execute: logged("createVm", createVm),
+  },
+  provisionWindows: {
+    description:
+      "Create, boot and configure a Windows guest in one run. Setup uses a random one-time administrator password, rotated to adminPassword and proven rejected before success; adminPassword is never written to a guest file or passed to a cmdlet in plain text. A failure before the rotation is verified removes the VM and its disk; if that cleanup fails, the one-time password may still work on that disk, so the disk must be deleted.",
+    arguments: ProvisionWindowsArgsSchema,
+    execute: logged("provisionWindows", provisionWindows),
+  },
+  provisionLinux: {
+    description:
+      "Create a stopped Generation 2 VM from a Linux disk image, with a cloud-init NoCloud seed disk (seed.vhdx, FAT32, label CIDATA) that holds the host name, one user with SSH public keys and no password, and optional packages. secureBoot is required: on uses the MicrosoftUEFICertificateAuthority template, off turns Secure Boot off for this VM. nestedVirtualization exposes the processor's virtualization extensions. Memory is static and automatic checkpoints are off. A failure removes the VM, its system disk and its seed disk. With diskMode copy (the default; the base image must have no parent), delete with deleteDisks removes both disks; with differencing, see the diskMode argument.",
+    arguments: ProvisionLinuxArgsSchema,
+    execute: logged("provisionLinux", provisionLinux),
+  },
+  waitReady: {
+    description: "Wait for heartbeat, IPv4, and the optional TCP port. " +
+      "addressFrom kvp-or-neighbor also reads the host's neighbour table " +
+      "by MAC address when the guest reports no address.",
+    arguments: WaitReadyArgsSchema,
+    execute: logged("waitReady", waitReady),
+  },
+  guestExec: {
+    description: "Execute a PowerShell script inside the VM. Output is " +
+      "stored only when storeOutput is set.",
+    arguments: GuestExecArgsSchema,
+    execute: logged("guestExec", guestExec),
+  },
+  setProcessor: {
+    description:
+      "Change the CPU count (1 to 64), nested virtualization, or both on an Off VM. Enabling nesting requires static memory and no checkpoints. It sets the automatic stop action to ShutDown.",
+    arguments: SetProcessorArgs,
+    execute: logged("setProcessor", setProcessor),
+  },
+  setMemory: {
+    description:
+      "Set static startup memory (1 to 256 GiB) on an Off VM. Refuse a VM that uses dynamic memory.",
+    arguments: SetMemoryArgs,
+    execute: logged("setMemory", setMemory),
+  },
+  start: {
+    description: "Start a VM. No-op if already running; verifies by " +
+      "reading the state back rather than trusting the cmdlet's exit.",
+    arguments: VmNameArgs,
+    execute: logged("start", start),
+  },
+  stop: {
+    description: "Stop a VM. Graceful by default, which needs the guest's " +
+      "Shutdown integration service responding. force cuts power instead " +
+      "and risks the guest filesystem; it warns when used.",
+    arguments: StopArgsSchema,
+    execute: logged("stop", stop),
+  },
+  checkpoint: {
+    description: "Take a checkpoint. Verifies the checkpoint actually " +
+      "appeared afterwards -- a zero exit is not proof it exists.",
+    arguments: CheckpointArgsSchema,
+    execute: logged("checkpoint", checkpoint),
+  },
+  restoreCheckpoint: {
+    description: "Roll a VM back to a checkpoint. DESTRUCTIVE: everything " +
+      "since that checkpoint is discarded, silently and with no undo, so " +
+      "confirmDiscardSince must repeat the checkpoint name.",
+    arguments: RestoreArgsSchema,
+    execute: logged("restoreCheckpoint", restoreCheckpoint),
+  },
+  removeCheckpoint: {
+    description: "Delete a checkpoint, merging its differencing disk. " +
+      "Does not change the running state of the VM.",
+    arguments: RemoveCheckpointArgsSchema,
+    execute: logged("removeCheckpoint", removeCheckpoint),
+  },
+  delete: {
+    description: "Delete a VM. DESTRUCTIVE: confirmName must exactly " +
+      "equal vmName. Disks are LEFT IN PLACE unless deleteDisks is set, " +
+      "matching Hyper-V's default. With deleteDisks, a base image behind a " +
+      "differencing disk makes it refuse (base-disk-in-chain) unless " +
+      "allowBaseDisk is set. For a differencing VM, leave disks in place " +
+      "and use deleteDisk on its child.",
+    arguments: DeleteArgsSchema,
+    execute: logged("delete", deleteVm),
+  },
+};
+
+/** The records the methods of this area write. */
+export const VM_RESOURCES = {
+  exec: {
+    description: "PowerShell Direct status, and output only when " +
+      "storeOutput is set. Kept for seven days.",
+    schema: ExecSchema,
+    lifetime: "7d" as const,
+    garbageCollection: 10,
+  },
+  checkpoint: {
+    description: "One record per checkpoint. createdAt is normalised to " +
+      "ISO-8601 from the /Date(ms)/ form PowerShell emits.",
+    schema: CheckpointSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 20,
+  },
+  vm: VM_RESOURCE,
+};
+
+/** Methods of this area that change the host or a guest. */
+export const VM_MUTATING_METHODS = [
+  "createVm",
+  "provisionWindows",
+  "provisionLinux",
+  "guestExec",
+  "setProcessor",
+  "setMemory",
+  "start",
+  "stop",
+  "checkpoint",
+  "restoreCheckpoint",
+  "removeCheckpoint",
+  "delete",
+] as const;
+
+/**
+ * @jpisgeek/hyperv/vm: Hyper-V virtual machines: create, start, stop, processor and memory, checkpoints, delete, readiness and guest commands.
+ * The same methods, arguments and guards as in @jpisgeek/hyperv.
+ */
+export const model = {
+  type: "@jpisgeek/hyperv/vm",
+  version: "2026.12.26.2",
+  globalArguments: GlobalArgsSchema,
+  checks: hostAnswersChecks(VM_MUTATING_METHODS),
+  upgrades: [],
+  resources: VM_RESOURCES,
+  methods: VM_METHODS,
+};

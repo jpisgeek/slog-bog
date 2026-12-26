@@ -16,6 +16,7 @@ import {
 } from "./_lib/text.ts";
 import type { Ctx } from "./_lib/transport.ts";
 import { GlobalArgsSchema, runPowerShell } from "./_lib/transport.ts";
+import { hostAnswersChecks, logged } from "./_lib/records.ts";
 
 /** Arguments for building a generic Windows disk. */
 export const BuildImageArgsSchema = z.object({
@@ -275,3 +276,53 @@ $record | ConvertTo-Json -Compress
   }
   return [await ctx.writeResource("image", id, result)];
 }
+
+/** The methods of this area. @jpisgeek/hyperv/image and @jpisgeek/hyperv share them. */
+export const IMAGE_METHODS = {
+  buildWindowsImage: {
+    description: "Build a generic Windows image from an exact ISO edition.",
+    arguments: BuildImageArgsSchema,
+    execute: logged("buildWindowsImage", buildWindowsImage),
+  },
+  deleteDisk: {
+    description: "Remove one unattached disk after exact confirmation.",
+    arguments: DeleteDiskArgsSchema,
+    execute: logged("deleteDisk", deleteDisk),
+  },
+};
+
+/** The records the methods of this area write. */
+export const IMAGE_RESOURCES = {
+  image: {
+    description: "Windows golden image metadata.",
+    schema: ImageSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 10,
+  },
+  diskDelete: {
+    description: "Verified removal of one virtual disk.",
+    schema: DiskDeleteSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 10,
+  },
+};
+
+/** Methods of this area that change the host or a guest. */
+export const IMAGE_MUTATING_METHODS = [
+  "buildWindowsImage",
+  "deleteDisk",
+] as const;
+
+/**
+ * @jpisgeek/hyperv/image: Hyper-V disk images: build a Windows image and delete one disk.
+ * The same methods, arguments and guards as in @jpisgeek/hyperv.
+ */
+export const model = {
+  type: "@jpisgeek/hyperv/image",
+  version: "2026.12.26.2",
+  globalArguments: GlobalArgsSchema,
+  checks: hostAnswersChecks(IMAGE_MUTATING_METHODS),
+  upgrades: [],
+  resources: IMAGE_RESOURCES,
+  methods: IMAGE_METHODS,
+};

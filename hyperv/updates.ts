@@ -15,7 +15,7 @@ import {
   WORK_FOLDER_SIDS,
 } from "./_lib/host_state.ts";
 import { oneEnvelope, parseRow } from "./_lib/parse.ts";
-import { PsVmStateRow } from "./_lib/records.ts";
+import { hostAnswersChecks, logged, PsVmStateRow } from "./_lib/records.ts";
 import { Measure, PsText, RemoteText, SafeName } from "./_lib/text.ts";
 import type { Ctx, StdinRequest } from "./_lib/transport.ts";
 import {
@@ -921,3 +921,63 @@ export async function updatesInstall(
   );
   return [handle];
 }
+
+/** The methods of this area. @jpisgeek/hyperv/updates and @jpisgeek/hyperv share them. */
+export const UPDATES_METHODS = {
+  updatesScan: {
+    description: "Read-only: list pending software updates (ID, revision, " +
+      "KB, title, severity, reboot behaviour), the OS build, last boot " +
+      "time, whether a restart is pending, leftover install tasks, and " +
+      "whether restartHost would refuse on boot order or VM states (it " +
+      "takes no lock, so it cannot see an install starting at the same " +
+      "moment). Changes nothing.",
+    arguments: UpdatesScanArgsSchema,
+    execute: logged("updatesScan", updatesScan),
+  },
+  updatesInstall: {
+    description: "Install exactly the named updates, by updateId and " +
+      "revision, as SYSTEM in a one-time task, in one SSH connection. " +
+      "Approving an update accepts its license terms: the task accepts " +
+      "the EULA of each approved update that has one, and of no other. " +
+      "Never restarts. An update no longer offered, or offered at a new " +
+      "revision, is recorded and skipped. Tries to remove the task and its " +
+      "folder afterwards, also after a failure, unless the task still " +
+      "runs; cleanupComplete false reports a removal that failed.",
+    arguments: UpdatesInstallArgsSchema,
+    execute: logged("updatesInstall", updatesInstall),
+  },
+};
+
+/** The records the methods of this area write. */
+export const UPDATES_RESOURCES = {
+  updateScan: {
+    description: "Pending software updates and host restart facts, from " +
+      "updatesScan.",
+    schema: UpdateScanSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 20,
+  },
+  updateInstall: {
+    description: "Each approved update's outcome, from updatesInstall.",
+    schema: UpdateInstallSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 20,
+  },
+};
+
+/** Methods of this area that change the host or a guest. */
+export const UPDATES_MUTATING_METHODS = ["updatesInstall"] as const;
+
+/**
+ * @jpisgeek/hyperv/updates: Windows updates on the Hyper-V host: scan and install. The windows-updates report reads its records.
+ * The same methods, arguments and guards as in @jpisgeek/hyperv.
+ */
+export const model = {
+  type: "@jpisgeek/hyperv/updates",
+  version: "2026.12.26.2",
+  globalArguments: GlobalArgsSchema,
+  checks: hostAnswersChecks(UPDATES_MUTATING_METHODS),
+  upgrades: [],
+  resources: UPDATES_RESOURCES,
+  methods: UPDATES_METHODS,
+};

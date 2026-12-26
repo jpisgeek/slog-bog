@@ -45,72 +45,12 @@
  * three are resolved PowerShell-side rather than decoded here from a table
  * that drifts as Microsoft adds values.
  */
-import {
-  CheckpointSchema,
-  hostAnswersCheck,
-  logged,
-  VmHostSchema,
-  VmNameArgs,
-  VmSchema,
-  VmSwitchSchema,
-} from "./_lib/records.ts";
 import { GlobalArgsSchema } from "./_lib/transport.ts";
-import {
-  discover,
-  DiscoverArgsSchema,
-  GpuEnvelope,
-  gpuState,
-  HostBootSchema,
-  HostRestartSchema,
-  restartHost,
-  RestartHostArgsSchema,
-  waitHost,
-  WaitHostArgsSchema,
-} from "./host.ts";
-import {
-  BuildImageArgsSchema,
-  buildWindowsImage,
-  deleteDisk,
-  DeleteDiskArgsSchema,
-  DiskDeleteSchema,
-  ImageSchema,
-} from "./image.ts";
-import {
-  UpdateInstallSchema,
-  UpdateScanSchema,
-  updatesInstall,
-  UpdatesInstallArgsSchema,
-  updatesScan,
-  UpdatesScanArgsSchema,
-} from "./updates.ts";
-import {
-  checkpoint,
-  CheckpointArgsSchema,
-  CreateBareVmArgsSchema,
-  createVm,
-  DeleteArgsSchema,
-  deleteVm,
-  ExecSchema,
-  guestExec,
-  GuestExecArgsSchema,
-  provisionLinux,
-  ProvisionLinuxArgsSchema,
-  provisionWindows,
-  ProvisionWindowsArgsSchema,
-  removeCheckpoint,
-  RemoveCheckpointArgsSchema,
-  RestoreArgsSchema,
-  restoreCheckpoint,
-  setMemory,
-  SetMemoryArgs,
-  setProcessor,
-  SetProcessorArgs,
-  start,
-  stop,
-  StopArgsSchema,
-  waitReady,
-  WaitReadyArgsSchema,
-} from "./vm.ts";
+import { hostAnswersChecks, VM_RESOURCE } from "./_lib/records.ts";
+import { HOST_METHODS, HOST_RESOURCES } from "./host.ts";
+import { IMAGE_METHODS, IMAGE_RESOURCES } from "./image.ts";
+import { UPDATES_METHODS, UPDATES_RESOURCES } from "./updates.ts";
+import { VM_METHODS, VM_RESOURCES } from "./vm.ts";
 
 /** Methods that change the host or a guest; the live check runs before these. */
 export const MUTATING_METHODS = [
@@ -148,18 +88,7 @@ export const model = {
    * target (confirmName, exactly one match, no wildcard, no shared or base
    * disk) stay inside each method, before it changes anything.
    */
-  checks: {
-    "host-answers": {
-      description: "The Hyper-V host answers over SSH and reports exactly " +
-        "one Hyper-V host, before a method that changes it starts. Skip " +
-        "with --skip-check-label live.",
-      labels: ["live"],
-      appliesTo: [...MUTATING_METHODS],
-      execute: (
-        context: { globalArgs: Record<string, unknown>; signal?: AbortSignal },
-      ) => hostAnswersCheck(context.globalArgs, context.signal),
-    },
-  },
+  checks: hostAnswersChecks(MUTATING_METHODS),
 
   /**
    * Migrations of stored global arguments, applied once per instance by Swamp.
@@ -215,237 +144,42 @@ export const model = {
   ],
 
   resources: {
-    gpu: {
-      description: "Host GPU partitions, VM adapters and assignable devices.",
-      schema: GpuEnvelope,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    updateScan: {
-      description: "Pending software updates and host restart facts, from " +
-        "updatesScan.",
-      schema: UpdateScanSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    updateInstall: {
-      description: "Each approved update's outcome, from updatesInstall.",
-      schema: UpdateInstallSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    hostRestart: {
-      description: "A requested host restart: boot time before, boot order " +
-        "verdict, VMs stopped.",
-      schema: HostRestartSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    hostBoot: {
-      description: "Proof of a stable boot after a restart, from waitHost.",
-      schema: HostBootSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    image: {
-      description: "Windows golden image metadata.",
-      schema: ImageSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 10,
-    },
-    exec: {
-      description: "PowerShell Direct status, and output only when " +
-        "storeOutput is set. Kept for seven days.",
-      schema: ExecSchema,
-      lifetime: "7d" as const,
-      garbageCollection: 10,
-    },
-    diskDelete: {
-      description: "Verified removal of one virtual disk.",
-      schema: DiskDeleteSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 10,
-    },
-    vmHost: {
-      description: "The Hyper-V host itself: capacity and where it keeps VMs.",
-      schema: VmHostSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 10,
-    },
-    vm: {
-      description: "One record per virtual machine. Summary only -- no " +
-        "device contents, no console credentials.",
-      schema: VmSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    checkpoint: {
-      description: "One record per checkpoint. createdAt is normalised to " +
-        "ISO-8601 from the /Date(ms)/ form PowerShell emits.",
-      schema: CheckpointSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 20,
-    },
-    vmSwitch: {
-      description: "One record per virtual switch, with its type resolved " +
-        "from the numeric form PowerShell returns.",
-      schema: VmSwitchSchema,
-      lifetime: "infinite" as const,
-      garbageCollection: 10,
-    },
+    gpu: HOST_RESOURCES.gpu,
+    updateScan: UPDATES_RESOURCES.updateScan,
+    updateInstall: UPDATES_RESOURCES.updateInstall,
+    hostRestart: HOST_RESOURCES.hostRestart,
+    hostBoot: HOST_RESOURCES.hostBoot,
+    image: IMAGE_RESOURCES.image,
+    exec: VM_RESOURCES.exec,
+    diskDelete: IMAGE_RESOURCES.diskDelete,
+    vmHost: HOST_RESOURCES.vmHost,
+    vm: VM_RESOURCE,
+    checkpoint: VM_RESOURCES.checkpoint,
+    vmSwitch: HOST_RESOURCES.vmSwitch,
   },
 
   methods: {
-    updatesScan: {
-      description: "Read-only: list pending software updates (ID, revision, " +
-        "KB, title, severity, reboot behaviour), the OS build, last boot " +
-        "time, whether a restart is pending, leftover install tasks, and " +
-        "whether restartHost would refuse on boot order or VM states (it " +
-        "takes no lock, so it cannot see an install starting at the same " +
-        "moment). Changes nothing.",
-      arguments: UpdatesScanArgsSchema,
-      execute: logged("updatesScan", updatesScan),
-    },
-    updatesInstall: {
-      description: "Install exactly the named updates, by updateId and " +
-        "revision, as SYSTEM in a one-time task, in one SSH connection. " +
-        "Approving an update accepts its license terms: the task accepts " +
-        "the EULA of each approved update that has one, and of no other. " +
-        "Never restarts. An update no longer offered, or offered at a new " +
-        "revision, is recorded and skipped. Tries to remove the task and its " +
-        "folder afterwards, also after a failure, unless the task still " +
-        "runs; cleanupComplete false reports a removal that failed.",
-      arguments: UpdatesInstallArgsSchema,
-      execute: logged("updatesInstall", updatesInstall),
-    },
-    restartHost: {
-      description: "Restart the host. Refuses, with nothing changed, unless " +
-        "Windows Boot Manager is first in the UEFI boot order (not checked " +
-        "on BIOS), no install task runs, and every VM is Off or Saved or " +
-        "named in shutdownVms. Named VMs are shut down gracefully first; " +
-        "if a later step fails, they stay off, and the record names them " +
-        "when the host's reply arrives and can be used (otherwise the error " +
-        "says to check them). " +
-        "Returns once the restart is requested; follow with waitHost.",
-      arguments: RestartHostArgsSchema,
-      execute: logged("restartHost", restartHost),
-    },
-    waitHost: {
-      description: "Read-only: wait until the host has booted after " +
-        "sinceBootTime, kept the same boot time for stableSec, and reports " +
-        "no pending restart. Safe to run again.",
-      arguments: WaitHostArgsSchema,
-      execute: logged("waitHost", waitHost),
-    },
-    buildWindowsImage: {
-      description: "Build a generic Windows image from an exact ISO edition.",
-      arguments: BuildImageArgsSchema,
-      execute: logged("buildWindowsImage", buildWindowsImage),
-    },
-    createVm: {
-      description:
-        "Create a stopped Generation 2 VM from a prepared disk image, with no guest setup. Secure Boot is on; for a Linux image set secureBootTemplate. For a configured Windows guest use provisionWindows. For a differencing child, leave disks in place when deleting the VM, then remove only its child with deleteDisk.",
-      arguments: CreateBareVmArgsSchema,
-      execute: logged("createVm", createVm),
-    },
-    provisionWindows: {
-      description:
-        "Create, boot and configure a Windows guest in one run. Setup uses a random one-time administrator password, rotated to adminPassword and proven rejected before success; adminPassword is never written to a guest file or passed to a cmdlet in plain text. A failure before the rotation is verified removes the VM and its disk; if that cleanup fails, the one-time password may still work on that disk, so the disk must be deleted.",
-      arguments: ProvisionWindowsArgsSchema,
-      execute: logged("provisionWindows", provisionWindows),
-    },
-    provisionLinux: {
-      description:
-        "Create a stopped Generation 2 VM from a Linux disk image, with a cloud-init NoCloud seed disk (seed.vhdx, FAT32, label CIDATA) that holds the host name, one user with SSH public keys and no password, and optional packages. secureBoot is required: on uses the MicrosoftUEFICertificateAuthority template, off turns Secure Boot off for this VM. nestedVirtualization exposes the processor's virtualization extensions. Memory is static and automatic checkpoints are off. A failure removes the VM, its system disk and its seed disk. With diskMode copy (the default; the base image must have no parent), delete with deleteDisks removes both disks; with differencing, see the diskMode argument.",
-      arguments: ProvisionLinuxArgsSchema,
-      execute: logged("provisionLinux", provisionLinux),
-    },
-    waitReady: {
-      description: "Wait for heartbeat, IPv4, and the optional TCP port. " +
-        "addressFrom kvp-or-neighbor also reads the host's neighbour table " +
-        "by MAC address when the guest reports no address.",
-      arguments: WaitReadyArgsSchema,
-      execute: logged("waitReady", waitReady),
-    },
-    guestExec: {
-      description: "Execute a PowerShell script inside the VM. Output is " +
-        "stored only when storeOutput is set.",
-      arguments: GuestExecArgsSchema,
-      execute: logged("guestExec", guestExec),
-    },
-    deleteDisk: {
-      description: "Remove one unattached disk after exact confirmation.",
-      arguments: DeleteDiskArgsSchema,
-      execute: logged("deleteDisk", deleteDisk),
-    },
-    gpuState: {
-      description:
-        "Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU devices. " +
-        "A missing Hyper-V command leaves its list empty, as does a query with no results. " +
-        "A command that fails stops the read. Capacity totals are decimal strings or null when unavailable.",
-      arguments: DiscoverArgsSchema,
-      execute: logged("gpuState", gpuState),
-    },
-    discover: {
-      description: "Read-only sweep of the Hyper-V host, its VMs, and its " +
-        "virtual switches. Writes one resource each and never mutates.",
-      arguments: DiscoverArgsSchema,
-      execute: logged("discover", discover),
-    },
-    setProcessor: {
-      description:
-        "Change the CPU count (1 to 64), nested virtualization, or both on an Off VM. Enabling nesting requires static memory and no checkpoints. It sets the automatic stop action to ShutDown.",
-      arguments: SetProcessorArgs,
-      execute: logged("setProcessor", setProcessor),
-    },
-    setMemory: {
-      description:
-        "Set static startup memory (1 to 256 GiB) on an Off VM. Refuse a VM that uses dynamic memory.",
-      arguments: SetMemoryArgs,
-      execute: logged("setMemory", setMemory),
-    },
-    start: {
-      description: "Start a VM. No-op if already running; verifies by " +
-        "reading the state back rather than trusting the cmdlet's exit.",
-      arguments: VmNameArgs,
-      execute: logged("start", start),
-    },
-    stop: {
-      description: "Stop a VM. Graceful by default, which needs the guest's " +
-        "Shutdown integration service responding. force cuts power instead " +
-        "and risks the guest filesystem; it warns when used.",
-      arguments: StopArgsSchema,
-      execute: logged("stop", stop),
-    },
-    checkpoint: {
-      description: "Take a checkpoint. Verifies the checkpoint actually " +
-        "appeared afterwards -- a zero exit is not proof it exists.",
-      arguments: CheckpointArgsSchema,
-      execute: logged("checkpoint", checkpoint),
-    },
-    restoreCheckpoint: {
-      description: "Roll a VM back to a checkpoint. DESTRUCTIVE: everything " +
-        "since that checkpoint is discarded, silently and with no undo, so " +
-        "confirmDiscardSince must repeat the checkpoint name.",
-      arguments: RestoreArgsSchema,
-      execute: logged("restoreCheckpoint", restoreCheckpoint),
-    },
-    removeCheckpoint: {
-      description: "Delete a checkpoint, merging its differencing disk. " +
-        "Does not change the running state of the VM.",
-      arguments: RemoveCheckpointArgsSchema,
-      execute: logged("removeCheckpoint", removeCheckpoint),
-    },
-    delete: {
-      description: "Delete a VM. DESTRUCTIVE: confirmName must exactly " +
-        "equal vmName. Disks are LEFT IN PLACE unless deleteDisks is set, " +
-        "matching Hyper-V's default. With deleteDisks, a base image behind a " +
-        "differencing disk makes it refuse (base-disk-in-chain) unless " +
-        "allowBaseDisk is set. For a differencing VM, leave disks in place " +
-        "and use deleteDisk on its child.",
-      arguments: DeleteArgsSchema,
-      execute: logged("delete", deleteVm),
-    },
+    updatesScan: UPDATES_METHODS.updatesScan,
+    updatesInstall: UPDATES_METHODS.updatesInstall,
+    restartHost: HOST_METHODS.restartHost,
+    waitHost: HOST_METHODS.waitHost,
+    buildWindowsImage: IMAGE_METHODS.buildWindowsImage,
+    createVm: VM_METHODS.createVm,
+    provisionWindows: VM_METHODS.provisionWindows,
+    provisionLinux: VM_METHODS.provisionLinux,
+    waitReady: VM_METHODS.waitReady,
+    guestExec: VM_METHODS.guestExec,
+    deleteDisk: IMAGE_METHODS.deleteDisk,
+    gpuState: HOST_METHODS.gpuState,
+    discover: HOST_METHODS.discover,
+    setProcessor: VM_METHODS.setProcessor,
+    setMemory: VM_METHODS.setMemory,
+    start: VM_METHODS.start,
+    stop: VM_METHODS.stop,
+    checkpoint: VM_METHODS.checkpoint,
+    restoreCheckpoint: VM_METHODS.restoreCheckpoint,
+    removeCheckpoint: VM_METHODS.removeCheckpoint,
+    delete: VM_METHODS.delete,
   },
 };
 

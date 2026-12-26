@@ -295,3 +295,32 @@ export function logged<A>(
     return handles;
   };
 }
+
+/** The vm record. discover (host) and the VM methods write it. */
+export const VM_RESOURCE = {
+  description: "One record per virtual machine. Summary only -- no " +
+    "device contents, no console credentials.",
+  schema: VmSchema,
+  lifetime: "infinite" as const,
+  garbageCollection: 20,
+};
+
+/**
+ * The host-answers check before the methods named, which change the host or a
+ * guest. Swamp runs it before those methods; it gets the global arguments but
+ * not a method's own, so the guards on a target stay inside each method.
+ */
+export function hostAnswersChecks(methods: readonly string[]) {
+  return {
+    "host-answers": {
+      description: "The Hyper-V host answers over SSH and reports exactly " +
+        "one Hyper-V host, before a method that changes it starts. Skip " +
+        "with --skip-check-label live.",
+      labels: ["live"],
+      appliesTo: [...methods],
+      execute: (
+        context: { globalArgs: Record<string, unknown>; signal?: AbortSignal },
+      ) => hostAnswersCheck(context.globalArgs, context.signal),
+    },
+  };
+}
