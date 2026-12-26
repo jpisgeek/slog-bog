@@ -24,6 +24,8 @@ import {
   ProvisionLinuxArgsSchema,
   provisionLinuxRequest,
   provisionWindowsRequest,
+  PsVmHostRow,
+  PsVmRow,
   renderLinuxSeed,
   WaitReadyArgsSchema,
   WaitReadyResponse,
@@ -426,4 +428,81 @@ Deno.test("an ambiguous neighbour reply is its own closed shape", () => {
       ipv4: "10.0.0.9",
     }).success,
   );
+});
+
+// --- discover: VM ID, disk paths, free memory and free VM volume space -------
+
+const HOST_ROW = {
+  Name: "HV1",
+  LogicalProcessorCount: 16,
+  MemoryCapacity: 68719476736,
+  VirtualMachinePath: "D:\\VMs",
+  FreeMemoryBytes: 8589934592,
+  VmVolumeFreeBytes: 107374182400,
+};
+const VM_ROW = {
+  Name: "vm1",
+  Id: "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+  DiskPaths: ["D:\\VMs\\vm1\\system.vhdx", "D:\\VMs\\vm1\\seed.vhdx"],
+  State: "Off",
+  Status: "Operating normally",
+  Generation: 2,
+  NestedVirtualization: true,
+  SecureBoot: "Off",
+  ProcessorCount: 6,
+  MemoryAssigned: 0,
+  Uptime: null,
+};
+
+Deno.test("discover's host row carries free memory and free VM volume space", () => {
+  assert(PsVmHostRow.safeParse(HOST_ROW).success);
+  // A UNC VirtualMachinePath has no local volume: null, not a guess.
+  assert(
+    PsVmHostRow.safeParse({ ...HOST_ROW, VmVolumeFreeBytes: null }).success,
+  );
+  const { FreeMemoryBytes: _f, ...noFree } = HOST_ROW;
+  assertFalse(PsVmHostRow.safeParse(noFree).success);
+  const { VmVolumeFreeBytes: _v, ...noVolume } = HOST_ROW;
+  assertFalse(PsVmHostRow.safeParse(noVolume).success);
+  assertFalse(
+    PsVmHostRow.safeParse({ ...HOST_ROW, FreeMemoryBytes: -1 }).success,
+  );
+  assertFalse(
+    PsVmHostRow.safeParse({ ...HOST_ROW, FreeMemoryBytes: "8" }).success,
+  );
+});
+
+Deno.test("discover's VM row carries the VM ID and every attached disk path", () => {
+  assert(PsVmRow.safeParse(VM_ROW).success);
+  assert(PsVmRow.safeParse({ ...VM_ROW, DiskPaths: [] }).success);
+  for (
+    const bad of [
+      { ...VM_ROW, Id: "6F1C2A3B-4D5E-4F60-8A7B-9C0D1E2F3A4B" },
+      { ...VM_ROW, Id: "{6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b}" },
+      { ...VM_ROW, Id: "vm1" },
+      { ...VM_ROW, DiskPaths: "D:\\VMs\\vm1\\system.vhdx" },
+      { ...VM_ROW, DiskPaths: [""] },
+      { ...VM_ROW, DiskPaths: ["D:\\VMs\\a\u0000b.vhdx"] },
+    ]
+  ) assertFalse(PsVmRow.safeParse(bad).success, JSON.stringify(bad));
+  const { Id: _i, ...noId } = VM_ROW;
+  assertFalse(PsVmRow.safeParse(noId).success);
+  const { DiskPaths: _d, ...noDisks } = VM_ROW;
+  assertFalse(PsVmRow.safeParse(noDisks).success);
+});
+
+Deno.test("discover reads the new fields read-only, in the same round trip", async () => {
+  const src = await Deno.readTextFile(new URL("./hyperv.ts", import.meta.url));
+  const script = between(src, "async function discover(", "`.trim();");
+  for (
+    const part of [
+      "(Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory",
+      "FreeMemoryBytes=$freeKiB * 1024",
+      "[IO.DriveInfo]::new($vmRoot).AvailableFreeSpace",
+      "[regex]::IsMatch([string]$vmRoot, '^[A-Za-z]:\\\\\\\\$')",
+      "Id=$vm.Id.ToString(); DiskPaths=$disks",
+      "foreach ($drive in @(Get-VMHardDiskDrive -VM $vm)) { if ($drive.Path) { [string]$drive.Path } }",
+    ]
+  ) assertStringIncludes(script, part);
+  assertFalse(/\b(Set|New|Remove|Add|Mount|Dismount|Stop|Start)-/.test(script));
 });

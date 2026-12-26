@@ -143,6 +143,8 @@ const CASES: Case[] = [
         LogicalProcessorCount: 8,
         MemoryCapacity: 68719476736,
         VirtualMachinePath: "C:\\VMs",
+        FreeMemoryBytes: 8589934592,
+        VmVolumeFreeBytes: 107374182400,
       },
       vms: [{
         Name: "vm1",
@@ -151,6 +153,8 @@ const CASES: Case[] = [
         Generation: 2,
         ProcessorCount: 2,
         NestedVirtualization: false,
+        Id: "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+        DiskPaths: [],
         SecureBoot: "On",
         MemoryAssigned: 0,
         Uptime: { TotalSeconds: 0 },

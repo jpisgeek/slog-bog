@@ -23,6 +23,13 @@ caveats: |
   - **Read GPU and VM settings.** `gpuState` reads GPU partitions and
     assignable devices. `discover` now records `nestedVirtualization` and
     `secureBoot` for each VM. Secure Boot is null for Generation 1.
+  - **`discover` records what a caller checks before a delete.** Each VM
+    record has `id` (the VM's GUID) and `diskPaths` (the files its drives
+    are attached to now; a pass-through disk is left out, and on a
+    checkpointed VM these are the `.avhdx` files). The host record has
+    `freeMemoryBytes` and `vmVolumeFreeBytes`, the free space of the volume
+    that holds `virtualMachinePath`; it is null when that path is not on a
+    drive letter. All are read in the same read-only call.
   - **Change an existing VM.** Stop the VM and repeat its exact name in
     `confirmName`. Use `setProcessor` for the CPU count or nested virtualization.
     To enable nesting, use static memory and remove all checkpoints first.

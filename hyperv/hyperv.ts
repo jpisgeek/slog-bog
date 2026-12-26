@@ -374,13 +374,20 @@ const VmHostSchema = z.object({
   name: z.string(),
   logicalProcessorCount: z.number().int(),
   memoryCapacityBytes: z.number(),
+  // From discover since 2026.12.26.2; older records lack them.
+  freeMemoryBytes: z.number().optional(),
   virtualMachinePath: z.string(),
+  vmVolumeFreeBytes: z.number().nullable().optional(),
   vmCount: z.number().int(),
   switchCount: z.number().int(),
 });
 
 const VmSchema = z.object({
   name: z.string(),
+  // From discover since 2026.12.26.2: the VM's GUID and the files its drives
+  // are attached to now.
+  id: z.string().optional(),
+  diskPaths: z.array(z.string()).optional(),
   /** Resolved name, e.g. Running / Off / Paused -- never the raw enum number. */
   state: z.string(),
   cpuCount: z.number().int().nullable(),
@@ -1616,6 +1623,9 @@ export const PsVmHostRow = z.object({
   LogicalProcessorCount: z.number().int().positive().max(4096),
   MemoryCapacity: Measure(1, 1.2e15),
   VirtualMachinePath: RemoteText(4096).min(1),
+  FreeMemoryBytes: Measure(0, 1.2e15),
+  // Null when VirtualMachinePath is not on a drive letter (a UNC path).
+  VmVolumeFreeBytes: Measure(0, 1.2e17).nullable(),
 }).strict();
 
 export const PsVmRow = z.object({
@@ -1624,6 +1634,11 @@ export const PsVmRow = z.object({
   // character is either broken or hostile, and either way its name should not
   // reach an identifier.
   Name: SafeName,
+  // The VM's GUID, as Guid.ToString() writes it.
+  Id: z.string().regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  ),
+  DiskPaths: z.array(RemoteText(4096).min(1)).max(256),
   State: RemoteText(64).min(1),
   Status: RemoteText(256),
   // Hyper-V has exactly two generations. Anything else is not a VM record.
@@ -1984,7 +1999,18 @@ $ErrorActionPreference='Stop'
 # Progress records are written to stderr as CLIXML. Harmless on success, but
 # it buries any real error message, so silence it rather than parse around it.
 $ProgressPreference='SilentlyContinue'
-$h = Get-VMHost | Select-Object Name,LogicalProcessorCount,MemoryCapacity,VirtualMachinePath
+$vmHost = Get-VMHost
+# Free memory in bytes (the OS reports KiB). Free space of the volume that
+# holds VirtualMachinePath, for a drive-letter path only: a UNC path has no
+# local volume to read, so it reports null rather than a guess.
+$freeKiB = [uint64](Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory
+$vmRoot = [IO.Path]::GetPathRoot([string]$vmHost.VirtualMachinePath)
+$vmFree = if ([regex]::IsMatch([string]$vmRoot, '^[A-Za-z]:\\\\$')) { [IO.DriveInfo]::new($vmRoot).AvailableFreeSpace } else { $null }
+$h = [pscustomobject]@{
+  Name=$vmHost.Name; LogicalProcessorCount=$vmHost.LogicalProcessorCount
+  MemoryCapacity=$vmHost.MemoryCapacity; VirtualMachinePath=$vmHost.VirtualMachinePath
+  FreeMemoryBytes=$freeKiB * 1024; VmVolumeFreeBytes=$vmFree
+}
 # State is an enum and serialises as its NUMBER, not its name -- a VM that is
 # off arrives as 3. Resolve it PowerShell-side with ToString() rather than
 # keeping an enum table here that drifts the moment Microsoft adds a state.
@@ -1993,8 +2019,12 @@ $h = Get-VMHost | Select-Object Name,LogicalProcessorCount,MemoryCapacity,Virtua
 $vms = @(foreach ($vm in @(Get-VM)) {
   $cpu = Get-VMProcessor -VM $vm
   $boot = if ($vm.Generation -eq 2) { (Get-VMFirmware -VM $vm).SecureBoot.ToString() } else { $null }
+  # The files the drives are attached to now. A pass-through disk has no
+  # path and is left out; on a checkpointed VM these are the .avhdx files.
+  $disks = @(foreach ($drive in @(Get-VMHardDiskDrive -VM $vm)) { if ($drive.Path) { [string]$drive.Path } })
   [pscustomobject]@{
-    Name=$vm.Name; Status=$vm.Status; Generation=$vm.Generation
+    Name=$vm.Name; Id=$vm.Id.ToString(); DiskPaths=$disks
+    Status=$vm.Status; Generation=$vm.Generation
     ProcessorCount=$vm.ProcessorCount; MemoryAssigned=$vm.MemoryAssigned
     NestedVirtualization=$cpu.ExposeVirtualizationExtensions; SecureBoot=$boot
     State=$vm.State.ToString()
@@ -2032,7 +2062,9 @@ $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
         name: hostRec.Name,
         logicalProcessorCount: hostRec.LogicalProcessorCount,
         memoryCapacityBytes: hostRec.MemoryCapacity,
+        freeMemoryBytes: hostRec.FreeMemoryBytes,
         virtualMachinePath: hostRec.VirtualMachinePath,
+        vmVolumeFreeBytes: hostRec.VmVolumeFreeBytes,
         vmCount: vms.length,
         switchCount: switches.length,
       },
@@ -2050,6 +2082,8 @@ $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
         await resourceId(targetKey(g), "vm", v.Name),
         {
           name: v.Name,
+          id: v.Id,
+          diskPaths: v.DiskPaths,
           // One odd VM must not hide the rest of the inventory, so a state
           // Hyper-V does not define is stored as "unrecognised-state".
           state: safeState(v.State),
