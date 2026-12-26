@@ -1247,7 +1247,7 @@ Deno.test("consoleThumbnail checks the running VM, CIM result and PNG before wri
     "$imageBytes = $rgb.Length",
   );
   assertStringIncludes(script, "if ($imageBytes.Equals($expected + 4)) {");
-  assertStringIncludes(script, "[Array]::Copy($rgb, $frame, $expected)");
+  assertStringIncludes(script, "[Array]::Copy($rgb, 4, $frame, 0, $expected)");
   assertStringIncludes(script, "$rgb = $frame");
   assertStringIncludes(script, "$rgb.Length -ne (2 * $w * $h)");
   assertStringIncludes(script, "for ($y = 0; $y -lt $h; $y++)");
@@ -1281,6 +1281,21 @@ Deno.test("consoleThumbnail checks the running VM, CIM result and PNG before wri
     await assertRejects(() => run(c, [{ ...c.replies[0], ...bad }], writes));
     assertEquals(writes, []);
   }
+});
+
+Deno.test("consoleThumbnail skips the header and keeps the first and last pixels", async () => {
+  const c = ALT("consoleThumbnail");
+  sent = [];
+  await run(c, c.replies);
+  // Read the source offset from the PowerShell sent to the fake host.
+  const copy = sent[0].match(
+    /\[Array\]::Copy\(\$rgb, (\d+), \$frame, 0, \$expected\)/,
+  );
+  assert(copy);
+  const offset = Number(copy[1]);
+  const frame = new Uint8Array([0, 0, 0x34, 0x12]);
+  const rgb = new Uint8Array([1, 2, 3, 4, ...frame]);
+  assertEquals(rgb.slice(offset, offset + frame.length), frame);
 });
 
 Deno.test("consoleThumbnail records both RGB565 lengths and rejects a partial extra word", async () => {

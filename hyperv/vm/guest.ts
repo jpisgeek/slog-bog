@@ -439,10 +439,10 @@ if ($null -eq $result.ReturnValue -or $result.ReturnValue -ne 0) { throw 'thumbn
 [byte[]]$rgb = $result.ImageData
 $imageBytes = $rgb.Length
 $expected = 2 * $w * $h
-# The position of the four extra bytes is unknown. Keep the first frame.
+# Skip the four-byte header only when it precedes a full frame.
 if ($imageBytes.Equals($expected + 4)) {
   $frame = [byte[]]::new($expected)
-  [Array]::Copy($rgb, $frame, $expected)
+  [Array]::Copy($rgb, 4, $frame, 0, $expected)
   $rgb = $frame
 }
 if ($rgb.Length -ne (2 * $w * $h)) {
