@@ -430,6 +430,7 @@ const CASES: Case[] = [
     replies: [{
       width: 640,
       height: 480,
+      imageBytes: 614400,
       pngBase64:
         "iVBORw0KGgoAAAANSUhEUgAAAoAAAAHgAQAAAAAdquFJAAAAPUlEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADgzwCX4AAB9Dl2RwAAAABJRU5ErkJggg==",
     }],
@@ -1240,7 +1241,21 @@ Deno.test("consoleThumbnail checks the running VM, CIM result and PNG before wri
     "$service.Count -ne 1 -or $settings.Count -ne 1",
   );
   assertStringIncludes(script, "TargetSystem=$settings[0]");
+  assertStringIncludes(script, "$expected = 2 * $w * $h");
+  assertStringIncludes(
+    script,
+    "$imageBytes = $rgb.Length",
+  );
+  assertStringIncludes(script, "if ($imageBytes.Equals($expected + 4)) {");
+  assertStringIncludes(script, "[Array]::Copy($rgb, $frame, $expected)");
+  assertStringIncludes(script, "$rgb = $frame");
   assertStringIncludes(script, "$rgb.Length -ne (2 * $w * $h)");
+  assertStringIncludes(script, "for ($y = 0; $y -lt $h; $y++)");
+  assertStringIncludes(
+    script,
+    "Marshal]::Copy($rgb, $y * $w * 2, $row, $w * 2)",
+  );
+  assertStringIncludes(script, "imageBytes=$imageBytes");
   assertStringIncludes(script, "actualBytes=[int]$rgb.Length");
   assertStringIncludes(script, "$result.ReturnValue -ne 0");
   assertStringIncludes(script, "Format16bppRgb565");
@@ -1258,6 +1273,7 @@ Deno.test("consoleThumbnail checks the running VM, CIM result and PNG before wri
   const oversized = btoa(prefix.padEnd(2097153, "a"));
   for (
     const bad of [{ width: 641 }, { height: 481 }, { pngBase64: "invalid" }, {
+      imageBytes: 614400,
       pngBase64: "YWJj",
     }, { pngBase64: oversized }]
   ) {
@@ -1267,10 +1283,26 @@ Deno.test("consoleThumbnail checks the running VM, CIM result and PNG before wri
   }
 });
 
+Deno.test("consoleThumbnail records both RGB565 lengths and rejects a partial extra word", async () => {
+  const c = ALT("consoleThumbnail");
+  const schema = model.resources.consoleThumbnail.schema;
+  for (const imageBytes of [614400, 614404]) {
+    const { written } = await run(c, [{ ...c.replies[0], imageBytes }]);
+    assertEquals(schema.parse(written[0]).imageBytes, imageBytes);
+  }
+  const writes: unknown[] = [];
+  await assertRejects(
+    () => run(c, [{ ...c.replies[0], imageBytes: 614402 }], writes),
+    Error,
+    "unexpected-thumbnail-length (expected 614400 bytes, actual 614402 bytes)",
+  );
+  assertEquals(writes, []);
+});
+
 Deno.test("consoleThumbnail reports only byte counts on a length mismatch", async () => {
   const c = ALT("consoleThumbnail");
   const writes: unknown[] = [];
-  for (const actualBytes of [0, 123456]) {
+  for (const actualBytes of [0, 123456, 614402]) {
     const err = await assertRejects(
       () => run(c, [{ actualBytes }], writes),
       Error,

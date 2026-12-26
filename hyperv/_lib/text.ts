@@ -5,7 +5,7 @@
 import { z } from "npm:zod@4";
 
 /**
- * How to reach the host. `host` and `user` are required and deliberately have
+ * How to reach the host. `host` and `sshUser` are required and deliberately have
  * no defaults: a default address is a way to act on the wrong machine, and on
  * Windows the login account is frequently not the fleet's usual one. Source
  * both from a vault expression so no machine identity lands in a tracked file.

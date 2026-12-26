@@ -45,7 +45,10 @@ globalArguments:
 ## Caveats
 
 The global arguments user and timeoutSec are now sshUser and sshTimeoutSec;
-Swamp moves stored values by itself (upgrade to 2026.12.26.3).
+Swamp moves stored values by itself (upgrade to 2026.12.26.3). The upgrade
+changes stored definitions only, so edit scripts that pass `--global-arg user=`
+or `--global-arg timeoutSec=` and expressions that read the old global names by
+hand.
 
 **What is new in 2026.12.26.2.** The package has four types beside
 `@jpisgeek/hyperv`: `/host`, `/vm`, `/image` and `/updates`. They have the same

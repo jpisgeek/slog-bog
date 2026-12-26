@@ -276,7 +276,7 @@ be used again.
 | `networkAdapter`   | infinite | `vmName`, `macAddress`, `switchName`, `macAddressSpoofing`                                                                                                                                                                                                                                                                                     | Verified MAC address spoofing setting for one VM adapter.                                                 |
 | `diskResize`       | infinite | `vmName`, `diskPath`, `oldSizeBytes`, `newSizeBytes`, `vhdType`                                                                                                                                                                                                                                                                                | Verified disk sizes before and after growth.                                                              |
 | `exec`             | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                                                                                                  | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
-| `consoleThumbnail` | 7d       | `width`, `height`, `pngBase64`, `vmName`, `takenAt`                                                                                                                                                                                                                                                                                            | The guest screen at capture time. Kept for seven days.                                                    |
+| `consoleThumbnail` | 7d       | `width`, `height`, `imageBytes`, `pngBase64`, `vmName`, `takenAt`                                                                                                                                                                                                                                                                              | The guest screen at capture time. Kept for seven days.                                                    |
 | `checkpoint`       | infinite | `vmName`, `name`, `checkpointType`, `createdAt`, `parentName`                                                                                                                                                                                                                                                                                  | One record per checkpoint. createdAt is normalised to ISO-8601 from the /Date(ms)/ form PowerShell emits. |
 | `vm`               | infinite | `name`, `id`, `diskPaths`, `adapters`, `state`, `cpuCount`, `status`, `generation`, `memoryAssignedBytes`, `uptimeSeconds`, `startupBytes`, `automaticStopAction`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`, `addressSource`, `secureBoot`, `secureBootTemplate`, `nestedVirtualization`, `automaticCheckpoints`, `seedPath` | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
 
@@ -311,7 +311,10 @@ boot. Check the file system size after boot.
 
 **Console pictures.** `consoleThumbnail` captures the screen of a running VM as
 a PNG (up to 2 MiB). The picture can show secrets typed on the guest console, so
-Swamp keeps it for only seven days.
+Swamp keeps it for only seven days. `imageBytes` records the byte count from
+Hyper-V. The PNG uses the first `2 × width × height` bytes. Hyper-V can return
+four extra bytes. Their position is unknown, so the picture may shift by two
+pixels.
 
 **Linux guests.** Use `provisionLinux` for a cloud image: it writes the seed
 that gives the guest its user and SSH key. `createVm` can also start from a
@@ -337,14 +340,14 @@ with the requested boot priority, or an absent drive for `detachIso`. If
 rollback fails, inspect both the drive and the boot order.
 
 **Guest address of a Linux VM.** `waitReady` reads the address from the guest's
-Hyper-V data exchange (KVP) daemon. Ubuntu cloud images do not run that daemon
-by default (seen live: it stays inactive without a cloud-tools package). On
-Ubuntu cloud images, `linux-cloud-tools-generic` installs tools for the newest
-kernel. If the image boots an older kernel, KVP reports no address on first
-boot. Reboot once after cloud-init finishes to use the new kernel, or put the
-tools package for the image's boot kernel (`linux-cloud-tools-<kernel-release>`,
-not tested live; the reboot way is) in `guest.packages`. On Fedora-family
-images, use `hyperv-daemons`.
+Hyper-V data exchange (KVP) daemon. Ubuntu 26.04 cloud images do not run that
+daemon by default (seen live: it stays inactive without a cloud-tools package).
+On Ubuntu cloud images, `linux-cloud-tools-generic` installs tools for the
+newest kernel. If the image boots an older kernel, KVP reports no address on
+first boot. Reboot once after cloud-init finishes to use the new kernel, or put
+the tools package for the image's boot kernel
+(`linux-cloud-tools-<kernel-release>`, not tested live; the reboot way is) in
+`guest.packages`. On Fedora-family images, use `hyperv-daemons`.
 
 Do not rely on the router to resolve a new VM's name. In two tests with a
 package list, the router gave no answer. In two tests without one, it answered

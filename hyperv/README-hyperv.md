@@ -387,7 +387,7 @@ be used again.
 | `networkAdapter`   | infinite | `vmName`, `macAddress`, `switchName`, `macAddressSpoofing`                                                                                                                                                                                                                                                                                     | Verified MAC address spoofing setting for one VM adapter.                                                 |
 | `diskResize`       | infinite | `vmName`, `diskPath`, `oldSizeBytes`, `newSizeBytes`, `vhdType`                                                                                                                                                                                                                                                                                | Verified disk sizes before and after growth.                                                              |
 | `exec`             | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                                                                                                  | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
-| `consoleThumbnail` | 7d       | `width`, `height`, `pngBase64`, `vmName`, `takenAt`                                                                                                                                                                                                                                                                                            | The guest screen at capture time. Kept for seven days.                                                    |
+| `consoleThumbnail` | 7d       | `width`, `height`, `imageBytes`, `pngBase64`, `vmName`, `takenAt`                                                                                                                                                                                                                                                                              | The guest screen at capture time. Kept for seven days.                                                    |
 | `diskDelete`       | infinite | `path`, `vhdType`, `parentPath`                                                                                                                                                                                                                                                                                                                | Verified removal of one virtual disk.                                                                     |
 | `vmHost`           | infinite | `name`, `logicalProcessorCount`, `memoryCapacityBytes`, `freeMemoryBytes`, `virtualMachinePath`, `vmVolumeFreeBytes`, `vmCount`, `switchCount`                                                                                                                                                                                                 | The Hyper-V host itself: capacity and where it keeps VMs.                                                 |
 | `vm`               | infinite | `name`, `id`, `diskPaths`, `adapters`, `state`, `cpuCount`, `status`, `generation`, `memoryAssignedBytes`, `uptimeSeconds`, `startupBytes`, `automaticStopAction`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`, `addressSource`, `secureBoot`, `secureBootTemplate`, `nestedVirtualization`, `automaticCheckpoints`, `seedPath` | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
@@ -405,10 +405,12 @@ package page. Its methods are the same definitions as theirs.
 **Change notes (2026.12.26.3).**
 
 The global arguments user and timeoutSec are now sshUser and sshTimeoutSec;
-Swamp moves stored values by itself (upgrade to 2026.12.26.3). Swamp adds the
-global arguments before it checks a method's arguments. The old names could
-supply the SSH login as the guest login or replace a method's timeout with 30
-seconds. Methods keep `user` and `timeoutSec`.
+Swamp moves stored values by itself (upgrade to 2026.12.26.3). The upgrade
+changes stored definitions only, so edit scripts that pass `--global-arg user=`
+or `--global-arg timeoutSec=` and expressions that read the old global names by
+hand. Swamp adds the global arguments before it checks a method's arguments. The
+old names could supply the SSH login as the guest login or replace a method's
+timeout with 30 seconds. Methods keep `user` and `timeoutSec`.
 
 For example, `attachIso` now gets its default of 1800 seconds for the attachment
 when you omit `timeoutSec`. The `detachIso` method uses `sshTimeoutSec` for each
@@ -473,8 +475,8 @@ SSH call.
   neighbour (ARP) table. The host has an entry only after traffic with the
   guest. Two different addresses for one MAC are refused. The default is `kvp`.
 
-  Ubuntu cloud images do not run the KVP daemon by default (seen live: it stays
-  inactive without a cloud-tools package). On Ubuntu cloud images,
+  Ubuntu 26.04 cloud images do not run the KVP daemon by default (seen live: it
+  stays inactive without a cloud-tools package). On Ubuntu cloud images,
   `linux-cloud-tools-generic` installs tools for the newest kernel. If the image
   boots an older kernel, KVP reports no address on first boot. Reboot once after
   cloud-init finishes to use the new kernel, or put the tools package for the

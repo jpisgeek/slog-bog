@@ -409,6 +409,7 @@ const PNG_LIMIT = 2 * 1024 * 1024;
 export const ThumbnailReply = z.object({
   width: z.number().int().min(80).max(1024),
   height: z.number().int().min(60).max(768),
+  imageBytes: z.number().int().min(0).max(2147483647),
   pngBase64: z.string().max(4 * Math.ceil(PNG_LIMIT / 3)).refine((value) => {
     if (
       value.length > 4 * Math.ceil(PNG_LIMIT / 3) ||
@@ -436,6 +437,14 @@ $result = Invoke-CimMethod -InputObject $service[0] -MethodName GetVirtualSystem
 }
 if ($null -eq $result.ReturnValue -or $result.ReturnValue -ne 0) { throw 'thumbnail failed' }
 [byte[]]$rgb = $result.ImageData
+$imageBytes = $rgb.Length
+$expected = 2 * $w * $h
+# The position of the four extra bytes is unknown. Keep the first frame.
+if ($imageBytes.Equals($expected + 4)) {
+  $frame = [byte[]]::new($expected)
+  [Array]::Copy($rgb, $frame, $expected)
+  $rgb = $frame
+}
 if ($rgb.Length -ne (2 * $w * $h)) {
   [pscustomobject]@{ actualBytes=[int]$rgb.Length } | ConvertTo-Json -Compress
   return
@@ -457,7 +466,7 @@ try {
   try {
     $bitmap.Save($png, [Drawing.Imaging.ImageFormat]::Png)
     if ($png.Length -gt 2097152) { throw 'thumbnail too large' }
-    [pscustomobject]@{ width=$w; height=$h; pngBase64=[Convert]::ToBase64String($png.ToArray()) } | ConvertTo-Json -Compress
+    [pscustomobject]@{ width=$w; height=$h; imageBytes=$imageBytes; pngBase64=[Convert]::ToBase64String($png.ToArray()) } | ConvertTo-Json -Compress
   } finally { $png.Dispose() }
 } finally { $bitmap.Dispose() }
 `;
@@ -478,10 +487,13 @@ export async function consoleThumbnail(input: unknown, ctx: Ctx) {
     oneEnvelope(raw, "consoleThumbnail"),
     "consoleThumbnail",
   );
-  if ("actualBytes" in reply) {
-    const expected = 2 * args.width * args.height;
+  const expected = 2 * args.width * args.height;
+  const actual = "actualBytes" in reply ? reply.actualBytes : reply.imageBytes;
+  if (
+    "actualBytes" in reply || (actual !== expected && actual !== expected + 4)
+  ) {
     throw new Error(
-      `consoleThumbnail: unexpected-thumbnail-length (expected ${expected} bytes, actual ${reply.actualBytes} bytes)`,
+      `consoleThumbnail: unexpected-thumbnail-length (expected ${expected} bytes, actual ${actual} bytes)`,
     );
   }
   if (reply.width !== args.width || reply.height !== args.height) {

@@ -19,6 +19,7 @@ example: |
     sshTimeoutSec: 30
 caveats: |
   The global arguments user and timeoutSec are now sshUser and sshTimeoutSec; Swamp moves stored values by itself (upgrade to 2026.12.26.3).
+  The upgrade changes stored definitions only, so edit scripts that pass `--global-arg user=` or `--global-arg timeoutSec=` and expressions that read the old global names by hand.
 
   **What is new in 2026.12.26.2.** The package has four types beside
   `@jpisgeek/hyperv`: `/host`, `/vm`, `/image` and `/updates`. They have the
@@ -382,6 +383,7 @@ typeCaveats:
     **Change notes (2026.12.26.3).**
 
     The global arguments user and timeoutSec are now sshUser and sshTimeoutSec; Swamp moves stored values by itself (upgrade to 2026.12.26.3).
+    The upgrade changes stored definitions only, so edit scripts that pass `--global-arg user=` or `--global-arg timeoutSec=` and expressions that read the old global names by hand.
     Swamp adds the global arguments before it checks a method's arguments.
     The old names could supply the SSH login as the guest login or replace
     a method's timeout with 30 seconds. Methods keep `user` and `timeoutSec`.
@@ -452,7 +454,7 @@ typeCaveats:
       guest. Two different addresses for one MAC are refused. The default
       is `kvp`.
 
-      Ubuntu cloud images do not run the KVP daemon by default (seen live:
+      Ubuntu 26.04 cloud images do not run the KVP daemon by default (seen live:
       it stays inactive without a cloud-tools package).
       On Ubuntu cloud images, `linux-cloud-tools-generic` installs tools
       for the newest kernel. If the image boots an older kernel, KVP reports
@@ -746,6 +748,9 @@ typeCaveats:
     **Console pictures.** `consoleThumbnail` captures the screen of a running VM
     as a PNG (up to 2 MiB). The picture can show secrets typed on the guest
     console, so Swamp keeps it for only seven days.
+    `imageBytes` records the byte count from Hyper-V. The PNG uses the first
+    `2 × width × height` bytes. Hyper-V can return four extra bytes. Their
+    position is unknown, so the picture may shift by two pixels.
 
     **Linux guests.** Use `provisionLinux` for a cloud image: it writes the
     seed that gives the guest its user and SSH key. `createVm` can also start
@@ -770,7 +775,7 @@ typeCaveats:
     `detachIso`. If rollback fails, inspect both the drive and the boot order.
 
     **Guest address of a Linux VM.** `waitReady` reads the address from the
-    guest's Hyper-V data exchange (KVP) daemon. Ubuntu cloud images do
+    guest's Hyper-V data exchange (KVP) daemon. Ubuntu 26.04 cloud images do
     not run that daemon by default (seen live: it stays inactive without a
     cloud-tools package).
     On Ubuntu cloud images, `linux-cloud-tools-generic` installs tools

@@ -101,8 +101,8 @@ export const model = {
    * 2026.12.04.1 caps timeoutSec at 3600; 2026.11.25.1 accepted any positive
    * integer. A larger stored number is clamped to 3600, the most any SSH call
    * may now take. Anything else, including a value that is not a plain number,
-   * is left exactly as it was. Later versions change no stored
-   * argument.
+   * is left exactly as it was. 2026.12.26.3 renames user and timeoutSec
+   * to sshUser and sshTimeoutSec.
    */
   upgrades: [
     {
