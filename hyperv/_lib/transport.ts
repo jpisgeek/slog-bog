@@ -38,8 +38,8 @@ export const GlobalArgsSchema = z.object({
   // No method needs more: those that wait longer pass their own timeoutSec,
   // and the longest (provisionWindows, 1800 + 300) stays under it.
   sshTimeoutSec: z.number().int().min(1).max(3600).default(30).describe(
-    "Seconds each SSH call may take, 1 to 3600. Methods with their own " +
-      "timeoutSec use that instead.",
+    "Default SSH timeout in seconds, 1 to 3600. Individual calls can " +
+      "override it. The local wait allows 10 extra seconds.",
   ),
 });
 

@@ -141,7 +141,7 @@ export type RunFacts = {
   /** The last restart step ran after the install step. */
   restartAfterInstall: boolean;
   /**
-   * Split types only: more than one host instance restarted in the run, so
+   * Split types only: multiple host definitions ran restartHost or waitHost, so
    * none of their restart and wait steps can be tied to this host.
    */
   hostsAmbiguous?: boolean;
@@ -209,7 +209,9 @@ export function judgeClean(
   if (i.installs === 0) why.push("no install ran");
   if (i.installs > 1) why.push("more than one install ran on this host");
   if (i.hostsAmbiguous) {
-    why.push("more than one Hyper-V host instance restarted in this run");
+    why.push(
+      "More than one host definition ran restartHost or waitHost. The report cannot judge this run.",
+    );
   }
   if (i.installs > 0 && !i.installOk) why.push("the install step failed");
   const inst = i.install;
@@ -628,7 +630,7 @@ export const report = {
         ? "\nThis run has more than one install on this host; it is not judged.\n"
         : "") +
       (hostsAmbiguous
-        ? "\nThis run restarts more than one Hyper-V host instance; it is not judged.\n"
+        ? "\nMore than one host definition ran restartHost or waitHost. The report cannot judge this run.\n"
         : "");
     return {
       markdown,

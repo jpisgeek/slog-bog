@@ -13,7 +13,7 @@ Part of
 | `host`          | string  | yes      |         | Address of the Hyper-V host's SSH server. Source it from a vault expression so no machine identity lands in a tracked file. |
 | `sshUser`       | string  | yes      |         | Login user for SSH. Also vault-sourced; on Windows this is frequently an account whose name differs from the fleet default. |
 | `port`          | integer | no       | `22`    |                                                                                                                             |
-| `sshTimeoutSec` | integer | no       | `30`    | Seconds each SSH call may take, 1 to 3600. Methods with their own timeoutSec use that instead.                              |
+| `sshTimeoutSec` | integer | no       | `30`    | Default SSH timeout in seconds, 1 to 3600. Individual calls can override it. The local wait allows 10 extra seconds.        |
 
 ## Methods
 
@@ -473,8 +473,9 @@ SSH call.
   `addressFrom:
   kvp-or-neighbor`, a guest that reports no address through the
   Hyper-V data exchange daemon is found by its MAC address in the host's IPv4
-  neighbour (ARP) table. The host has an entry only after traffic with the
-  guest. Two different addresses for one MAC are refused. The default is `kvp`.
+  neighbour (ARP) table. The host needs a matching IPv4 neighbour entry. Traffic
+  with the guest can create one. Two different addresses for one MAC are
+  refused. The default is `kvp`.
 
   Ubuntu 26.04 cloud images do not run the KVP daemon by default (seen live: it
   stays inactive without a cloud-tools package). On Ubuntu cloud images,
@@ -488,16 +489,17 @@ SSH call.
   Do not rely on the router to resolve a new VM's name. In two tests with a
   package list, the router gave no answer. In two tests without one, it answered
   in 16 to 31 seconds. The cause is unknown. Check the DHCP lease for the
-  address. The neighbour lookup in `addressFrom: kvp-or-neighbor` works only
-  after the host has exchanged traffic with the guest. Ping the leased address
-  from the host, then run `waitReady` again.
+  address. For `addressFrom: kvp-or-neighbor`, the host needs a matching IPv4
+  neighbour entry for the fallback lookup. Traffic with the guest can create
+  one. Ping the leased address from the host, then run `waitReady` again.
 - **`delete` with `deleteDisks` removes the seed disk too**, because it removes
   every disk attached to the VM, for a VM made with `diskMode:
   copy`. With
-  `differencing`, `delete` refuses `deleteDisks` (`base-disk-in-chain`): delete
-  the VM with its disks kept, then remove `system.vhdx` with `deleteDisk`, and
-  `seed.vhdx` with `deleteDisk` and `allowBaseDisk: true` (the seed is not a
-  differencing disk). A failure in `provisionLinux` removes the VM,
+  `differencing`, `delete` refuses `deleteDisks` by default when the chain
+  includes a base disk (`base-disk-in-chain`). To keep the base image, delete
+  the VM with its disks kept. Remove `system.vhdx` with `deleteDisk`. Then
+  remove `seed.vhdx` with `deleteDisk` and `allowBaseDisk: true`. The seed is
+  not a differencing disk. A failure in `provisionLinux` removes the VM,
   `system.vhdx`, `seed.vhdx` and the empty folder, and never the base image.
 - For the methods tested on a host and the limits of those tests, see
   [Live checks for this release](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README.md).
@@ -595,16 +597,17 @@ SSH call.
   target mismatch`), as
   `deleteDisk` already checked its reply. The edition is matched exactly, code
   unit by code unit.
-- **Stored `guestExec` output keeps no part of the password.** With
-  `storeOutput`, output cut at the cap (524,288 characters, counted as UTF-16
-  code units, not bytes) could end in the first characters of the password,
-  which the scrub (whole forms only) missed. The guest now removes every form of
-  the password the scrub knows (plain, base64 UTF-8, base64 UTF-16LE and the two
-  answer-file forms) from each output line, error lines included, before the
-  cap, and after a cut drops any tail that is the start of a form. If a form is
-  still there after that (a password can contain the replacement text), the
-  whole output is dropped. The host repeats all three. The cap keeps the head of
-  the output, never the tail.
+- **Stored `guestExec` output removes known password forms before truncation and
+  drops trailing prefixes of those forms at the cut.** With `storeOutput`,
+  output cut at the cap (524,288 characters, counted as UTF-16 code units, not
+  bytes) could end in the first characters of the password, which the scrub
+  (whole forms only) missed. The guest now removes every form of the password
+  the scrub knows (plain, base64 UTF-8, base64 UTF-16LE and the two answer-file
+  forms) from each output line, error lines included, before the cap, and after
+  a cut drops any tail that is the start of a form. If a form is still there
+  after that (a password can contain the replacement text), the whole output is
+  dropped. The host repeats all three. The cap keeps the head of the output,
+  never the tail.
 - **Guest SSH setup installs a known configuration and proves it.** On an image
   that already had the key file, an `sshd_config` or a running sshd, setup kept
   the key file's other access grants, kept the image's configuration (where a
@@ -636,10 +639,12 @@ SSH call.
 - **A provisioning error warns unless the reply proves the outcome.**
   `provisionWindows` accepts only the failure replies its script can make (the
   password is rotated only at the last stage, and then nothing is cleaned up).
-  Unless a reply proves that the password was rotated or the disk was removed,
-  the error tells you to delete the VM and its disk, because the one-time
-  password may still be valid there. That includes no reply, an unusable reply
-  and a reply whose fields disagree.
+  If this run created the VM and cannot confirm password rotation or disk
+  removal, the one-time password may still be valid. This includes a missing,
+  unusable or inconsistent reply. If cleanup fails, follow the error
+  instructions for the VM and disks this run created. If only the disk remains,
+  remove its `system.vhdx` and any `.avhdx` files beside it. Do not delete a VM
+  that existed before this run.
 - **A `delete` that keeps disks refuses a reply that reports disks.**
 - **A failed read no longer passes as "absent".** `Test-Path` answers false when
   it cannot read a path, so "is the disk gone?", "is a restart pending?" and
@@ -651,14 +656,13 @@ SSH call.
   check of `provisionWindows`.
 - **Text is compared ordinally, by one rule.** PowerShell's `-eq`, `-ceq`,
   `-in`, `-like`, `switch` and hashtable keys compare text linguistically: on a
-  real host, `'cafe' -eq` the same word with a soft hyphen inside is true. Every
-  comparison of text from the host or the caller now goes through two helpers,
-  exact (`Test-SameText`) or ignoring case as Hyper-V does (`Test-SameName`),
-  and the approved update IDs sit in an ordinal dictionary. VM lookups list
-  every VM and stop on an error instead of asking `Get-VM -Name` with errors
-  suppressed. A unit test reads every generated script and fails on any other
-  text comparison, and on suppressed errors and empty catches, unless an
-  allowlist entry gives the reason it is safe.
+  real host, `'cafe' -eq` the same word with a soft hyphen inside is true. Host
+  and caller text uses ordinal comparisons, including `Test-SameText`,
+  `Test-SameName` and `Test-TextIn`. Approved update IDs use an ordinal
+  dictionary. VM lookups list every VM and stop on an error instead of asking
+  `Get-VM -Name` with errors suppressed. A unit test reads every generated
+  script and fails on any other text comparison, and on suppressed errors and
+  empty catches, unless an allowlist entry gives the reason it is safe.
 - **A sweep refuses same-named objects instead of keeping one.** Hyper-V allows
   two VMs, two virtual switches, or two checkpoints of one VM with the same
   name. They got one resource ID, so `discover` (or a checkpoint method's record
@@ -715,9 +719,11 @@ SSH call.
   the host or a guest, the `host-answers` check (label `live`) makes one short
   read-only call and stops the run if the host does not report exactly one
   Hyper-V host. `discover`, `gpuState` and `waitReady` skip it. Skip it with
-  `--skip-check-label live`. Swamp gives checks no cancel signal, so a cancel
-  does not stop this call; its own timeout, at most 30 seconds, does.
-- **Every method logs its start and end**, and a failure, with only the method
-  name and a record count.
+  `--skip-check-label live`. Without a cancellation signal, the check runs until
+  completion or timeout. The SSH timeout is capped at 30 seconds. The local wait
+  allows 10 more seconds.
+- **The common logger records the method name at start and on failure.** On
+  success it records the method name and record count. Individual methods can
+  also log VM and checkpoint names.
 - **`createVm` and `provisionWindows` can record a VM without a disk.** The `vm`
   record accepted a missing `diskPath` but not a null one.

@@ -13,7 +13,7 @@ Part of
 | `host`          | string  | yes      |         | Address of the Hyper-V host's SSH server. Source it from a vault expression so no machine identity lands in a tracked file. |
 | `sshUser`       | string  | yes      |         | Login user for SSH. Also vault-sourced; on Windows this is frequently an account whose name differs from the fleet default. |
 | `port`          | integer | no       | `22`    |                                                                                                                             |
-| `sshTimeoutSec` | integer | no       | `30`    | Seconds each SSH call may take, 1 to 3600. Methods with their own timeoutSec use that instead.                              |
+| `sshTimeoutSec` | integer | no       | `30`    | Default SSH timeout in seconds, 1 to 3600. Individual calls can override it. The local wait allows 10 extra seconds.        |
 
 ## Methods
 

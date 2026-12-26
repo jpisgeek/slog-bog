@@ -31,8 +31,8 @@ caveats: |
   (MAC address spoofing), a read-only `gpuState`, more fields in `discover`
   (VM ID, disk paths, network adapters with MAC, spoofing and VLAN, nesting,
   Secure Boot, free memory and free space of the VM volume), `waitReady
-  addressFrom: kvp-or-neighbor`, and `restartHost` now refuses while VM or
-  image work runs. See each type's page for details.
+  addressFrom: kvp-or-neighbor`, and `restartHost` refuses while a guarded VM
+  or image operation holds a host-work slot. See each type's page for details.
 
   **Live checks for this release.** On a Hyper-V host, we ran `discover`,
   `gpuState`, `uploadImage`, `provisionLinux` with Secure Boot on, `start`,
@@ -112,8 +112,7 @@ security: |
   host sends back. Inputs are validated against schemas, names must match
   one object exactly, and host output is parsed and screened before it is
   stored or shown (see "Names must identify one object" and
-  "Caller-supplied names appear in errors and logs; remote output does
-  not"). The guards reduce the risk that a wrong or mistyped input acts on
+  "Errors and logs can include caller-supplied names and validated host values"). The guards reduce the risk that a wrong or mistyped input acts on
   the wrong target; a valid name that is wrong but given the same way twice
   still passes. `delete` and `restoreCheckpoint` need the target's name
   repeated, and `updatesInstall` installs only the exact `{updateId,
@@ -170,10 +169,9 @@ security: |
   `password`, travel only as request data on SSH stdin, never in script text,
   so script-block logging cannot capture them.
 
-  This model's own code also keeps them out of every cmdlet's parameters
-  and pipeline input in plain text, which is what module logging (event
-  4103) records; a cmdlet that takes a
-  credential gets a SecureString, which the log shows only as its type. The launcher parses each request with
+  The wrapper keeps plaintext passwords out of cmdlet arguments and
+  pipeline input. It passes a `PSCredential` to `-Credential` and a
+  `SecureString` to `-Password`. The launcher parses each request with
   .NET and removes the password-bearing fields (`password`, `adminPassword`,
   `otp` and `unattend`, whose answer file holds the one-time password) before
   the one cmdlet that reads the request, `ConvertFrom-Json`, sees it. It then
@@ -218,10 +216,10 @@ security: |
     the check cannot be atomic").
   - **Names you pass in appear in errors and logs.** VM and checkpoint names
     from your arguments are named in error messages and log lines, so they
-    reach retained run records and any log system those feed. They are
-    already in resource IDs and tags; remote output is never echoed (see
-    "Caller-supplied names appear in errors and logs; remote output does
-    not").
+    reach retained run records and any log system those feed. Checkpoint
+    IDs include the VM and checkpoint names. The `vm` tag contains the VM
+    name. Errors and logs can include caller-supplied names and validated
+    host values. They omit raw remote output.
   - **Windows can log a `guestExec` script.** Swamp redacts the `script`
     argument, but host module logging (event 4103) and guest script-block
     logging (event 4104) can record its full text, and Windows logs
@@ -291,14 +289,12 @@ security: |
   The point of both guards is a `vmName` arriving from a workflow input: it
   should fail rather than succeed against the wrong machine.
 
-  **Caller-supplied names appear in errors and logs; remote output does not.**
-  A message like `no VM named <your-vm-name>` names infrastructure deliberately. The
-  distinction is provenance: remote output is screened hard — stderr is
-  reduced to a fixed verdict, malformed stdout is reported as a byte count,
-  and parse failures name the field rather than the value — because none of it
-  was chosen by you. A VM name you passed in is already in your workflow
-  definition, already a resource field, already a tag, and already readable
-  inside the resource ID. Redacting it from an error while writing it to the
+  **Errors and logs can include caller-supplied names and validated host values.**
+  They omit raw remote output. A message like `no VM named <your-vm-name>`
+  names infrastructure deliberately. The transport classifies stderr.
+  Invalid JSON errors report the decoded string length. Schema errors
+  report field paths and error codes. VM names appear in resource fields
+  and readable IDs. Checkpoint records also carry a `vm` tag. Redacting a VM name from an error while writing it to the
   record beside that error protects nothing and makes a destructive method
   undiagnosable. If that trade is wrong for your environment, the resource
   records are the thing to reconsider, not the error text.
@@ -356,9 +352,9 @@ security: |
   wildcards, so `*` is a well-formed argument that means *every* machine.
   Every name this model accepts is refused if it contains `*`, `?`, `[` or
   `]`, or the backtick that escapes them, along with control characters and
-  surrounding whitespace. Without that, the confirmation guards above would be
-  satisfiable by passing a wildcard twice — which confirms nothing, on every
-  VM at once. Hyper-V also matches names regardless of case, so a host can
+  surrounding whitespace. Repeating a wildcard would satisfy a simple
+  equality check. The model also rejects wildcard characters and requires
+  exactly one literal name match. Hyper-V also matches names regardless of case, so a host can
   hold two VMs whose names differ only in case. Every method that targets a
   VM by name counts the matches and refuses unless there is exactly one, then
   acts on that VM object or its ID, never on the name again. The same rule
@@ -368,10 +364,10 @@ security: |
 
   **Verification, not exit codes.** `start`, `stop`, and `checkpoint` read the
   resulting state back rather than trusting the cmdlet's exit status, and the
-  responses are parsed against declared schemas rather than cast. Every reply
-  from the host, success or failure, in every method, is parsed whole against
-  one closed schema before any field is read: an unknown key, a missing key or
-  a wrongly typed value is a protocol error, never a defaulted outcome. Methods
+  responses are parsed against declared schemas rather than cast. PowerShell
+  data replies must match their declared schemas. Unknown keys, missing
+  required fields and invalid field types fail validation. Transport
+  failures and file-transfer exit statuses are handled separately. Methods
   whose effect a read-back proves (`start`, `stop` and the checkpoint methods)
   still parse their own reply, a fixed done marker. A required
   field that is absent, or a collection that is missing rather than empty, is
@@ -470,8 +466,9 @@ typeCaveats:
     - **`waitReady` can read the host's neighbour table.** With `addressFrom:
       kvp-or-neighbor`, a guest that reports no address through the Hyper-V
       data exchange daemon is found by its MAC address in the host's IPv4
-      neighbour (ARP) table. The host has an entry only after traffic with the
-      guest. Two different addresses for one MAC are refused. The default
+      neighbour (ARP) table.
+      The host needs a matching IPv4 neighbour entry. Traffic with the guest can
+      create one. Two different addresses for one MAC are refused. The default
       is `kvp`.
 
       Ubuntu 26.04 cloud images do not run the KVP daemon by default (seen live:
@@ -487,15 +484,18 @@ typeCaveats:
       Do not rely on the router to resolve a new VM's name. In two tests with
       a package list, the router gave no answer. In two tests without one,
       it answered in 16 to 31 seconds. The cause is unknown. Check the DHCP
-      lease for the address. The neighbour lookup in `addressFrom: kvp-or-neighbor`
-      works only after the host has exchanged traffic with the guest. Ping the
-      leased address from the host, then run `waitReady` again.
+      lease for the address.
+      For `addressFrom: kvp-or-neighbor`, the host needs a matching IPv4 neighbour
+      entry for the fallback lookup. Traffic with the guest can create one. Ping
+      the leased address from the host, then run `waitReady` again.
     - **`delete` with `deleteDisks` removes the seed disk too**, because it
       removes every disk attached to the VM, for a VM made with `diskMode:
-      copy`. With `differencing`, `delete` refuses `deleteDisks`
-      (`base-disk-in-chain`): delete the VM with its disks kept, then remove
-      `system.vhdx` with `deleteDisk`, and `seed.vhdx` with `deleteDisk` and
-      `allowBaseDisk: true` (the seed is not a differencing disk). A failure in `provisionLinux`
+      copy`.
+      With `differencing`, `delete` refuses `deleteDisks` by default when the chain
+      includes a base disk (`base-disk-in-chain`). To keep the base image,
+      delete the VM with its disks kept. Remove `system.vhdx` with `deleteDisk`.
+      Then remove `seed.vhdx` with `deleteDisk` and `allowBaseDisk: true`. The
+      seed is not a differencing disk. A failure in `provisionLinux`
       removes the VM, `system.vhdx`, `seed.vhdx` and the empty folder, and
       never the base image.
     - For the methods tested on a host and the limits of those tests, see
@@ -600,7 +600,8 @@ typeCaveats:
       edition and size exactly), or nothing is written (`buildWindowsImage
       target mismatch`), as `deleteDisk` already checked its reply. The
       edition is matched exactly, code unit by code unit.
-    - **Stored `guestExec` output keeps no part of the password.** With
+    - **Stored `guestExec` output removes known password forms before
+      truncation and drops trailing prefixes of those forms at the cut.** With
       `storeOutput`, output cut at the cap (524,288 characters, counted as
       UTF-16 code units, not bytes) could end in the first
       characters of the password, which the scrub (whole forms only) missed.
@@ -643,10 +644,13 @@ typeCaveats:
     - **A provisioning error warns unless the reply proves the outcome.**
       `provisionWindows` accepts only the failure replies its script can
       make (the password is rotated only at the last stage, and then nothing
-      is cleaned up). Unless a reply proves that the password was rotated or
-      the disk was removed, the error tells you to delete the VM and its
-      disk, because the one-time password may still be valid there. That
-      includes no reply, an unusable reply and a reply whose fields disagree.
+      is cleaned up).
+      If this run created the VM and cannot confirm password rotation or disk removal,
+      the one-time password may still be valid. This includes a missing,
+      unusable or inconsistent reply. If cleanup fails, follow the error
+      instructions for the VM and disks this run created. If only the disk
+      remains, remove its `system.vhdx` and any `.avhdx` files beside it. Do not
+      delete a VM that existed before this run.
     - **A `delete` that keeps disks refuses a reply that reports disks.**
     - **A failed read no longer passes as "absent".** `Test-Path` answers
       false when it cannot read a path, so "is the disk gone?", "is a restart
@@ -660,10 +664,10 @@ typeCaveats:
     - **Text is compared ordinally, by one rule.** PowerShell's `-eq`,
       `-ceq`, `-in`, `-like`, `switch` and hashtable keys compare text
       linguistically: on a real host, `'cafe' -eq` the same word with a soft
-      hyphen inside is true. Every comparison of text from the host or the
-      caller now goes through two helpers, exact (`Test-SameText`) or
-      ignoring case as Hyper-V does (`Test-SameName`), and the approved
-      update IDs sit in an ordinal dictionary. VM lookups list every VM and
+      hyphen inside is true.
+      Host and caller text uses ordinal comparisons, including `Test-SameText`,
+      `Test-SameName` and `Test-TextIn`. Approved update IDs use an ordinal
+      dictionary. VM lookups list every VM and
       stop on an error instead of asking `Get-VM -Name` with errors
       suppressed. A unit test reads every generated script and fails on any
       other text comparison, and on suppressed errors and empty catches,
@@ -725,17 +729,21 @@ typeCaveats:
       changes the host or a guest, the `host-answers` check (label `live`)
       makes one short read-only call and stops the run if the host does not
       report exactly one Hyper-V host. `discover`, `gpuState` and `waitReady` skip it.
-      Skip it with `--skip-check-label live`. Swamp gives checks no cancel
-      signal, so a cancel does not stop this call; its own timeout, at most
-      30 seconds, does.
-    - **Every method logs its start and end**, and a failure, with only the
-      method name and a record count.
+      Skip it with `--skip-check-label live`.
+      Without a cancellation signal, the check runs until completion or timeout. The
+      SSH timeout is capped at 30 seconds. The local wait allows 10 more
+      seconds.
+    - **The common logger records the method name at start and on failure.**
+      On success it records the method name and record count. Individual
+      methods can also log VM and checkpoint names.
     - **`createVm` and `provisionWindows` can record a VM without a disk.**
       The `vm` record accepted a missing `diskPath` but not a null one.
   "@jpisgeek/hyperv/vm": |
     Attach one ISO at a time under the host's VirtualMachinePath. Stop the
-    VM before you attach or detach it. For an unsigned installer, create
-    the VM with `secureBoot` set to `off`. Attaching an ISO leaves Secure Boot unchanged.
+    VM before you attach or detach it.
+    For an unsigned Linux installer, use `provisionLinux` with `secureBoot` set to
+    `off`. `createVm` enables Secure Boot. Attaching an ISO leaves Secure Boot
+    unchanged.
 
     **Network adapters.** MAC address spoofing is off by default. It lets
     the guest send frames with other source MAC addresses. To change it
@@ -756,10 +764,9 @@ typeCaveats:
     fixed or dynamic VHDX can grow. A failure can leave the disk grown.
     After a lost reply, the method checks the size again. An unchanged
     size at that check does not rule out later growth. Retry with the same
-    target to verify and record it without growing it again. Do not restart
-    the host until such a retry has verified the size: a grow that outlives
-    its session no longer holds the host-work slot that makes `restartHost`
-    refuse.
+    target to verify and record it without growing it again.
+    Do not restart the host until a retry verifies the size. If the session ends
+    during growth, `restartHost` might no longer detect the operation.
     The method leaves the guest partition
     and file system unchanged. On most Linux cloud images, cloud-init runs
     `growpart` on the next boot. Check the file system size after boot.
@@ -810,9 +817,10 @@ typeCaveats:
     Do not rely on the router to resolve a new VM's name. In two tests with
     a package list, the router gave no answer. In two tests without one,
     it answered in 16 to 31 seconds. The cause is unknown. Check the DHCP
-    lease for the address. The neighbour lookup in `addressFrom: kvp-or-neighbor`
-    works only after the host has exchanged traffic with the guest. Ping the
-    leased address from the host, then run `waitReady` again.
+    lease for the address.
+    For `addressFrom: kvp-or-neighbor`, the host needs a matching IPv4 neighbour
+    entry for the fallback lookup. Traffic with the guest can create one. Ping
+    the leased address from the host, then run `waitReady` again.
 
     **Windows guest (`provisionWindows`).** One run creates the VM, boots it,
     waits for first-boot setup, and sets the administrator password:
@@ -843,10 +851,12 @@ typeCaveats:
        password is rejected, and checks `adminPassword` works;
     5. waits for first-boot setup to report it finished.
 
-    If anything fails before step 4 succeeds, the VM and its disk are removed,
-    because the one-time password may still be valid on that disk. If removal
-    fails, the error says so and tells you to delete the VM and its
-    `system.vhdx`. Don't checkpoint or copy a guest before `provisionWindows`
+    If provisioning fails before step 4 succeeds, the script tries to remove the VM
+    and its disk. The one-time password may still be valid on that disk. If
+    cleanup fails, follow the error instructions for the VM and disks this run
+    created. If only the disk remains, remove its `system.vhdx` and any `.avhdx`
+    files beside it. Do not delete a VM that existed before this run.
+    Don't checkpoint or copy a guest before `provisionWindows`
     returns. The run holds this behavior's lock for up to `timeoutSec`
     (default 1200 seconds) plus about five minutes for VM creation and
     cleanup.

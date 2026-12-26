@@ -61,8 +61,9 @@ optional nested virtualization), `attachIso`, `detachIso`, `resizeDisk`,
 in `discover` (VM ID, disk paths, network adapters with MAC, spoofing and VLAN,
 nesting, Secure Boot, free memory and free space of the VM volume),
 `waitReady
-addressFrom: kvp-or-neighbor`, and `restartHost` now refuses while VM
-or image work runs. See each type's page for details.
+addressFrom: kvp-or-neighbor`, and `restartHost` refuses while a
+guarded VM or image operation holds a host-work slot. See each type's page for
+details.
 
 **Live checks for this release.** On a Hyper-V host, we ran `discover`,
 `gpuState`, `uploadImage`, `provisionLinux` with Secure Boot on, `start`,
@@ -141,8 +142,8 @@ to the host, with or without this model. It does not trust names and values that
 arrive from workflow input, or anything the host sends back. Inputs are
 validated against schemas, names must match one object exactly, and host output
 is parsed and screened before it is stored or shown (see "Names must identify
-one object" and "Caller-supplied names appear in errors and logs; remote output
-does not"). The guards reduce the risk that a wrong or mistyped input acts on
+one object" and "Errors and logs can include caller-supplied names and validated
+host values"). The guards reduce the risk that a wrong or mistyped input acts on
 the wrong target; a valid name that is wrong but given the same way twice still
 passes. `delete` and `restoreCheckpoint` need the target's name repeated, and
 `updatesInstall` installs only the exact `{updateId,
@@ -197,10 +198,9 @@ cleanup fails). Both passwords, and `guestExec`'s `password`, travel only as
 request data on SSH stdin, never in script text, so script-block logging cannot
 capture them.
 
-This model's own code also keeps them out of every cmdlet's parameters and
-pipeline input in plain text, which is what module logging (event 4103) records;
-a cmdlet that takes a credential gets a SecureString, which the log shows only
-as its type. The launcher parses each request with .NET and removes the
+The wrapper keeps plaintext passwords out of cmdlet arguments and pipeline
+input. It passes a `PSCredential` to `-Credential` and a `SecureString` to
+`-Password`. The launcher parses each request with .NET and removes the
 password-bearing fields (`password`, `adminPassword`, `otp` and `unattend`,
 whose answer file holds the one-time password) before the one cmdlet that reads
 the request, `ConvertFrom-Json`, sees it. It then re-attaches them through .NET.
@@ -242,9 +242,10 @@ logs as able to hold any script you run.
   atomic").
 - **Names you pass in appear in errors and logs.** VM and checkpoint names from
   your arguments are named in error messages and log lines, so they reach
-  retained run records and any log system those feed. They are already in
-  resource IDs and tags; remote output is never echoed (see "Caller-supplied
-  names appear in errors and logs; remote output does not").
+  retained run records and any log system those feed. Checkpoint IDs include the
+  VM and checkpoint names. The `vm` tag contains the VM name. Errors and logs
+  can include caller-supplied names and validated host values. They omit raw
+  remote output.
 - **Windows can log a `guestExec` script.** Swamp redacts the `script` argument,
   but host module logging (event 4103) and guest script-block logging
   (event 4104) can record its full text, and Windows logs suspicious script
@@ -312,17 +313,15 @@ messages reach logs and stored resources.
 The point of both guards is a `vmName` arriving from a workflow input: it should
 fail rather than succeed against the wrong machine.
 
-**Caller-supplied names appear in errors and logs; remote output does not.** A
-message like `no VM named <your-vm-name>` names infrastructure deliberately. The
-distinction is provenance: remote output is screened hard — stderr is reduced to
-a fixed verdict, malformed stdout is reported as a byte count, and parse
-failures name the field rather than the value — because none of it was chosen by
-you. A VM name you passed in is already in your workflow definition, already a
-resource field, already a tag, and already readable inside the resource ID.
-Redacting it from an error while writing it to the record beside that error
-protects nothing and makes a destructive method undiagnosable. If that trade is
-wrong for your environment, the resource records are the thing to reconsider,
-not the error text.
+**Errors and logs can include caller-supplied names and validated host values.**
+They omit raw remote output. A message like `no VM named <your-vm-name>` names
+infrastructure deliberately. The transport classifies stderr. Invalid JSON
+errors report the decoded string length. Schema errors report field paths and
+error codes. VM names appear in resource fields and readable IDs. Checkpoint
+records also carry a `vm` tag. Redacting a VM name from an error while writing
+it to the record beside that error protects nothing and makes a destructive
+method undiagnosable. If that trade is wrong for your environment, the resource
+records are the thing to reconsider, not the error text.
 
 **Shared disks are refused, but the check cannot be atomic.** `deleteDisks` will
 not remove a VHDX that another VM depends on — a shared disk, the same file
@@ -374,28 +373,27 @@ including `vm` records for other VMs.
 wildcards, so `*` is a well-formed argument that means _every_ machine. Every
 name this model accepts is refused if it contains `*`, `?`, `[` or `]`, or the
 backtick that escapes them, along with control characters and surrounding
-whitespace. Without that, the confirmation guards above would be satisfiable by
-passing a wildcard twice — which confirms nothing, on every VM at once. Hyper-V
-also matches names regardless of case, so a host can hold two VMs whose names
-differ only in case. Every method that targets a VM by name counts the matches
-and refuses unless there is exactly one, then acts on that VM object or its ID,
-never on the name again. The same rule applies to names read from the host: if a
-VM, switch or checkpoint there has a name with one of these characters,
-`discover` and the checkpoint methods for that VM fail rather than report it.
-Rename it on the host.
+whitespace. Repeating a wildcard would satisfy a simple equality check. The
+model also rejects wildcard characters and requires exactly one literal name
+match. Hyper-V also matches names regardless of case, so a host can hold two VMs
+whose names differ only in case. Every method that targets a VM by name counts
+the matches and refuses unless there is exactly one, then acts on that VM object
+or its ID, never on the name again. The same rule applies to names read from the
+host: if a VM, switch or checkpoint there has a name with one of these
+characters, `discover` and the checkpoint methods for that VM fail rather than
+report it. Rename it on the host.
 
 **Verification, not exit codes.** `start`, `stop`, and `checkpoint` read the
 resulting state back rather than trusting the cmdlet's exit status, and the
-responses are parsed against declared schemas rather than cast. Every reply from
-the host, success or failure, in every method, is parsed whole against one
-closed schema before any field is read: an unknown key, a missing key or a
-wrongly typed value is a protocol error, never a defaulted outcome. Methods
-whose effect a read-back proves (`start`, `stop` and the checkpoint methods)
-still parse their own reply, a fixed done marker. A required field that is
-absent, or a collection that is missing rather than empty, is an error — not
-"zero found". `delete` reconciles the disk-removal results against the number of
-disks the host reported, because a proof that went missing is not a proof of
-success.
+responses are parsed against declared schemas rather than cast. PowerShell data
+replies must match their declared schemas. Unknown keys, missing required fields
+and invalid field types fail validation. Transport failures and file-transfer
+exit statuses are handled separately. Methods whose effect a read-back proves
+(`start`, `stop` and the checkpoint methods) still parse their own reply, a
+fixed done marker. A required field that is absent, or a collection that is
+missing rather than empty, is an error — not "zero found". `delete` reconciles
+the disk-removal results against the number of disks the host reported, because
+a proof that went missing is not a proof of success.
 
 See [SECURITY.md](https://github.com/jpisgeek/slog-bog/blob/main/SECURITY.md)
 for the release gates every version passes before it reaches the registry.

@@ -13,7 +13,7 @@ Part of
 | `host`          | string  | yes      |         | Address of the Hyper-V host's SSH server. Source it from a vault expression so no machine identity lands in a tracked file. |
 | `sshUser`       | string  | yes      |         | Login user for SSH. Also vault-sourced; on Windows this is frequently an account whose name differs from the fleet default. |
 | `port`          | integer | no       | `22`    |                                                                                                                             |
-| `sshTimeoutSec` | integer | no       | `30`    | Seconds each SSH call may take, 1 to 3600. Methods with their own timeoutSec use that instead.                              |
+| `sshTimeoutSec` | integer | no       | `30`    | Default SSH timeout in seconds, 1 to 3600. Individual calls can override it. The local wait allows 10 extra seconds.        |
 
 ## Methods
 
@@ -283,8 +283,9 @@ be used again.
 ## Notes
 
 Attach one ISO at a time under the host's VirtualMachinePath. Stop the VM before
-you attach or detach it. For an unsigned installer, create the VM with
-`secureBoot` set to `off`. Attaching an ISO leaves Secure Boot unchanged.
+you attach or detach it. For an unsigned Linux installer, use `provisionLinux`
+with `secureBoot` set to `off`. `createVm` enables Secure Boot. Attaching an ISO
+leaves Secure Boot unchanged.
 
 **Network adapters.** MAC address spoofing is off by default. It lets the guest
 send frames with other source MAC addresses. To change it while the VM runs,
@@ -303,11 +304,11 @@ Set `sizeGb` to the new total size in GiB. Repeat the exact VM name in
 VHDX can grow. A failure can leave the disk grown. After a lost reply, the
 method checks the size again. An unchanged size at that check does not rule out
 later growth. Retry with the same target to verify and record it without growing
-it again. Do not restart the host until such a retry has verified the size: a
-grow that outlives its session no longer holds the host-work slot that makes
-`restartHost` refuse. The method leaves the guest partition and file system
-unchanged. On most Linux cloud images, cloud-init runs `growpart` on the next
-boot. Check the file system size after boot.
+it again. Do not restart the host until a retry verifies the size. If the
+session ends during growth, `restartHost` might no longer detect the operation.
+The method leaves the guest partition and file system unchanged. On most Linux
+cloud images, cloud-init runs `growpart` on the next boot. Check the file system
+size after boot.
 
 **Console pictures.** `consoleThumbnail` captures the screen of a running VM as
 a PNG (up to 2 MiB). The picture can show secrets typed on the guest console, so
@@ -352,9 +353,9 @@ the tools package for the image's boot kernel
 Do not rely on the router to resolve a new VM's name. In two tests with a
 package list, the router gave no answer. In two tests without one, it answered
 in 16 to 31 seconds. The cause is unknown. Check the DHCP lease for the address.
-The neighbour lookup in `addressFrom: kvp-or-neighbor` works only after the host
-has exchanged traffic with the guest. Ping the leased address from the host,
-then run `waitReady` again.
+For `addressFrom: kvp-or-neighbor`, the host needs a matching IPv4 neighbour
+entry for the fallback lookup. Traffic with the guest can create one. Ping the
+leased address from the host, then run `waitReady` again.
 
 **Windows guest (`provisionWindows`).** One run creates the VM, boots it, waits
 for first-boot setup, and sets the administrator password:
@@ -383,12 +384,14 @@ answer file carries a random one-time password instead. The run then:
    is rejected, and checks `adminPassword` works;
 5. waits for first-boot setup to report it finished.
 
-If anything fails before step 4 succeeds, the VM and its disk are removed,
-because the one-time password may still be valid on that disk. If removal fails,
-the error says so and tells you to delete the VM and its `system.vhdx`. Don't
-checkpoint or copy a guest before `provisionWindows` returns. The run holds this
-behavior's lock for up to `timeoutSec` (default 1200 seconds) plus about five
-minutes for VM creation and cleanup.
+If provisioning fails before step 4 succeeds, the script tries to remove the VM
+and its disk. The one-time password may still be valid on that disk. If cleanup
+fails, follow the error instructions for the VM and disks this run created. If
+only the disk remains, remove its `system.vhdx` and any `.avhdx` files beside
+it. Do not delete a VM that existed before this run. Don't checkpoint or copy a
+guest before `provisionWindows` returns. The run holds this behavior's lock for
+up to `timeoutSec` (default 1200 seconds) plus about five minutes for VM
+creation and cleanup.
 
 **Host work.** `createVm`, `provisionWindows`, `provisionLinux`, `resizeDisk`,
 `attachIso`, `delete` and the three checkpoint methods hold a slot in a

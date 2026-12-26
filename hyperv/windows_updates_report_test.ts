@@ -1159,7 +1159,10 @@ Deno.test("split types: two host instances restarting in one run are not judged"
   const j = out.json as any;
   assertEquals(j.ambiguous, true);
   assertEquals(j.clean, false);
-  assertStringIncludes(out.markdown, "more than one Hyper-V host instance");
+  assertStringIncludes(
+    out.markdown,
+    "More than one host definition ran restartHost or waitHost. The report cannot judge this run.",
+  );
 });
 
 Deno.test("split types: an old-type run ignores host-type steps, as before", async () => {
@@ -1196,7 +1199,7 @@ Deno.test("split types: an ambiguous run is never clean, also without a needed r
   assertEquals(j.clean, false);
   assert(
     j.reasons.includes(
-      "more than one Hyper-V host instance restarted in this run",
+      "More than one host definition ran restartHost or waitHost. The report cannot judge this run.",
     ),
   );
 });
