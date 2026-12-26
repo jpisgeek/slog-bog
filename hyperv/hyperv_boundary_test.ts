@@ -426,6 +426,46 @@ Deno.test("every method is covered by a boundary case", () => {
   assertEquals(CASES.length, 18);
 });
 
+/** The four globals, without timeoutSec for a method that has its own. */
+function withGlobals(c: Case): Json {
+  const shape = (model.methods[c.method].arguments as unknown as {
+    shape?: Record<string, unknown>;
+  }).shape ?? {};
+  const { timeoutSec, ...rest } = GLOBAL;
+  return "timeoutSec" in shape ? rest : { ...rest, timeoutSec };
+}
+
+Deno.test("every method accepts its arguments with the model's globals added", () => {
+  // Swamp merges the global arguments (host, user, port, timeoutSec) into the
+  // method arguments before it validates them; a strict top level refused
+  // them live (provisionLinux, 2026-12-26).
+  //
+  // Four methods have their own timeoutSec (provisionWindows, updatesInstall,
+  // restartHost, waitHost). Whether Swamp's global timeoutSec replaces it is
+  // not known from a live run, so those keep their own value here; the
+  // lead's report lists it as open.
+  for (const c of CASES) {
+    const schema = model.methods[c.method].arguments;
+    const parsed = schema.safeParse({ ...withGlobals(c), ...c.args });
+    assert(parsed.success, `${c.method} refuses the globals`);
+    for (const key of Object.keys(withGlobals(c))) {
+      if (key in c.args) continue;
+      assertFalse(
+        key in (parsed.data as Record<string, unknown>),
+        `${c.method} keeps ${key}`,
+      );
+    }
+  }
+});
+
+for (const c of CASES) {
+  Deno.test(`${c.method}: the globals in the arguments do not reach the host`, async () => {
+    sent = [];
+    await run({ ...c, args: { ...withGlobals(c), ...c.args } }, c.replies);
+    for (const text of sent) assertFalse(text.includes(GLOBAL.host));
+  });
+}
+
 for (const c of CASES) {
   Deno.test(`${c.method}: the valid replies are accepted end to end`, async () => {
     const { left } = await run(c, c.replies);

@@ -639,7 +639,7 @@ export const ProvisionLinuxArgsSchema = CreateVmArgsSchema.omit({
       "With this on, the VM's automatic stop action is ShutDown, because " +
       "Hyper-V cannot save the state of a VM with nested virtualization.",
   ),
-}).strict();
+});
 
 /** The two seed files, rendered from checked fields only. */
 export type LinuxSeed = { metaData: string; userData: string };

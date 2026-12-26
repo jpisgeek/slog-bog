@@ -82,20 +82,32 @@ Deno.test("provisionLinux defaults: nested off, a copied disk, no packages", () 
   assertEquals(a.guest.packages, []);
 });
 
-Deno.test("provisionLinux takes no Secure Boot template and no unknown key", () => {
+Deno.test("provisionLinux drops unknown top-level keys, as Swamp adds the globals", () => {
+  // Swamp puts the model's global arguments into the method arguments before
+  // validation, so the top level strips unknown keys like every other method.
+  // None of them reaches the host request.
   for (
     const extra of [
       { secureBootTemplate: "MicrosoftWindows" },
-      { timeoutSec: 600 },
       { newDiskGb: 80 },
       { isoPath: "C:\\iso\\x.iso" },
+      { host: "hv.example", user: "admin", port: 22, timeoutSec: 30 },
     ]
   ) {
-    assertFalse(
-      ProvisionLinuxArgsSchema.safeParse({ ...ARGS, ...extra }).success,
-      JSON.stringify(extra),
-    );
+    const parsed = ProvisionLinuxArgsSchema.parse({ ...ARGS, ...extra });
+    const data = JSON.stringify(provisionLinuxRequest(parsed, NONCE).data);
+    for (const key of Object.keys(extra)) {
+      assertFalse(key in parsed, key);
+      assertFalse(data.includes(`"${key}"`), key);
+    }
   }
+  // The guest stays closed.
+  assertFalse(
+    ProvisionLinuxArgsSchema.safeParse({
+      ...ARGS,
+      guest: { ...GUEST, host: "hv.example" },
+    }).success,
+  );
 });
 
 Deno.test("the Linux guest refuses a Windows guest, a password and bad names", () => {
