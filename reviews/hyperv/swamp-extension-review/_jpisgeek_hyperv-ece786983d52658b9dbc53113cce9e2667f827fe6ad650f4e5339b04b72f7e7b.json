@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/hyperv",
+  "version": "2026.12.26.1",
+  "reviewedAt": "2026-12-26T13:27:44Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "issue",
+      "note": "hyperv/README.md:722 and :731: documented one-time password disk and optional output retention risks."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "issue",
+      "note": "hyperv/README.md:750 and :755: caller names and guestExec scripts can enter retained logs."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "issue",
+      "note": "hyperv/README.md:304: the new Linux Secure Boot template has no host test."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "issue",
+      "note": "hyperv/README.md:744: disk deletion has a documented ownership-check race."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "resource-management",
+      "verdict": "issue",
+      "note": "hyperv/README.md:722: failed provisioning cleanup can leave a disk with a usable one-time password."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": ""
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "data-access",
+      "verdict": "issue",
+      "note": "hyperv/README.md:734: readable resource IDs and tags expose inventory to datastore readers."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": ""
+    }
+  ]
+}

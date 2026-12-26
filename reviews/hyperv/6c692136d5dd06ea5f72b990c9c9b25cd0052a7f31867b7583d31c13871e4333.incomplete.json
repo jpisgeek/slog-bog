@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/hyperv",
+  "version": "2026.12.26.1",
+  "reviewedAt": "2026-12-26T12:37:23Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot run mechanical schema checks."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot run mechanical name checks."
+    },
+    {
+      "id": "data-access",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "issue",
+      "note": "hyperv/hyperv.ts:1: input truncated; cannot verify."
+    }
+  ]
+}
