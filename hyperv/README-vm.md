@@ -145,6 +145,20 @@ dynamic memory.
 | `confirmName` | string  | yes      |         | Repeat vmName exactly, including case. |
 | `memoryGb`    | integer | yes      |         | Static startup memory in GiB.          |
 
+#### `resizeDisk`
+
+Grow a fixed or dynamic VHDX on an Off VM without checkpoints. The guest
+partition and file system do not grow here. On most Linux cloud images,
+cloud-init runs growpart on the next boot.
+
+| argument      | type    | required | default | description                            |
+| ------------- | ------- | -------- | ------- | -------------------------------------- |
+| `vmName`      | string  | yes      |         | Name of the target virtual machine.    |
+| `confirmName` | string  | yes      |         | Repeat vmName exactly, including case. |
+| `diskPath`    | string  | yes      |         |                                        |
+| `sizeGb`      | integer | yes      |         | New total size in GiB.                 |
+| `confirmGrow` | boolean | yes      |         |                                        |
+
 #### `start`
 
 Start a VM. No-op if already running; verifies by reading the state back rather
@@ -219,12 +233,20 @@ be used again.
 
 | resource           | lifetime | fields                                                                                                                                                                                                                                                                                                                                         | description                                                                                               |
 | ------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `diskResize`       | infinite | `vmName`, `diskPath`, `oldSizeBytes`, `newSizeBytes`, `vhdType`                                                                                                                                                                                                                                                                                | Verified disk sizes before and after growth.                                                              |
 | `exec`             | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                                                                                                  | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
 | `consoleThumbnail` | 7d       | `width`, `height`, `pngBase64`, `vmName`, `takenAt`                                                                                                                                                                                                                                                                                            | The guest screen at capture time. Kept for seven days.                                                    |
 | `checkpoint`       | infinite | `vmName`, `name`, `checkpointType`, `createdAt`, `parentName`                                                                                                                                                                                                                                                                                  | One record per checkpoint. createdAt is normalised to ISO-8601 from the /Date(ms)/ form PowerShell emits. |
 | `vm`               | infinite | `name`, `id`, `diskPaths`, `adapters`, `state`, `cpuCount`, `status`, `generation`, `memoryAssignedBytes`, `uptimeSeconds`, `startupBytes`, `automaticStopAction`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`, `addressSource`, `secureBoot`, `secureBootTemplate`, `nestedVirtualization`, `automaticCheckpoints`, `seedPath` | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
 
 ## Notes
+
+**Grow a disk.** Stop the VM and remove checkpoints before you use `resizeDisk`.
+Set `sizeGb` to the new total size in GiB. Repeat the exact VM name in
+`confirmName` and set `confirmGrow` to true. Only an unshared, fixed or dynamic
+VHDX can grow. The method leaves the guest partition and file system unchanged.
+On most Linux cloud images, cloud-init runs `growpart` on the next boot. Check
+the file system size after boot.
 
 **Console pictures.** `consoleThumbnail` captures the screen of a running VM as
 a PNG (up to 2 MiB). The picture can show secrets typed on the guest console, so

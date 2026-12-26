@@ -53,6 +53,7 @@ const WORK = [
   "createVm",
   "provisionWindows",
   "provisionLinux",
+  "resizeDisk",
   "delete",
   "checkpoint",
   "restoreCheckpoint",

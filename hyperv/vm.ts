@@ -1053,6 +1053,94 @@ const OffVmScript = RESOLVE_ONE_VM_FROM_DATA + String.raw`
 if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
 `;
 
+const ResizeDiskArgs = ConfirmVmArgs.extend({
+  diskPath: VhdxPath,
+  sizeGb: z.number().int().min(1).max(4096).describe("New total size in GiB."),
+  confirmGrow: z.literal(true),
+}).refine((v) => v.confirmName === v.vmName, {
+  message: "confirmName must match vmName exactly",
+  path: ["confirmName"],
+});
+
+const DiskResizeRecord = z.object({
+  vmName: SafeName,
+  diskPath: VhdxPath,
+  oldSizeBytes: z.number().int().positive(),
+  newSizeBytes: z.number().int().positive(),
+  vhdType: z.enum(["Fixed", "Dynamic"]),
+}).strict();
+
+const ResizeDiskScript = withHostWork(
+  OffVmScript + PathPresence + FileIdentity + FolderCase + CasePath +
+    VmDrivePaths + DiskChain + String.raw`
+if (@(Get-VMSnapshot -VM $vm).Count -ne 0) { throw 'VM must have no checkpoints' }
+$path = $Data.diskPath
+Assert-CaseInsensitivePath $path
+$id = Get-FileIdentity $path
+$drives = @(Get-VMHardDiskDrive -VM $vm | Where-Object { Test-SameName $_.Path $path })
+if ($drives.Count -ne 1 -or -not (Test-SameText (Get-FileIdentity $drives[0].Path) $id)) {
+  throw 'disk must match one current drive'
+}
+# Include checkpoint drives and parents, even under another file name.
+foreach ($other in @(Get-VM -ErrorAction Stop)) {
+  if (Test-SameText $other.Id $vm.Id) { continue }
+  foreach ($drive in @(Get-VmDrivePaths $other)) {
+    if (-not $drive) { continue }
+    foreach ($link in (Get-DiskChain $drive)) {
+      if (Test-SameText $link.id $id) { throw 'disk shared with another VM' }
+    }
+  }
+}
+$before = @(Get-VHD -Path $path)
+if ($before.Count -ne 1 -or $before[0].Size -le 0) { throw 'disk size unreadable' }
+$type = $before[0].VhdType.ToString()
+if ($before[0].ParentPath -or -not (Test-TextIn $type @('Fixed', 'Dynamic'))) {
+  throw 'disk must be fixed or dynamic without a parent'
+}
+$old = $before[0].Size
+$bytes = [long]$Data.sizeGb * 1GB
+if ($bytes -le $old) { throw 'disk size must increase' }
+$volume = @(Get-Volume -FilePath $path)
+if ($volume.Count -ne 1) { throw 'expected exactly one volume for the disk' }
+if (Test-SameText $type 'Fixed') {
+  if ($volume[0].SizeRemaining -lt ($bytes - $old)) { throw 'disk growth exceeds free space' }
+} elseif ($volume[0].Size -lt $bytes) { throw 'disk size exceeds volume size' }
+Resize-VHD -Path $path -SizeBytes $bytes
+$after = @(Get-VHD -Path $path)
+if ($after.Count -ne 1 -or -not $bytes.Equals([long]$after[0].Size)) { throw 'disk size read-back differs' }
+@{
+  vmName = $vm.Name; diskPath = $path; oldSizeBytes = $old
+  newSizeBytes = $after[0].Size; vhdType = $type
+} | ConvertTo-Json -Compress
+`,
+);
+
+async function resizeDisk(input: z.infer<typeof ResizeDiskArgs>, ctx: Ctx) {
+  const args = ResizeDiskArgs.parse(input);
+  const { g, reply } = await changeSettings(
+    "resizeDisk",
+    args,
+    ResizeDiskScript,
+    ctx,
+  );
+  const record = parseRow(DiskResizeRecord, reply, "resizeDisk reply");
+  if (
+    !sameName(record.vmName, args.vmName) ||
+    record.diskPath !== args.diskPath ||
+    record.oldSizeBytes >= record.newSizeBytes ||
+    record.newSizeBytes !== args.sizeGb * 2 ** 30
+  ) {
+    throw new Error("disk resize read-back differs");
+  }
+  return [
+    await ctx.writeResource(
+      "diskResize",
+      await resourceId(targetKey(g), "disk-resize", args.vmName, args.diskPath),
+      record,
+    ),
+  ];
+}
+
 const StaticMemoryGuard = String.raw`
 $memory = Get-VMMemory -VM $vm
 if ($memory.DynamicMemoryEnabled -isnot [bool] -or $memory.DynamicMemoryEnabled) {
@@ -2717,6 +2805,12 @@ export const VM_METHODS = {
     arguments: SetMemoryArgs,
     execute: logged("setMemory", setMemory),
   },
+  resizeDisk: {
+    description:
+      "Grow a fixed or dynamic VHDX on an Off VM without checkpoints. The guest partition and file system do not grow here. On most Linux cloud images, cloud-init runs growpart on the next boot.",
+    arguments: ResizeDiskArgs,
+    execute: logged("resizeDisk", resizeDisk),
+  },
   start: {
     description: "Start a VM. No-op if already running; verifies by " +
       "reading the state back rather than trusting the cmdlet's exit.",
@@ -2765,6 +2859,12 @@ export const VM_METHODS = {
 
 /** The records the methods of this area write. */
 export const VM_RESOURCES = {
+  diskResize: {
+    description: "Verified disk sizes before and after growth.",
+    schema: DiskResizeRecord,
+    lifetime: "infinite" as const,
+    garbageCollection: 10,
+  },
   exec: {
     description: "PowerShell Direct status, and output only when " +
       "storeOutput is set. Kept for seven days.",
@@ -2799,6 +2899,7 @@ export const VM_MUTATING_METHODS = [
   "guestExec",
   "setProcessor",
   "setMemory",
+  "resizeDisk",
   "start",
   "stop",
   "checkpoint",

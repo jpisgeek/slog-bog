@@ -680,6 +680,14 @@ typeCaveats:
     - **`createVm` and `provisionWindows` can record a VM without a disk.**
       The `vm` record accepted a missing `diskPath` but not a null one.
   "@jpisgeek/hyperv/vm": |
+    **Grow a disk.** Stop the VM and remove checkpoints before you use
+    `resizeDisk`. Set `sizeGb` to the new total size in GiB. Repeat the exact
+    VM name in `confirmName` and set `confirmGrow` to true. Only an unshared,
+    fixed or dynamic VHDX can grow. The method leaves the guest partition
+    and file system unchanged. On most Linux cloud images, cloud-init runs
+    `growpart` on the next boot. Check the file system size after boot.
+
+
     **Console pictures.** `consoleThumbnail` captures the screen of a running VM
     as a PNG (up to 2 MiB). The picture can show secrets typed on the guest
     console, so Swamp keeps it for only seven days.

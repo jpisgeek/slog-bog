@@ -249,6 +249,20 @@ dynamic memory.
 | `confirmName` | string  | yes      |         | Repeat vmName exactly, including case. |
 | `memoryGb`    | integer | yes      |         | Static startup memory in GiB.          |
 
+#### `resizeDisk`
+
+Grow a fixed or dynamic VHDX on an Off VM without checkpoints. The guest
+partition and file system do not grow here. On most Linux cloud images,
+cloud-init runs growpart on the next boot.
+
+| argument      | type    | required | default | description                            |
+| ------------- | ------- | -------- | ------- | -------------------------------------- |
+| `vmName`      | string  | yes      |         | Name of the target virtual machine.    |
+| `confirmName` | string  | yes      |         | Repeat vmName exactly, including case. |
+| `diskPath`    | string  | yes      |         |                                        |
+| `sizeGb`      | integer | yes      |         | New total size in GiB.                 |
+| `confirmGrow` | boolean | yes      |         |                                        |
+
 #### `start`
 
 Start a VM. No-op if already running; verifies by reading the state back rather
@@ -330,6 +344,7 @@ be used again.
 | `hostBoot`         | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                                                                                                                                              | Proof of a stable boot after a restart, from waitHost.                                                    |
 | `image`            | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                                                                                                                                                                      | Windows golden image metadata.                                                                            |
 | `upload`           | infinite | `destPath`, `sizeBytes`, `sha256`, `elapsedMs`, `uploadedAt`                                                                                                                                                                                                                                                                                   | Verified VHDX upload.                                                                                     |
+| `diskResize`       | infinite | `vmName`, `diskPath`, `oldSizeBytes`, `newSizeBytes`, `vhdType`                                                                                                                                                                                                                                                                                | Verified disk sizes before and after growth.                                                              |
 | `exec`             | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                                                                                                  | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
 | `consoleThumbnail` | 7d       | `width`, `height`, `pngBase64`, `vmName`, `takenAt`                                                                                                                                                                                                                                                                                            | The guest screen at capture time. Kept for seven days.                                                    |
 | `diskDelete`       | infinite | `path`, `vhdType`, `parentPath`                                                                                                                                                                                                                                                                                                                | Verified removal of one virtual disk.                                                                     |
