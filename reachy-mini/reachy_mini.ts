@@ -892,9 +892,9 @@ async function gatedWrite(
   },
 ) {
   const { baseUrl } = ctx.globalArgs;
-  // One record stream for each method, on purpose: the rate limit is for the
-  // method, whatever its target, so it reads the newest version of this one
-  // name. The target is a field of the record; earlier runs are its older
+  // One record stream for each method, on purpose: the rate limit (all but the
+  // off switch) is for the method, whatever its target, so it reads the newest
+  // version of this one name. The target is a field of the record; earlier runs are its older
   // versions.
   const instance = `action-${opts.method}`;
   const now = new Date();
