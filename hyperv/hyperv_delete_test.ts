@@ -26,6 +26,7 @@ import {
   sshArgs,
 } from "./hyperv.ts";
 import { readHypervSource } from "./test_source.ts";
+import { unwrapHostWork } from "./_lib/host_state.ts";
 
 const base = {
   vmName: "fixture-win01",
@@ -148,7 +149,8 @@ Deno.test("every throw in the delete script is a known verdict", () => {
     'try { return Get-FileIdentity $p } catch { throw "hyperv-delete:disk-identity-unreadable" }',
   );
   for (const full of [withDisks, withoutDisks]) {
-    const script = strip(full);
+    // The host-work wrapper's own refusals are tested with the wrapper.
+    const script = strip(unwrapHostWork(full));
     for (const message of thrown(script)) {
       if (message.startsWith("expected exactly one VM")) continue; // mapped below
       const code = message.replace(/^hyperv-delete:/, "");

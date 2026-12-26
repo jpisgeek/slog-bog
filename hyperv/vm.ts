@@ -58,6 +58,7 @@ import {
   MAX_OUTPUT_BYTES,
   runPowerShell,
 } from "./_lib/transport.ts";
+import { withHostWork } from "./_lib/host_state.ts";
 
 /**
  * `stop`, whose danger is entirely in the `force` flag. A graceful stop needs
@@ -847,7 +848,8 @@ export async function checkpoint(
 
   await runMutation(
     g,
-    `${resolveOneVm(args.vmName)}
+    withHostWork(
+      `${resolveOneVm(args.vmName)}
 # Refuse a duplicate in the same call that creates, not one round trip earlier.
 # Ask for the LIST and filter here, rather than asking for a name that by
 # definition should not exist yet.
@@ -866,14 +868,16 @@ export async function checkpoint(
 # "no duplicate" -- without manufacturing the failure it was guarding against.
 $all = @(Get-VMSnapshot -VM $vm)
 $existing = @($all | Where-Object { Test-SameName $_.Name ${
-      psQuote(args.name)
-    } })
+        psQuote(args.name)
+      } })
 if ($existing.Count -ne 0) {
   throw "a checkpoint with that name already exists on this VM"
 }
 Checkpoint-VM -VM $vm -SnapshotName ${psQuote(args.name)}`,
+    ),
     ctx.signal,
     "checkpoint",
+    true,
   );
 
   // Read back, and look for THIS checkpoint. The old check was
@@ -919,7 +923,8 @@ export async function restoreCheckpoint(
   }
   await runMutation(
     g,
-    `${resolveOneVm(args.vmName)}
+    withHostWork(
+      `${resolveOneVm(args.vmName)}
 # Uniqueness is settled HERE, in the call that mutates. Deciding it in an
 # earlier round trip left a window in which a second case-variant checkpoint
 # could appear, and Restore-VMSnapshot would then roll back to whichever it
@@ -930,8 +935,10 @@ if ($snaps.Count -ne 1) {
   throw "expected exactly one checkpoint matching the given name, found $($snaps.Count)"
 }
 Restore-VMSnapshot -VMSnapshot $snaps[0] -Confirm:$false`,
+    ),
     ctx.signal,
     "restoreCheckpoint",
+    true,
   );
   ctx.logger.info(`${args.vmName}: restored to ${args.name}`);
   ctx.logger.warning(
@@ -968,7 +975,8 @@ export async function removeCheckpoint(
 
   await runMutation(
     g,
-    `${resolveOneVm(args.vmName)}
+    withHostWork(
+      `${resolveOneVm(args.vmName)}
 # Same reason as restore: the check and the deletion have to be one operation.
 $all = @(Get-VMSnapshot -VM $vm)
 $snaps = @($all | Where-Object { Test-SameName $_.Name ${psQuote(args.name)} })
@@ -976,8 +984,10 @@ if ($snaps.Count -ne 1) {
   throw "expected exactly one checkpoint matching the given name, found $($snaps.Count)"
 }
 Remove-VMSnapshot -VMSnapshot $snaps[0]`,
+    ),
     ctx.signal,
     "removeCheckpoint",
+    true,
   );
 
   // And confirm it actually went. Now that the query fails loudly instead of
@@ -1155,7 +1165,9 @@ export function createVmRequest(input: unknown): StdinRequest {
   const { guest: _guest, ...args } = CreateBareVmArgsSchema.parse(input);
   return {
     data: args,
-    script: CreateVmScript + "\n$additional = @{}\n" + VmResultScript,
+    script: withHostWork(
+      CreateVmScript + "\n$additional = @{}\n" + VmResultScript,
+    ),
   };
 }
 
@@ -1512,7 +1524,7 @@ export function provisionWindowsRequest(
       otp: oneTime,
       adminPassword: guest.adminPassword,
     },
-    script: CreateVmScript + ProvisionScript + VmResultScript,
+    script: withHostWork(CreateVmScript + ProvisionScript + VmResultScript),
   };
 }
 
@@ -1631,7 +1643,7 @@ export function provisionLinuxRequest(
   const { guest: _guest, ...rest } = args;
   return {
     data: { ...rest, metaData: seed.metaData, userData: seed.userData },
-    script: ProvisionLinuxScript,
+    script: withHostWork(ProvisionLinuxScript),
   };
 }
 
@@ -2118,7 +2130,8 @@ export function renderDeleteScript(input: unknown): string {
   // SilentlyContinue while the method logged "disks removed" and threw the
   // result object away, so a disk that could not be deleted -- locked, in use,
   // on a disconnected volume -- was indistinguishable from one that was.
-  return `# Everything before Remove-VM runs in one try. Each guard throws a fixed
+  return withHostWork(
+    `# Everything before Remove-VM runs in one try. Each guard throws a fixed
 # verdict, hyperv-delete:<code>, and the catch below passes only that code on
 # (any other failure becomes pre-check-failed), so classifyRemote can tell the
 # operator which guard fired. Before this, every refusal here reached the
@@ -2128,8 +2141,8 @@ ${resolveOneVm(args.vmName)}
 $allowForce = ${args.confirmForcePowerOff ? "$true" : "$false"}
 $allowBase = ${args.allowBaseDisk ? "$true" : "$false"}
 ${
-    args.deleteDisks
-      ? `${PathPresence}${VmDrivePaths}${FileIdentity}${FolderCase}${CasePath}${DiskChain}
+      args.deleteDisks
+        ? `${PathPresence}${VmDrivePaths}${FileIdentity}${FolderCase}${CasePath}${DiskChain}
 # Disks are compared by file identity in every check below. A failure to read
 # one is a refusal, never "not shared".
 function Get-DiskIdentity([string]$p) {
@@ -2273,8 +2286,8 @@ if ($shared.Count -gt 0) {
 if ($selfDup.Count -gt 0) {
   throw "hyperv-delete:disk-attached-twice"
 }`
-      : "# Disks are staying: no chain is walked and no ownership judged. An\n# unreadable VHD chain must not block an operation that never asked to\n# touch a disk."
-  }
+        : "# Disks are staying: no chain is walked and no ownership judged. An\n# unreadable VHD chain must not block an operation that never asked to\n# touch a disk."
+    }
 $state = $vm.State.ToString()
 # The acknowledgement is enforced HERE, not only before the call. Checking
 # state in one SSH round trip and powering off in a later one leaves a window
@@ -2296,8 +2309,8 @@ if (-not (Test-SameText $state 'Off')) {
 try { Remove-VM -VM $vm -Force } catch { throw "hyperv-delete:remove-vm-failed" }
 $results = @()
 ${
-    args.deleteDisks
-      ? `# Re-check ownership immediately before each delete, not once up front. The
+      args.deleteDisks
+        ? `# Re-check ownership immediately before each delete, not once up front. The
 # earlier snapshot cannot be atomic -- another VM can attach a disk in the
 # window -- so the window is made as small as this transport allows rather
 # than pretended away. A disk that became shared since the snapshot is
@@ -2351,12 +2364,13 @@ for ($i = 0; $i -lt $disks.Count; $i++) {
   }
   $results += [pscustomobject]@{ index = $i; removed = $ok }
 }`
-      : ""
-  }
+        : ""
+    }
 [pscustomobject]@{ diskCount = ${
-    args.deleteDisks ? "$disks.Count" : "0"
-  }; results = @($results) } | ConvertTo-Json -Depth 4 -Compress`
-    .trim();
+      args.deleteDisks ? "$disks.Count" : "0"
+    }; results = @($results) } | ConvertTo-Json -Depth 4 -Compress`
+      .trim(),
+  );
 }
 
 export async function deleteVm(

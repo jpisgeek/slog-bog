@@ -92,7 +92,7 @@ const ALLOW: [string, string][] = [
   ["${switches.length} switch(es)", "TypeScript log text"],
   ["switch (i.outcome) {", "TypeScript switch on a zod enum"],
   [
-    'script: CreateVmScript + "\\n$additional = @{}\\n"',
+    'CreateVmScript + "\\n$additional = @{}\\n" + VmResultScript,',
     "an output hashtable, not a lookup",
   ],
   ["$additional = @{}", "an output hashtable, not a lookup"],

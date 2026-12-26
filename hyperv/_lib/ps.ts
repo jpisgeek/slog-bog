@@ -59,14 +59,15 @@ export async function runMutation(
   ps: string,
   signal: AbortSignal,
   what: string,
+  // Over stdin, for a script too long for the Windows command line.
+  viaStdin = false,
 ): Promise<void> {
-  const raw = await runPowerShell(
-    g,
-    `$WarningPreference = 'SilentlyContinue'
+  const script = `$WarningPreference = 'SilentlyContinue'
 ${ps}
-[pscustomobject]@{ done = $true } | ConvertTo-Json -Compress`,
-    signal,
-  );
+[pscustomobject]@{ done = $true } | ConvertTo-Json -Compress`;
+  const raw = viaStdin
+    ? await runPowerShell(g, "", signal, { script, data: {} })
+    : await runPowerShell(g, script, signal);
   parseRow(DoneEnvelope, oneEnvelope(raw, what), `${what} reply`);
 }
 

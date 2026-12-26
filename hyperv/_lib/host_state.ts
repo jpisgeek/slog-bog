@@ -237,3 +237,95 @@ function Get-VmStates {
 export const HostStateScript = UPDATE_FUNCTIONS + String.raw`
 Get-HostState | ConvertTo-Json -Depth 4 -Compress
 `;
+
+/** The host-wide names of the work count and the restart gate. */
+export const HOST_WORK_NAME = "Global\\swamp-hyperv-work";
+export const RESTART_GATE_NAME = "Global\\swamp-hyperv-restart";
+/** Slots in the work count: more parallel VM and image work than any run needs. */
+export const HOST_WORK_SLOTS = 64;
+
+/**
+ * Long VM and image work (create, provision, delete, checkpoints, image
+ * build, disk delete) and restartHost can run from different behavior
+ * instances at once, because Swamp locks per instance. A host restart in the
+ * middle of a disk copy or a delete would leave half-done work.
+ *
+ * Each such work takes one slot in a host-wide count (a named semaphore) for
+ * its whole run, then checks that no restart holds the gate. restartHost
+ * takes the gate (a named mutex), then refuses while any slot is taken. The
+ * order (work: slot, then gate; restart: gate, then slots) means one of the
+ * two always sees the other. Work does not block other work.
+ *
+ * Windows frees the gate when the session that holds it ends. A slot is
+ * released in a finally block; if a session dies without it, the slot stays
+ * taken only while another work still has the count open, so restartHost
+ * refuses (the safe answer) until that work ends.
+ */
+export const HOST_WORK = String.raw`
+$hostWorkName = '` + HOST_WORK_NAME + String.raw`'
+$restartGateName = '` + RESTART_GATE_NAME + String.raw`'
+function Enter-HostWork {
+  $count = New-Object System.Threading.Semaphore(` + HOST_WORK_SLOTS + ", " +
+  HOST_WORK_SLOTS + String.raw`, $hostWorkName)
+  if (-not $count.WaitOne(0)) { $count.Dispose(); throw "hyperv-host:work-full" }
+  $gate = New-Object System.Threading.Mutex($false, $restartGateName)
+  $free = $false
+  try { $free = $gate.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $free = $true }
+  if (-not $free) {
+    [void]$count.Release()
+    $count.Dispose()
+    $gate.Dispose()
+    throw "hyperv-host:restart-running"
+  }
+  $gate.ReleaseMutex()
+  $gate.Dispose()
+  $count
+}
+function Exit-HostWork($count) {
+  # The session's end does not release a slot, so this release matters; a
+  # failed one leaves the slot taken, which only makes restartHost refuse.
+  try { [void]$count.Release() } catch { <# restartHost refuses while the slot stays taken #> }
+  $count.Dispose()
+}
+`;
+
+/** Run a script as long VM or image work: one slot for its whole run. */
+export function withHostWork(script: string): string {
+  return HOST_WORK + "$hostWork = Enter-HostWork\ntry {\n" + script +
+    "\n} finally { Exit-HostWork $hostWork }\n";
+}
+
+/**
+ * restartHost's side: take the gate so no new work starts, then refuse while
+ * any work holds a slot. Holding the gate ends with the session.
+ */
+export const RESTART_GATE = String.raw`
+$hostWorkName = '` + HOST_WORK_NAME + String.raw`'
+$restartGateName = '` + RESTART_GATE_NAME + String.raw`'
+function Enter-RestartGate {
+  $gate = New-Object System.Threading.Mutex($false, $restartGateName)
+  $held = $false
+  try { $held = $gate.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $held = $true }
+  if (-not $held) { $gate.Dispose(); throw "hyperv-updates:restart-running" }
+  $gate
+}
+function Test-HostWorkRunning {
+  $count = $null
+  if (-not [System.Threading.Semaphore]::TryOpenExisting($hostWorkName, [ref]$count)) { return $false }
+  try {
+    if (-not $count.WaitOne(0)) { return $true }
+    $before = $count.Release()
+    return (($before + 1) -lt ` + HOST_WORK_SLOTS + String.raw`)
+  } finally { $count.Dispose() }
+}
+`;
+
+/** The script inside withHostWork, or an error if it is not wrapped. */
+export function unwrapHostWork(script: string): string {
+  const head = HOST_WORK + "$hostWork = Enter-HostWork\ntry {\n";
+  const tail = "\n} finally { Exit-HostWork $hostWork }\n";
+  if (!script.startsWith(head) || !script.endsWith(tail)) {
+    throw new Error("script is not wrapped as host work");
+  }
+  return script.slice(head.length, script.length - tail.length);
+}

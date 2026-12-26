@@ -31,6 +31,7 @@ import {
   WaitReadyResponse,
 } from "./hyperv.ts";
 import { readHypervSource } from "./test_source.ts";
+import { unwrapHostWork } from "./_lib/host_state.ts";
 
 const KEY_A =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV1K2ZLpIKGtS1ULVwlvdP1Q2kFqYn9+jfNIHVSzFJd fixture@example.invalid";
@@ -303,7 +304,7 @@ Deno.test("nested virtualization, static memory and no checkpoints are set and r
 });
 
 Deno.test("a failure removes the VM, both disks and an empty folder, never the base image", () => {
-  const { script } = provisionLinuxRequest(ARGS, NONCE);
+  const script = unwrapHostWork(provisionLinuxRequest(ARGS, NONCE).script);
   const cleanup = between(script, "} catch {", "  throw\n}");
   assertStringIncludes(cleanup, "Dismount-VHD -Path $seedPath");
   assertStringIncludes(cleanup, "Remove-VM -Force -VM $vm");

@@ -70,6 +70,7 @@ import {
   VmNameArgs,
 } from "./hyperv.ts";
 import { readHypervSource } from "./test_source.ts";
+import { unwrapHostWork } from "./_lib/host_state.ts";
 
 /** Decode what -EncodedCommand would receive, so the test reads the wire. */
 function decodeEncoded(b64: string): string {
@@ -1435,8 +1436,10 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
     deleteDisks: true,
     confirmForcePowerOff: true,
   });
+  // The delete script itself is unchanged; since the hyperv-split it runs
+  // as host work, so restartHost cannot meet it half-way.
   assertEquals(
-    await sha256Hex(script),
+    await sha256Hex(unwrapHostWork(script)),
     "de7ebf41f34a904bcda2d638cc08742d5a540cf908f484a493a0ac97a5c28a12",
   );
 });
@@ -1470,11 +1473,12 @@ Deno.test("provisioning disk ownership checks walk current and checkpoint chains
   assertStringIncludes(DiskChain, "Get-VHD -Path $cur -ErrorAction Stop");
   assertStringIncludes(
     source,
-    "script: " + String.fromCharCode(96) + "$" + "{FindAttachedDisk}",
+    "script: withHostWork(\n      " + String.fromCharCode(96) + "$" +
+      "{FindAttachedDisk}",
   );
   assertStringIncludes(
     source,
-    "script: FindAttachedDisk + String.raw",
+    "script: withHostWork(\n      FindAttachedDisk + String.raw",
   );
 });
 
@@ -1489,7 +1493,7 @@ Deno.test("failed VM creation removes only the empty directory it created", () =
     script,
     "New-Item -Path $folder -ItemType Directory | Out-Null\n  $folderCreated = $true",
   );
-  const rollback = script.split("} catch {")[1];
+  const rollback = unwrapHostWork(script).split("} catch {")[1];
   assertStringIncludes(
     rollback,
     "if ($created) { Remove-Item -LiteralPath $diskPath }\n  if ($folderCreated",
@@ -1653,7 +1657,9 @@ Deno.test("Find-AttachedDisk compares file identities", async () => {
 
 Deno.test("buildWindowsImage refuses a case-sensitive output folder before anything else", async () => {
   const source = await readHypervSource();
-  const script = source.split("script: FindAttachedDisk + String.raw")[1];
+  const script = source.split(
+    "script: withHostWork(\n      FindAttachedDisk + String.raw",
+  )[1];
   const check = script.indexOf(
     "Assert-CaseInsensitivePath $output\nAssert-CaseInsensitivePath $Data.isoPath",
   );

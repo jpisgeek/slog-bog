@@ -17,6 +17,7 @@ import {
 import type { Ctx } from "./_lib/transport.ts";
 import { GlobalArgsSchema, runPowerShell } from "./_lib/transport.ts";
 import { hostAnswersChecks, logged } from "./_lib/records.ts";
+import { withHostWork } from "./_lib/host_state.ts";
 
 /** Arguments for building a generic Windows disk. */
 export const BuildImageArgsSchema = z.object({
@@ -85,7 +86,8 @@ export async function deleteDisk(
   const g = GlobalArgsSchema.parse(ctx.globalArgs);
   const request = {
     data: { path: args.path, allowBaseDisk: args.allowBaseDisk },
-    script: `${FindAttachedDisk}
+    script: withHostWork(
+      `${FindAttachedDisk}
 $path = $Data.path
 if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'disk is missing' }
 Assert-CaseInsensitivePath $path
@@ -98,6 +100,7 @@ if (Test-Present $path) { throw 'disk remains present' }
 @{ path = $path; vhdType = $disk.VhdType.ToString(); parentPath = $(if ($disk.ParentPath) { [string]$disk.ParentPath } else { $null }) } |
   ConvertTo-Json -Compress
 `,
+    ),
   };
   const raw = await runPowerShell(g, "", ctx.signal, request);
   const record = parseRow(
@@ -131,7 +134,8 @@ export async function buildWindowsImage(
   const prior = z.object(ImageFields).safeParse(await ctx.readResource?.(id));
   const request = {
     data: { ...args, prior: prior.success ? prior.data : null },
-    script: FindAttachedDisk + String.raw`
+    script: withHostWork(
+      FindAttachedDisk + String.raw`
 $ProgressPreference = 'SilentlyContinue'
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $iso = Get-Item -LiteralPath $Data.isoPath
@@ -248,6 +252,7 @@ try {
 }
 $record | ConvertTo-Json -Compress
 `,
+    ),
   };
   const raw = await runPowerShell(g, "", ctx.signal, request);
   // Parsed whole before any field is read. The owner and edition names are

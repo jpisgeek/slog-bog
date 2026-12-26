@@ -1,0 +1,168 @@
+/**
+ * Host work and the restart gate (hyperv-split wave 2).
+ *
+ * Swamp locks per behavior instance, so with one instance per type a host
+ * restart (host) could meet a disk copy, a delete or a checkpoint merge (vm,
+ * image). Long VM and image work now holds a slot in a host-wide count for
+ * its whole run; restartHost takes a gate and refuses while a slot is taken.
+ *
+ * These tests read the scripts each method sends (the golden capture of the
+ * fake host) and the shared PowerShell. Whether Windows' named semaphore and
+ * mutex behave as described is checked on a real host.
+ */
+import {
+  assert,
+  assertEquals,
+  assertStringIncludes,
+  assertThrows,
+} from "jsr:@std/assert@1";
+import {
+  HOST_WORK,
+  HOST_WORK_SLOTS,
+  RESTART_GATE,
+  unwrapHostWork,
+  withHostWork,
+} from "./_lib/host_state.ts";
+import { classifyRemote } from "./_lib/transport.ts";
+import { RestartScript } from "./host.ts";
+
+const GOLDEN = JSON.parse(
+  await Deno.readTextFile(
+    new URL("./testdata/requests.golden.json", import.meta.url),
+  ),
+);
+
+/** The scripts one golden case sent, in order. */
+function scripts(name: string): string[] {
+  const dec = (b64: string) =>
+    new TextDecoder("utf-16le").decode(
+      Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)),
+    );
+  return GOLDEN[name].spawns.map(
+    (s: { argv: string[]; stdin: string | null }) => {
+      if (s.stdin) return String(JSON.parse(s.stdin).script);
+      const m = /-EncodedCommand (\S+)/.exec(s.argv.at(-1) ?? "");
+      return m ? dec(m[1]) : "";
+    },
+  );
+}
+
+const WORK = [
+  "createVm",
+  "provisionWindows",
+  "provisionLinux",
+  "delete",
+  "checkpoint",
+  "restoreCheckpoint",
+  "removeCheckpoint",
+  "buildWindowsImage",
+  "deleteDisk",
+  "delete with disks and power-off",
+  "createVm Linux template, copy",
+  "provisionLinux Secure Boot on, differencing, packages, no sudo",
+];
+
+Deno.test("long VM and image work runs as host work; nothing else does", () => {
+  for (const name of Object.keys(GOLDEN)) {
+    const sent = scripts(name);
+    const holding = sent.filter((s) =>
+      s.includes("$hostWork = Enter-HostWork")
+    );
+    if (WORK.includes(name)) {
+      // Exactly the changing call holds a slot; reads before and after do not.
+      assertEquals(holding.length, 1, `${name} holds no slot or several`);
+    } else {
+      assertEquals(holding.length, 0, `${name} holds a slot`);
+    }
+  }
+});
+
+Deno.test("withHostWork releases the slot in finally, around the whole script", () => {
+  const wrapped = withHostWork("Write-Output 1");
+  assert(wrapped.startsWith(HOST_WORK));
+  assert(
+    wrapped.endsWith(
+      "$hostWork = Enter-HostWork\ntry {\nWrite-Output 1\n} finally { Exit-HostWork $hostWork }\n",
+    ),
+  );
+  assertEquals(unwrapHostWork(wrapped), "Write-Output 1");
+  assertThrows(() => unwrapHostWork("Write-Output 1"));
+});
+
+Deno.test("work takes its slot first, then checks the gate, and gives the slot back on a refusal", () => {
+  const enter = HOST_WORK.slice(
+    HOST_WORK.indexOf("function Enter-HostWork"),
+    HOST_WORK.indexOf("function Exit-HostWork"),
+  );
+  const slot = enter.indexOf("$count.WaitOne(0)");
+  const gate = enter.indexOf("$gate.WaitOne(0)");
+  assert(slot > 0 && gate > slot, "the slot must be taken before the gate");
+  assertStringIncludes(
+    enter,
+    `New-Object System.Threading.Semaphore(${HOST_WORK_SLOTS}, ${HOST_WORK_SLOTS}, $hostWorkName)`,
+  );
+  const refusal = enter.slice(enter.indexOf("if (-not $free)"));
+  assert(
+    refusal.indexOf("[void]$count.Release()") <
+      refusal.indexOf('throw "hyperv-host:restart-running"'),
+  );
+  assertStringIncludes(enter, 'throw "hyperv-host:work-full"');
+});
+
+Deno.test("restartHost takes the gate, then refuses while work runs, before it changes anything", () => {
+  const body = RestartScript.slice(
+    RestartScript.indexOf("$installLock = Enter-InstallLock"),
+  );
+  const gate = body.indexOf("$restartGate = Enter-RestartGate");
+  const check = body.indexOf(
+    'if (Test-HostWorkRunning) { throw "hyperv-updates:vm-work-running" }',
+  );
+  assert(gate > 0 && check > gate, "gate, then the work check");
+  for (
+    const change of [
+      "Stop-VM",
+      "shutdown.exe",
+      "New-ItemProperty",
+      "Set-ItemProperty",
+    ]
+  ) {
+    const at = body.indexOf(change);
+    if (at >= 0) {
+      assert(check < at, `the work check must come before ${change}`);
+    }
+  }
+  assert(RestartScript.includes(RESTART_GATE));
+});
+
+Deno.test("the gate check counts every slot and reads a missing count as no work", () => {
+  assertStringIncludes(
+    RESTART_GATE,
+    "if (-not [System.Threading.Semaphore]::TryOpenExisting($hostWorkName, [ref]$count)) { return $false }",
+  );
+  assertStringIncludes(
+    RESTART_GATE,
+    "if (-not $count.WaitOne(0)) { return $true }",
+  );
+  assertStringIncludes(
+    RESTART_GATE,
+    `return (($before + 1) -lt ${HOST_WORK_SLOTS})`,
+  );
+  assertStringIncludes(RESTART_GATE, 'throw "hyperv-updates:restart-running"');
+});
+
+Deno.test("the new refusals are classified, never echoed", () => {
+  assertEquals(classifyRemote("x hyperv-host:work-full y"), "host-work-full");
+  assertEquals(
+    classifyRemote("x hyperv-host:restart-running y"),
+    "host-restart-running",
+  );
+  assertEquals(
+    classifyRemote("x hyperv-updates:vm-work-running y"),
+    "vm-work-running",
+  );
+  assertEquals(
+    classifyRemote("x hyperv-updates:restart-running y"),
+    "restart-running",
+  );
+  assertEquals(classifyRemote("hyperv-host:other"), "unclassified");
+});

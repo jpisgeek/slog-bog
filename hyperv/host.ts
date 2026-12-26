@@ -11,6 +11,7 @@ import {
   judgeBootOrder,
   PsBootOrder,
   PsHostState,
+  RESTART_GATE,
   UPDATE_FUNCTIONS,
 } from "./_lib/host_state.ts";
 import {
@@ -460,9 +461,13 @@ export const RestartPreflightScript = UPDATE_FUNCTIONS + String.raw`
  * after it has started to stop VMs does not throw: it replies with the
  * failure and the VMs that are now off, so the record can name them.
  */
-export const RestartScript = UPDATE_FUNCTIONS + String.raw`
+export const RestartScript = UPDATE_FUNCTIONS + RESTART_GATE + String.raw`
 # Hold the install lock until the restart is requested: no install starts.
 $installLock = Enter-InstallLock
+# Hold the restart gate too, so no VM or image work starts, and refuse while
+# one runs (a disk copy or a delete must not meet a restart).
+$restartGate = Enter-RestartGate
+if (Test-HostWorkRunning) { throw "hyperv-updates:vm-work-running" }
 # A restart already requested in this boot: refuse, and leave its marker.
 if (Test-Present ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
 $order = Get-BootOrder
