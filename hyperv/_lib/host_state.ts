@@ -28,13 +28,13 @@ export const PsHostState = z.object({
   osBuild: z.string().regex(/^\d{1,6}\.\d{1,8}$/),
   lastBootTime: RealInstant,
   restartPending: z.object({
-    componentServicing: z.boolean(),
-    windowsUpdate: z.boolean(),
+    componentServicing: z.boolean().nullable(),
+    windowsUpdate: z.boolean().nullable(),
     // Null only because Windows refuses the Microsoft.Update.SystemInfo COM
     // object to a remote session (seen live over SSH). Absent, not false:
     // the report shows it as unknown, and true still means pending.
     updateAgent: z.boolean().nullable(),
-    restartRequested: z.boolean(),
+    restartRequested: z.boolean().nullable(),
   }).strict(),
 }).strict();
 
@@ -45,12 +45,48 @@ export function targetDigest(g: { host: string; port: number }) {
   return sha256Hex(JSON.stringify([g.host, g.port]));
 }
 
-/** A positive signal takes precedence over an unknown one. */
-export function anyRestartPending(
-  s: z.infer<typeof PsHostState>["restartPending"],
-): boolean | null {
-  return s.componentServicing || s.windowsUpdate || s.restartRequested ||
-    s.updateAgent;
+const detail = PsHostState.shape.restartPending;
+type Signals = z.infer<typeof detail>;
+const names = detail.keyof().options;
+export const RestartFields = {
+  restartPending: z.boolean().describe(
+    "True means at least one restart signal that the host let us read is set. False leaves unread signals unknown.",
+  ),
+  restartPendingDetail: detail,
+  restartSignalsUnread: z.array(
+    z.object({
+      signal: detail.keyof(),
+      reason: z.enum(["not readable over SSH", "registry key unreadable"]),
+    }).strict(),
+  ).max(names.length).describe(
+    "Signals the host did not let us read and their fixed reasons. Each has a null value, never false. Empty when all were read.",
+  ),
+};
+// Only the report reads records written before these fields were required.
+export const HistoricalRestartFields = {
+  restartPending: RestartFields.restartPending.nullable().optional(),
+  restartPendingDetail: detail.optional(),
+  restartSignalsUnread: RestartFields.restartSignalsUnread.optional(),
+};
+export function anyRestartPending(s: Signals): boolean {
+  return names.some((name) => s[name] === true);
+}
+export function noneReadable(s: Signals) {
+  return names.every((name) => s[name] === null);
+}
+export function restartFacts(s: Signals) {
+  return {
+    restartPending: anyRestartPending(s),
+    restartPendingDetail: s,
+    restartSignalsUnread: names.filter((name) => s[name] === null).map(
+      (signal) => ({
+        signal,
+        reason: signal === "updateAgent"
+          ? "not readable over SSH" as const
+          : "registry key unreadable" as const,
+      }),
+    ),
+  };
 }
 
 /**
@@ -135,6 +171,15 @@ $ownName = '^swamp-hyperv-updates-[0-9a-f]{32}$'
 # A volatile key: Windows removes it at the next boot. restartHost sets it
 # before it requests the restart, and updatesInstall refuses while it exists.
 $restartMarker = 'SOFTWARE\swamp-hyperv-restart-requested'
+function Read-RestartKey($path) {
+  try { return (Test-Present $path) } catch { return $null }
+}
+function Assert-RestartSignal($state) {
+  foreach ($value in $state.restartPending.Values) {
+    if ($value -is [bool]) { return }
+  }
+  throw "hyperv-updates:restart-signal-unknown"
+}
 function Get-HostState {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
   $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
@@ -150,11 +195,10 @@ function Get-HostState {
     osBuild = '{0}.{1}' -f $cv.CurrentBuild, $cv.UBR
     lastBootTime = $os.LastBootUpTime.ToUniversalTime().ToString('o')
     restartPending = [ordered]@{
-      # Test-Present: a key that cannot be read throws, never "no restart".
-      componentServicing = (Test-Present 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
-      windowsUpdate = (Test-Present 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+      componentServicing = (Read-RestartKey 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+      windowsUpdate = (Read-RestartKey 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
       updateAgent = $agent
-      restartRequested = (Test-Present ('HKLM:\' + $restartMarker))
+      restartRequested = (Read-RestartKey ('HKLM:\' + $restartMarker))
     }
   }
 }

@@ -6,10 +6,14 @@ import {
   anyRestartPending,
   blockingVms,
   BootOrderVerdict,
+  HistoricalRestartFields,
   judgeBootOrder,
   MAX_TASK_COMMAND,
+  noneReadable,
   PsBootOrder,
   PsHostState,
+  restartFacts,
+  RestartFields,
   TargetDigest,
   targetDigest,
   UPDATE_FUNCTIONS,
@@ -171,8 +175,7 @@ export function shapeScanRecord(
     scannedAt,
     osBuild: scan.host.osBuild,
     lastBootTime: scan.host.lastBootTime,
-    restartPending: anyRestartPending(scan.host.restartPending),
-    restartPendingDetail: scan.host.restartPending,
+    ...restartFacts(scan.host.restartPending),
     pendingCount: updates.length,
     updates,
     approvable: updates.map((u) => ({
@@ -188,13 +191,14 @@ export function shapeScanRecord(
 }
 
 /** The stored updateScan record. */
-export const UpdateScanSchema = z.object({
+export const HistoricalUpdateScan = z.object({
   targetDigest: TargetDigest,
   scannedAt: z.string(),
   osBuild: z.string(),
   lastBootTime: z.string(),
-  restartPending: z.boolean().nullable(),
-  restartPendingDetail: PsHostState.shape.restartPending,
+  ...HistoricalRestartFields,
+  restartPending: RestartFields.restartPending.nullable(),
+  restartPendingDetail: RestartFields.restartPendingDetail,
   pendingCount: z.number().int(),
   updates: z.array(
     z.object({
@@ -215,6 +219,7 @@ export const UpdateScanSchema = z.object({
     vmsNotOff: z.array(SafeName),
   }).strict(),
 }).strict();
+export const UpdateScanSchema = HistoricalUpdateScan.safeExtend(RestartFields);
 
 export async function updatesScan(
   input: z.infer<typeof UpdatesScanArgsSchema>,
@@ -463,8 +468,8 @@ function Remove-WorkFolder([string]$path) {
 #    cleanup or restart can act at the same time.
 $installLock = Enter-InstallLock
 try {
+Assert-RestartSignal (Get-HostState)
 if (Test-Present ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
-if ($null -eq (Get-HostState).restartPending.updateAgent) { throw "hyperv-updates:restart-signal-unknown" }
 # 1. Leftovers from an earlier run: refuse while one runs, else remove them.
 $cleaned = @()
 $leftTasks = Get-UpdateTasks
@@ -793,7 +798,7 @@ function afterTask<T>(f: () => T): T {
 }
 
 /** The stored updateInstall record. */
-export const UpdateInstallSchema = z.object({
+export const HistoricalUpdateInstall = z.object({
   targetDigest: TargetDigest,
   installedAt: z.string(),
   approved: z.array(UpdateRef),
@@ -807,7 +812,8 @@ export const UpdateInstallSchema = z.object({
   error: z.literal("install-failed").nullable(),
   hresult: z.number().int().nullable(),
   rebootRequired: z.boolean().nullable(),
-  restartPending: z.boolean().nullable(),
+  ...HistoricalRestartFields,
+  restartPending: RestartFields.restartPending.nullable(),
   osBuild: z.string(),
   lastBootTime: z.string(),
   cleaned: z.array(RemoteText(120)),
@@ -829,6 +835,9 @@ export const UpdateInstallSchema = z.object({
       keys(sum.unknown) === keys(r.unknown);
   },
   { message: "install record lists disagree with its items" },
+);
+export const UpdateInstallSchema = HistoricalUpdateInstall.safeExtend(
+  RestartFields,
 );
 
 export async function updatesInstall(
@@ -881,9 +890,8 @@ export async function updatesInstall(
     error: result.error,
     hresult: result.hresult,
     rebootRequired: result.rebootRequired,
-    // An unread restart need (null) counts as pending, so the restart gate
-    // is offered rather than skipped.
-    restartPending: result.rebootRequired !== false ||
+    ...restartFacts(reply.host.restartPending),
+    restartPending: result.rebootRequired === true ||
       anyRestartPending(reply.host.restartPending),
     osBuild: reply.host.osBuild,
     lastBootTime: reply.host.lastBootTime,
@@ -922,7 +930,7 @@ export async function updatesInstall(
         "each update's outcome. " + SCAN_AGAIN,
     );
   }
-  if (reply.host.restartPending.updateAgent === null) {
+  if (noneReadable(reply.host.restartPending)) {
     throw new Error("updatesInstall: restart-signal-unknown. " + SCAN_AGAIN);
   }
   ctx.logger.info(

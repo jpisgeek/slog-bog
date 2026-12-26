@@ -102,6 +102,14 @@ Deno.test("restartHost replies and records: only consistent combinations", () =>
     }).success,
   );
   const record = {
+    restartPending: false,
+    restartSignalsUnread: [],
+    restartPendingDetail: {
+      componentServicing: false,
+      windowsUpdate: false,
+      updateAgent: false,
+      restartRequested: false,
+    },
     requestedAt: "t",
     restartIssued: true,
     vmStateKnown: true,

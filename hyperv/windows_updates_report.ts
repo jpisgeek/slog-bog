@@ -12,11 +12,18 @@
  */
 import { z } from "npm:zod@4";
 import {
-  HostBootSchema,
-  HostRestartSchema,
-  UpdateInstallSchema,
-  UpdateScanSchema,
-} from "./hyperv.ts";
+  HistoricalHostBoot as HostBootSchema,
+  HistoricalHostRestart as HostRestartSchema,
+} from "./host.ts";
+import {
+  HistoricalUpdateInstall as UpdateInstallSchema,
+  HistoricalUpdateScan as UpdateScanSchema,
+} from "./updates.ts";
+import {
+  anyRestartPending,
+  noneReadable,
+  restartFacts,
+} from "./_lib/host_state.ts";
 
 type Handle = {
   name: string;
@@ -166,9 +173,13 @@ export type CleanInput = RunFacts & {
 // Check the detail too. Older scans could store false for an unknown signal.
 function restartState(a: Scan): boolean | null {
   const d = a.restartPendingDetail;
-  return a.restartPending === true || d.componentServicing || d.windowsUpdate ||
-    d.updateAgent === true || d.restartRequested ||
-    (a.restartPending === null ? null : d.updateAgent);
+  if (a.restartPending || anyRestartPending(d)) return true;
+  if (
+    a.restartPending === null || noneReadable(d) ||
+    JSON.stringify(a.restartSignalsUnread) !==
+      JSON.stringify(restartFacts(d).restartSignalsUnread)
+  ) return null;
+  return false;
 }
 
 /** A fresh scan lists every pending update once in each of its lists. */
@@ -224,6 +235,11 @@ export function judgeClean(
     );
   }
   if (i.installs > 0 && !i.installOk) why.push("the install step failed");
+  if (
+    [i.install, i.restart, i.boot].some((r) => r && !r.restartSignalsUnread)
+  ) {
+    why.push("an older record does not say which restart signals were read");
+  }
   const inst = i.install;
   if (i.installs > 0 && inst === null) {
     why.push("the install record is missing or unreadable");
@@ -270,10 +286,9 @@ export function judgeClean(
     if (a.pendingCount !== a.updates.length || a.approvable.length) {
       why.push("the final scan record disagrees with itself");
     }
-    if (
-      restartState(a) === null || a.restartPendingDetail.updateAgent === null
-    ) why.push("restart status is unknown");
-    if (restartState(a)) why.push("a restart is pending");
+    const pending = restartState(a);
+    if (pending === null) why.push("restart status is unknown");
+    if (pending) why.push("a restart is pending");
     if (a.leftovers.length) why.push("an install task or folder is left");
   }
   if (i.unreadableRecords > 0) {
@@ -396,6 +411,7 @@ export function summarise(
       ? {
         osBuild: after.osBuild,
         restartPending: restartState(after),
+        restartSignalsUnread: after.restartSignalsUnread,
         updateAgentUnknown: after.restartPendingDetail.updateAgent === null,
         leftApproved: install ? leftApproved.map(label) : null,
         otherPending: install
@@ -524,7 +540,18 @@ export function render(s: ReturnType<typeof summarise>): string {
       );
     }
   }
-  out.push(`Result: ${s.result}.\n`);
+  const labels = {
+    componentServicing: "component servicing",
+    windowsUpdate: "Windows Update",
+    updateAgent: "update agent",
+    restartRequested: "restart request",
+  };
+  const unread = s.clean
+    ? s.after?.restartSignalsUnread?.map(({ signal, reason }) =>
+      `; ${reason}: ${labels[signal]}`
+    ).join("")
+    : "";
+  out.push(`Result: ${s.result}${unread ?? ""}.\n`);
   if (!s.clean) {
     out.push(
       "Not clean because:\n\n" +
@@ -645,8 +672,12 @@ export const report = {
     for (const s of waitSteps.filter(ok)) {
       boots.push(await readRecord(ctx, s, "hostBoot", HostBootSchema));
     }
-    facts.unreadableRecords = [...restarts, ...boots].filter((r) => r === null)
-      .length;
+    facts.unreadableRecords =
+      [...restarts, ...boots].filter((r) => r === null).length;
+    // Earlier wait records also need evidence of which signals were read.
+    if (boots.slice(0, -1).some((b) => b && !b.restartSignalsUnread)) {
+      facts.unreadableRecords++;
+    }
     // The step handles have fixed names and no connection arguments.
     // Compare the targets captured at execution, including the final scan.
     if (split && hostIds.length === 1) {

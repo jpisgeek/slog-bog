@@ -1672,3 +1672,33 @@ Deno.test("discover keeps the inventory when free memory is unavailable", async 
   assertEquals((written[0] as Json).freeMemoryBytes, null);
   assert(written.length > 1);
 });
+
+Deno.test("SSH restart signals retain null and require a readable signal", async () => {
+  for (const method of ["updatesInstall", "restartHost", "waitHost"]) {
+    const c = CASES.find((c) => c.method === method)!;
+    const replies = structuredClone(c.replies);
+    const signals = replies.filter((_, i) => i === 0 || method === "waitHost")
+      .map((r) => ((r.host ?? r) as Json).restartPending as Json);
+    if (method === "updatesInstall") {
+      replies[0].resultJson = JSON.stringify({
+        ...TASK_RESULT,
+        rebootRequired: false,
+        items: TASK_RESULT.items.map((item) => ({
+          ...item,
+          rebootRequired: false,
+        })),
+      });
+    }
+    for (const s of signals) s.updateAgent = null;
+    const { written } = await run(c, replies);
+    const record = written[0] as Json;
+    assertEquals(record.restartSignalsUnread, [{
+      signal: "updateAgent",
+      reason: "not readable over SSH",
+    }]);
+    assertEquals((record.restartPendingDetail as Json).updateAgent, null);
+    assertEquals(record.restartPending, false);
+    for (const s of signals) for (const key of Object.keys(s)) s[key] = null;
+    await assertRejects(() => run(c, replies), Error, "restart-signal-unknown");
+  }
+});

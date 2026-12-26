@@ -7,11 +7,15 @@ import {
   anyRestartPending,
   blockingVms,
   BootOrderVerdict,
+  HistoricalRestartFields,
   HostStateScript,
   judgeBootOrder,
+  noneReadable,
   PsBootOrder,
   PsHostState,
   RESTART_GATE,
+  restartFacts,
+  RestartFields,
   TargetDigest,
   targetDigest,
   UPDATE_FUNCTIONS,
@@ -522,8 +526,8 @@ $installLock = Enter-InstallLock
 $restartGate = Enter-RestartGate
 if (Test-HostWorkRunning) { throw "hyperv-updates:vm-work-running" }
 # A restart already requested in this boot: refuse, and leave its marker.
+Assert-RestartSignal (Get-HostState)
 if (Test-Present ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
-if ($null -eq (Get-HostState).restartPending.updateAgent) { throw "hyperv-updates:restart-signal-unknown" }
 $order = Get-BootOrder
 if ($order.error) { throw "hyperv-updates:boot-order-unreadable" }
 if (-not (Test-SameText ([string]$order.firmwareType) $Data.firmwareType) -or
@@ -559,7 +563,7 @@ try {
   }
   if (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0) { throw "hyperv-updates:install-running" }
   $current = Get-HostState
-  if ($null -eq $current.restartPending.updateAgent) { throw "hyperv-updates:restart-signal-unknown" }
+  Assert-RestartSignal $current
   $before = $current.lastBootTime
   # The lock ends with this session, before Windows shuts down; the volatile
   # marker keeps installs out until the next boot removes it.
@@ -627,8 +631,9 @@ export const RestartReply = z.discriminatedUnion("restartIssued", [
  * vmStateKnown false the VM states could not be read after the failure, so
  * other VMs named in shutdownVms may be off too.
  */
-export const HostRestartSchema = z.object({
+export const HistoricalHostRestart = z.object({
   targetDigest: TargetDigest,
+  ...HistoricalRestartFields,
   requestedAt: z.string(),
   restartIssued: z.boolean(),
   vmStateKnown: z.boolean(),
@@ -649,6 +654,9 @@ export const HostRestartSchema = z.object({
         r.vmStateKnown && !r.markerRemains
       : r.failure !== null && r.lastBootTimeBefore === null,
   { message: "hostRestart fields disagree with restartIssued" },
+);
+export const HostRestartSchema = HistoricalHostRestart.safeExtend(
+  RestartFields,
 );
 
 /**
@@ -681,7 +689,7 @@ export function restartRefusal(
   if (pre.host.restartPending.restartRequested) {
     return "a restart was already requested in this boot";
   }
-  if (pre.host.restartPending.updateAgent === null) {
+  if (noneReadable(pre.host.restartPending)) {
     return "restart-signal-unknown";
   }
   const known = new Set(pre.vms.map((v) => foldName(v.name)));
@@ -769,6 +777,7 @@ export async function restartHost(
     checkStoppedVms(reply.vmsStopped, args.shutdownVms);
     record = HostRestartSchema.parse({
       targetDigest: await targetDigest(g),
+      ...restartFacts(pre.host.restartPending),
       requestedAt: new Date().toISOString(),
       restartIssued: reply.restartIssued,
       vmStateKnown: reply.restartIssued ? true : reply.vmStateKnown,
@@ -913,7 +922,7 @@ export async function waitForStableBoot(
     try {
       const s = await poll();
       const pending = anyRestartPending(s.restartPending);
-      if (pending === null || s.restartPending.updateAgent === null) {
+      if (noneReadable(s.restartPending)) {
         throw new Error("waitHost: restart-signal-unknown");
       }
       last = s;
@@ -951,8 +960,9 @@ export async function waitForStableBoot(
 }
 
 /** The stored hostBoot record. */
-export const HostBootSchema = z.object({
+export const HistoricalHostBoot = z.object({
   targetDigest: TargetDigest,
+  ...HistoricalRestartFields,
   checkedAt: z.string(),
   sinceBootTime: z.string(),
   lastBootTime: z.string(),
@@ -960,6 +970,7 @@ export const HostBootSchema = z.object({
   osBuild: z.string(),
   stableSec: z.number().int(),
 }).strict();
+export const HostBootSchema = HistoricalHostBoot.safeExtend(RestartFields);
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -1012,6 +1023,7 @@ export async function waitHost(
   );
   const record = HostBootSchema.parse({
     targetDigest: await targetDigest(g),
+    ...restartFacts(last.restartPending),
     checkedAt: new Date().toISOString(),
     sinceBootTime: args.sinceBootTime,
     lastBootTime: last.lastBootTime,

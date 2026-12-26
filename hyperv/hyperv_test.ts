@@ -1778,9 +1778,10 @@ Deno.test("no check reads a failed Test-Path as absent where absent is the good 
       "if (Test-Present $folder) { throw 'VM folder already exists' }",
       "if (-not (Test-Present $d)) {",
       "try { if (Test-Present $d) { $ok = $false } } catch { $ok = $false }",
-      "componentServicing = (Test-Present 'HKLM:",
-      "windowsUpdate = (Test-Present 'HKLM:",
-      "restartRequested = (Test-Present ('HKLM:",
+      "try { return (Test-Present $path) } catch { return $null }",
+      "componentServicing = (Read-RestartKey 'HKLM:",
+      "windowsUpdate = (Read-RestartKey 'HKLM:",
+      "restartRequested = (Read-RestartKey ('HKLM:",
       'if (Test-Present $folder) { throw "hyperv-updates:work-folder-exists" }',
       "catch [System.Management.Automation.ItemNotFoundException] { $gone = $true }",
     ]

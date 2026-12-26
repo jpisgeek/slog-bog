@@ -48,10 +48,10 @@ false reports a removal that failed.
 
 ## Data written
 
-| resource        | lifetime | fields                                                                                                                                                                                                                                                  | description                                                        |
-| --------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `updateScan`    | infinite | `targetDigest`, `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                                                  | Pending software updates and host restart facts, from updatesScan. |
-| `updateInstall` | infinite | `targetDigest`, `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `unchecked`, `unknown`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete` | Each approved update's outcome, from updatesInstall.               |
+| resource        | lifetime | fields                                                                                                                                                                                                                                                                                                  | description                                                        |
+| --------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `updateScan`    | infinite | `targetDigest`, `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `restartSignalsUnread`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                                                                          | Pending software updates and host restart facts, from updatesScan. |
+| `updateInstall` | infinite | `targetDigest`, `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `unchecked`, `unknown`, `error`, `hresult`, `rebootRequired`, `restartPending`, `restartPendingDetail`, `restartSignalsUnread`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete` | Each approved update's outcome, from updatesInstall.               |
 
 ## Notes
 
@@ -68,13 +68,15 @@ other update. Read `eulaAccepted` in the scan before you approve.
    the same moment, and `restartHost` checks that itself. Its `approvable` list
    is the input for `updatesInstall`, which takes at most 40 updates, each ID
    once: when a scan lists more, choose up to 40 to approve. A search just after
-   boot can take minutes. Its `updateAgent` flag can be null when Windows
-   refuses the COM object over SSH. The scan and install records use
-   `restartPending: null` when a signal is unknown and none is positive. A
-   positive signal wins. Only known clear signals give false. An unknown agent
-   signal stops `updatesInstall`, `restartHost` and `waitHost` with
-   `restart-signal-unknown`. If the signal becomes unknown after installation,
-   the method writes the result before it stops.
+   boot can take minutes. `restartPending` is a boolean. True means at least one
+   restart signal that the host let us read is set. A positive installer result
+   also counts. The scan, install, restart preflight and final wait poll store
+   each host signal in `restartPendingDetail` as true, false or null (unknown).
+   `restartSignalsUnread` lists each null signal and a fixed reason. It is empty
+   when all were read. Windows can deny access to `updateAgent` over SSH. The
+   methods use the readable signals. If none can be read, install, restart and
+   wait stop with `restart-signal-unknown`. The separate restart marker guard
+   still applies.
 2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it is
    given, as SYSTEM in a one-time scheduled task, and accepts the license terms
    of those updates only. The task's script is in its own arguments, so SYSTEM
@@ -86,16 +88,15 @@ other update. Read `eulaAccepted` in the scan before you approve.
    the install began but the result of an approved update could not be read,
    that update is recorded as `unknown` (it may be installed), never as failed.
    If the installer's restart need could not be read, `rebootRequired` is null
-   and `restartPending` is true, so the restart gate is offered. It uses one SSH
-   connection for the whole install, so a short-lived agent key is enough. It
-   tries to remove the task and folder afterwards, also after a failure, and
-   reports `cleanupComplete: false` when a removal fails; a task that still runs
-   at the time limit is left alone, and the next install removes it once it is
-   idle. One host-wide lock lets only one install, or one restart, act at a
-   time. A task result whose outcome disagrees with its result code, HRESULT or
-   restart flag is refused and not stored. If the install fails after its task
-   could have started, the error says so: run `updatesScan` before you try
-   again.
+   and the install fails. It uses one SSH connection for the whole install, so a
+   short-lived agent key is enough. It tries to remove the task and folder
+   afterwards, also after a failure, and reports `cleanupComplete: false` when a
+   removal fails; a task that still runs at the time limit is left alone, and
+   the next install removes it once it is idle. One host-wide lock lets only one
+   install, or one restart, act at a time. A task result whose outcome disagrees
+   with its result code, HRESULT or restart flag is refused and not stored. If
+   the install fails after its task could have started, the error says so: run
+   `updatesScan` before you try again.
 3. `restartHost` refuses, with nothing changed, unless Windows Boot Manager is
    first in the UEFI boot order with no one-time boot sequence (not checked on a
    BIOS host), no install task runs, and every VM is Off or Saved or named in
@@ -123,20 +124,21 @@ in one state: exactly one install ran, its step succeeded and its record was
 read; every approved update was installed, none failed, installed with errors,
 was no longer offered, or was left unchecked or unknown, and the install task
 and folder were removed; a final scan after every change succeeded and lists no
-pending update at all (approved or not), no restart signal and no leftover; and
-when a restart ran or the install needed one, both the restart and the wait
-succeeded, and the wait ran after the restart from the boot time it recorded.
-These records decide it, and each one missing or unreadable counts against
-clean: the install record, the final scan, every restart record and every
-successful wait's record. Without a readable install record, its outcome lists
-are null. The first scan supplies the before list and, when present, must match
-the target of paired host steps. The report lists each reason. When the approved
-updates are installed but other updates are still pending, it says so and is not
-clean. The update agent's restart signal can be unknown over SSH. An unknown
-final signal prevents a clean verdict. For split definitions the report requires
-matching host and port digests before it credits restart or wait records. Older
-records without proof of a match cannot establish a clean split run with host
-steps. Host text in its Markdown is escaped.
+pending update at all (approved or not), no readable restart signal set and no
+leftover; and when a restart ran or the install needed one, both the restart and
+the wait succeeded, and the wait ran after the restart from the boot time it
+recorded. These records decide it, and each one missing or unreadable counts
+against clean: the install record, the final scan, every restart record and
+every successful wait's record. Without a readable install record, its outcome
+lists are null. The first scan supplies the before list and, when present, must
+match the target of paired host steps. The report lists each reason. When the
+approved updates are installed but other updates are still pending, it says so
+and is not clean. The clean result line names unread final signals. Older
+install, restart, wait or final scan records without the list cannot certify
+clean. For split definitions the report requires matching host and port digests
+before it credits restart or wait records. Older records without proof of a
+match cannot establish a clean split run with host steps. Host text in its
+Markdown is escaped.
 
 **What the report stores.** Swamp keeps the report's Markdown and JSON with the
 workflow run, in the repository's Swamp datastore, where `swamp report get`

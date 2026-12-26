@@ -28,6 +28,7 @@ const upd = (updateId: string, revision: number, kb: string) => ({
   maxDownloadBytes: 1,
 });
 const scan = (updates: ReturnType<typeof upd>[], build: string) => ({
+  restartSignalsUnread: [],
   scannedAt: "2026-12-23T10:00:00Z",
   osBuild: build,
   lastBootTime: "2026-12-23T09:00:00Z",
@@ -48,6 +49,7 @@ const scan = (updates: ReturnType<typeof upd>[], build: string) => ({
   restartCheck: { bootOrder: "windowsFirst", vmsNotOff: [] },
 });
 const install = {
+  restartSignalsUnread: [],
   installedAt: "2026-12-23T10:20:00Z",
   approved: [{ updateId: A, revision: 1 }, { updateId: B, revision: 1 }, {
     updateId: C,
@@ -325,6 +327,7 @@ Deno.test("a scan before a failed restart wait never makes the run clean", async
     unknown: [],
   };
   const restart = {
+    restartSignalsUnread: [],
     requestedAt: "t",
     restartIssued: true,
     vmStateKnown: true,
@@ -419,6 +422,7 @@ Deno.test("a restart still pending after the run is never clean", async () => {
 Deno.test("a failed restart shows the VMs it stopped and is never clean", async () => {
   const failed = {
     ...step("restartHost", "hostRestart", {
+      restartSignalsUnread: [],
       requestedAt: "t",
       restartIssued: false,
       vmStateKnown: false,
@@ -491,6 +495,7 @@ const GOOD_AFTER = {
   },
 } as CleanInput["after"] & object;
 const RESTART = {
+  restartSignalsUnread: [],
   requestedAt: "2026-12-23T10:30:00Z",
   restartIssued: true,
   vmStateKnown: true,
@@ -501,6 +506,7 @@ const RESTART = {
   vmsStopped: [],
 } as CleanInput["restart"] & object;
 const BOOT = {
+  restartSignalsUnread: [],
   checkedAt: "2026-12-23T10:40:00Z",
   sinceBootTime: "2026-12-23T09:00:00Z",
   lastBootTime: "2026-12-23T10:32:00Z",
@@ -728,6 +734,7 @@ Deno.test("an unknown update agent restart signal is shown in the report", async
 
 Deno.test("a wait that ran before the restart does not make the run clean", async () => {
   const restart = {
+    restartSignalsUnread: [],
     requestedAt: "t",
     restartIssued: true,
     vmStateKnown: true,
@@ -738,6 +745,7 @@ Deno.test("a wait that ran before the restart does not make the run clean", asyn
     vmsStopped: [],
   };
   const boot = {
+    restartSignalsUnread: [],
     checkedAt: "t",
     sinceBootTime: "2026-12-23T09:00:00Z",
     lastBootTime: "2026-12-23T10:32:00Z",
@@ -797,6 +805,7 @@ Deno.test("a failed install step is never clean, even with a good-looking record
 
 Deno.test("an unreadable earlier restart record is never clean", async () => {
   const restart = {
+    restartSignalsUnread: [],
     requestedAt: "t",
     restartIssued: true,
     vmStateKnown: true,
@@ -807,6 +816,7 @@ Deno.test("an unreadable earlier restart record is never clean", async () => {
     vmsStopped: [],
   };
   const boot = {
+    restartSignalsUnread: [],
     checkedAt: "t",
     sinceBootTime: "2026-12-23T09:00:00Z",
     lastBootTime: "2026-12-23T10:32:00Z",
@@ -832,6 +842,7 @@ Deno.test("an unreadable earlier restart record is never clean", async () => {
 
 Deno.test("two restarts with one wait are never clean", async () => {
   const restart = (before: string) => ({
+    restartSignalsUnread: [],
     requestedAt: "t",
     restartIssued: true,
     vmStateKnown: true,
@@ -842,6 +853,7 @@ Deno.test("two restarts with one wait are never clean", async () => {
     vmsStopped: [],
   });
   const boot = {
+    restartSignalsUnread: [],
     checkedAt: "t",
     sinceBootTime: "2026-12-23T10:00:00Z",
     lastBootTime: "2026-12-23T10:32:00Z",
@@ -1131,6 +1143,7 @@ Deno.test("a restart or a wait without an install is judged, not scan-only", asy
 // --- the split types: updates and host instances in one run -----------------
 
 const SPLIT_RESTART = {
+  restartSignalsUnread: [],
   requestedAt: "t",
   restartIssued: true,
   vmStateKnown: true,
@@ -1141,6 +1154,7 @@ const SPLIT_RESTART = {
   vmsStopped: [],
 };
 const SPLIT_BOOT = {
+  restartSignalsUnread: [],
   checkedAt: "t",
   sinceBootTime: "2026-12-23T09:00:00Z",
   lastBootTime: "2026-12-23T10:32:00Z",
@@ -1278,4 +1292,37 @@ Deno.test("an unreadable install is not a list of zero failures", async () => {
   assertEquals(out.json.failed, null);
   assertEquals(out.json.approvedAllInstalled, null);
   assertStringIncludes(out.markdown, "**Failed:** unknown");
+});
+
+Deno.test("clean names unread signals and requires the final scan list", async () => {
+  const after = scan([], "26100.1");
+  const check = (extra: Record<string, unknown>) =>
+    run([
+      step("updatesInstall", "updateInstall", ONE),
+      step("updatesScan", "updateScan", { ...after, ...extra }),
+    ]);
+  const partial = {
+    restartPendingDetail: { ...after.restartPendingDetail, updateAgent: null },
+    restartSignalsUnread: [{
+      signal: "updateAgent",
+      reason: "not readable over SSH",
+    }],
+  };
+  assertStringIncludes(
+    (await check(partial)).markdown,
+    "Result: clean; not readable over SSH: update agent.",
+  );
+  assertEquals(
+    (await check({
+      ...partial,
+      restartPendingDetail: {
+        ...partial.restartPendingDetail,
+        windowsUpdate: true,
+      },
+    })).json.clean,
+    false,
+  );
+  const legacy = await check({ restartSignalsUnread: undefined });
+  assertEquals(legacy.json.clean, false);
+  assert(legacy.json.after);
 });

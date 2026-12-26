@@ -956,7 +956,7 @@ Deno.test("a requested restart keeps installs out until the next boot", () => {
   // The host state reports it, and it counts as a pending restart.
   assertStringIncludes(
     f,
-    "restartRequested = (Test-Present ('HKLM:\\' + $restartMarker))",
+    "restartRequested = (Read-RestartKey ('HKLM:\\' + $restartMarker))",
   );
 });
 
@@ -1359,6 +1359,9 @@ Deno.test("restartHost's failure must be present and a string", () => {
 
 Deno.test("a hostRestart record whose fields disagree with restartIssued is refused", () => {
   const ok = {
+    restartPending: false,
+    restartPendingDetail: PRE.host.restartPending,
+    restartSignalsUnread: [],
     requestedAt: "t",
     restartIssued: true,
     vmStateKnown: true,
@@ -1785,54 +1788,12 @@ Deno.test("selected and unknown never appear together in an install result", () 
   );
 });
 
-Deno.test("unknown restart status blocks boot, restart and install success", async () => {
-  const host = state("2026-12-23T11:00:00Z");
-  host.restartPending.updateAgent = null;
-  await assertRejects(() => waitWith([host]), Error, "restart-signal-unknown");
-  assertEquals(
-    restartRefusal({ ...PRE, host }, ["vm1"]),
-    "restart-signal-unknown",
-  );
-  assertEquals(
-    shapeScanRecord({
-      host,
-      updates: [],
-      leftovers: [],
-      bootOrder: PRE.bootOrder,
-      vms: [],
-    }, "t").restartPending,
-    null,
-  );
-});
-
-Deno.test("install refuses an unknown signal before the task and records an unknown after it", async () => {
+Deno.test("install and restart require a readable signal before changes", () => {
   for (const script of [InstallScript, RestartScript]) {
+    assertStringIncludes(script, "Assert-RestartSignal (Get-HostState)");
     assertStringIncludes(
       script,
-      'if ($null -eq (Get-HostState).restartPending.updateAgent) { throw "hyperv-updates:restart-signal-unknown" }',
+      'throw "hyperv-updates:restart-signal-unknown"',
     );
   }
-  const written: unknown[] = [];
-  const reply = DONE_REPLY({
-    error: null,
-    hresult: null,
-    rebootRequired: false,
-    items: [item(ID_A, "installed", 1, false)],
-  });
-  await assertRejects(
-    () =>
-      runInstall({
-        ...reply,
-        host: {
-          ...reply.host,
-          restartPending: { ...reply.host.restartPending, updateAgent: null },
-        },
-      }, written),
-    Error,
-    "restart-signal-unknown",
-  );
-  assertEquals(
-    (written[0] as { restartPending: boolean | null }).restartPending,
-    null,
-  );
 });
