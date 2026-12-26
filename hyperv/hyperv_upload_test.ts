@@ -32,6 +32,10 @@ Deno.test("uploadImage validates paths, digest and timeout and changes both type
   );
   for (
     const bad of [
+      ...Array.from(
+        "&;'$`%",
+        (char) => ({ destPath: args.destPath.replace(" ", () => char) }),
+      ),
       { localPath: "relative.vhdx" },
       { localPath: "/a.iso" },
       { destPath: "C:\\..\\b.vhdx" },
@@ -55,6 +59,7 @@ Deno.test("scp pins SSH options, host, port and a single Windows path", () => {
   const argv = scpArgs(globalArgs, args.localPath, args.destPath);
   assertEquals(argv, [
     ...sshArgs(globalArgs, "").slice(0, -5),
+    "-s",
     "-P",
     "2222",
     "--",
@@ -79,6 +84,8 @@ async function exercise(
 ) {
   const path = await Deno.makeTempFile({ suffix: ".vhdx" });
   const real = Deno.Command;
+  const timeout = AbortSignal.timeout;
+  const deadline = new AbortController();
   const calls: string[] = [];
   const scripts: string[] = [];
   const records: unknown[] = [];
@@ -90,6 +97,10 @@ async function exercise(
       calls.push(this.cmd);
       const reply = replies.shift();
       if (this.cmd === "scp" && reply === "cancel") controller.abort();
+      if (reply === "timeout") {
+        deadline.abort(new DOMException("timeout", "TimeoutError"));
+      }
+      if (calls.length === 4) assert(!this.options.signal?.aborted);
       const success = typeof reply === "object";
       return {
         status: Promise.resolve({ success, code: success ? 0 : 1 }),
@@ -107,6 +118,8 @@ async function exercise(
   try {
     await Deno.writeTextFile(path, source);
     if (source === "link") await Deno.symlink(path, path + ".vhdx");
+    AbortSignal.timeout = (ms) =>
+      ms === 1800000 ? deadline.signal : timeout.call(AbortSignal, ms);
     Deno.Command = FakeCommand as unknown as typeof Deno.Command;
     const run = () =>
       model.methods.uploadImage.execute(
@@ -153,6 +166,7 @@ async function exercise(
     assertEquals(replies, []);
     return { calls, scripts };
   } finally {
+    AbortSignal.timeout = timeout;
     Deno.Command = real;
     if (source === "link") await Deno.remove(path + ".vhdx");
     await Deno.remove(path);
@@ -170,6 +184,8 @@ for (
   const reason of [
     "destination-exists",
     "partial-exists",
+    "partial-create-failed",
+    "reparse-path",
     "folder-missing",
     "outside-root",
     "attached",
@@ -201,7 +217,7 @@ for (
 ) {
   Deno.test("upload cleans up after " + reason, async () => {
     const { calls } = await exercise(
-      [reserved, {}, reason, { gone: true }],
+      [reserved, {}, reason, { gone: true, inPlace: false }],
       "upload-" + reason,
     );
     assertEquals(calls, ["ssh", "scp", "ssh", "ssh"]);
@@ -209,10 +225,58 @@ for (
 }
 Deno.test("scp failure and cancellation report the cleanup result", async () => {
   await exercise(
-    [reserved, "failed", { gone: false }],
+    [reserved, "failed", { gone: false, inPlace: false }],
     "scp failed",
     "abc",
     false,
   );
-  await exercise([reserved, "cancel", { gone: true }], "cancelled");
+  await exercise(
+    [reserved, "cancel", { gone: true, inPlace: false }],
+    "cancelled",
+  );
+});
+
+for (const failure of ["lost reply", "timeout"]) {
+  Deno.test("upload records a confirmed rename after " + failure, async () => {
+    const { calls, scripts } = await exercise([reserved, {}, failure, {
+      gone: true,
+      inPlace: true,
+    }]);
+    assertEquals(calls, ["ssh", "scp", "ssh", "ssh"]);
+    assertStringIncludes(
+      scripts[2],
+      "Test-SameText (Get-FileIdentity $dest) $Data.fileId",
+    );
+    assertStringIncludes(scripts[2], reserved.fileId);
+  });
+}
+Deno.test("a missing partial alone does not confirm a rename", async () => {
+  await exercise(
+    [reserved, {}, "lost reply", { gone: true, inPlace: false }],
+    "destination not confirmed",
+  );
+});
+
+Deno.test("upload guidance covers Linux images and manual cleanup", async () => {
+  for (const page of ["README.md", "README-vm.md"]) {
+    const text = await Deno.readTextFile(new URL(page, import.meta.url));
+    assertStringIncludes(
+      text.replace(/\s+/g, " "),
+      "`uploadImage` in `@jpisgeek/hyperv/image`",
+    );
+  }
+  const image =
+    (await Deno.readTextFile(new URL("README-image.md", import.meta.url)))
+      .replace(/\s+/g, " ");
+  assertStringIncludes(image, "upload-reparse-path");
+  assertStringIncludes(image, "blocks retries and `deleteDisk` cannot remove");
+  assertStringIncludes(image, "Delete the leftover file by hand on the host");
+});
+
+Deno.test("the scp command has a documented quality exception", async () => {
+  const source = await Deno.readTextFile(new URL("image.ts", import.meta.url));
+  assert(
+    /\/\/ swamp-quality-ignore deno-command: .+\n\s*const child = new Deno\.Command\("scp"/
+      .test(source),
+  );
 });

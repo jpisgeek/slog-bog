@@ -28,7 +28,7 @@ One page for each type: its arguments, methods and the data it writes.
 | [`@jpisgeek/hyperv`](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README-hyperv.md)          | All 21 methods in one type. It still works; use the four types below for new setups.                                          |
 | [`@jpisgeek/hyperv/host`](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README-host.md)       | The host: discover (VMs, switches, disks, free memory and space), GPU state, restart, wait for a stable boot.                 |
 | [`@jpisgeek/hyperv/vm`](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README-vm.md)           | Virtual machines: create (bare, Windows, Linux), start, stop, CPU and memory, checkpoints, delete, readiness, guest commands. |
-| [`@jpisgeek/hyperv/image`](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README-image.md)     | Disk images: build a Windows image, delete one disk.                                                                          |
+| [`@jpisgeek/hyperv/image`](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README-image.md)     | Disk images: upload a VHDX, build a Windows image, delete one disk.                                                           |
 | [`@jpisgeek/hyperv/updates`](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README-updates.md) | Windows updates on the host: scan and install. The windows-updates report reads them.                                         |
 
 ## Example
@@ -56,6 +56,9 @@ addressFrom: kvp-or-neighbor`, and
 `restartHost` now refuses while VM or image work runs. These have unit tests
 with a fake host only. Details are on each type's page; the old type's page has
 the full change history.
+
+**Linux images.** Use `uploadImage` in `@jpisgeek/hyperv/image` to put the
+`.vhdx` on the host before you run `provisionLinux`.
 
 **Which type to use.** For a new setup, make one definition for each type you
 need, with the same global arguments (host, user, port, timeoutSec). Each

@@ -1207,11 +1207,17 @@ Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv
     empty,
     empty,
   ]);
-  await run(c, withAdapters(Array(8).fill(nic)));
+  for (const count of [12, 64]) {
+    const result = await run(c, withAdapters(Array(count).fill(nic)));
+    assertEquals(
+      ((result.written[1] as Json).adapters as unknown[]).length,
+      count,
+    );
+  }
   for (
     const bad of [
       undefined,
-      Array(9).fill(nic),
+      Array(65).fill(nic),
       [{ ...nic, MacAddress: "bad" }],
       [{ ...nic, SwitchName: undefined }],
       [{ ...nic, IPAddresses: undefined }],

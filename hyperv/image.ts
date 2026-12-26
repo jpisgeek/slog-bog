@@ -288,7 +288,10 @@ export const UploadImageArgsSchema = z.object({
   localPath: z.string().startsWith("/").regex(/\.vhdx$/i).refine((p) =>
     !p.includes(String.fromCharCode(0))
   ),
-  destPath: VhdxPath,
+  destPath: VhdxPath.refine(
+    (path) => !/[&;'$`%]/.test(path),
+    "unsupported upload path character",
+  ),
   sha256: Digest,
   timeoutSec: z.number().int().min(60).max(3600).default(1800),
 });
@@ -312,7 +315,7 @@ $folder = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $dir).ProviderPath)
 $inside = $false
 # Compare whole ancestors and refuse junctions and symbolic links.
 for ($cur = $folder; $cur; $cur = [IO.Path]::GetDirectoryName($cur)) {
-  if ((Get-Item -LiteralPath $cur -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'hyperv-upload:outside-root' }
+  if ((Get-Item -LiteralPath $cur -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'hyperv-upload:reparse-path' }
   if (Test-SameName ($cur.TrimEnd('\')) $root) { $inside = $true }
 }
 if (-not $inside) { throw 'hyperv-upload:outside-root' }
@@ -333,7 +336,12 @@ if (Test-Present $partial) { throw 'hyperv-upload:partial-exists' }
 $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($folder))
 if ($volume.AvailableFreeSpace -lt ([long]$Data.sizeBytes + 1GB)) { throw 'hyperv-upload:space' }
 try { $file = [IO.File]::Open($partial, [IO.FileMode]::CreateNew) }
-catch { throw 'hyperv-upload:partial-exists' }
+catch {
+  # Win32 ERROR_FILE_EXISTS or ERROR_ALREADY_EXISTS.
+  $code = $_.Exception.GetBaseException().HResult -band 65535
+  if ($code.Equals(80) -or $code.Equals(183)) { throw 'hyperv-upload:partial-exists' }
+  throw 'hyperv-upload:partial-create-failed'
+}
 $file.Dispose()
 @{ fileId = Get-FileIdentity $partial } | ConvertTo-Json -Compress
 `,
@@ -357,11 +365,24 @@ catch { throw 'hyperv-upload:rename-failed' }
 
 const CleanUpload = withHostWork(
   UploadFolder + String.raw`
-if (Test-Present $partial) {
+try {
+  if (Test-Present $partial) {
 ` + CheckPartial + String.raw`
-  Remove-Item -LiteralPath $partial -Force
+    Remove-Item -LiteralPath $partial -Force
+  }
+} catch {
+  # Finish can rename the partial between the existence check and removal.
+  if (-not $Data.finishing -or (Test-Present $partial)) { throw }
 }
-@{ gone = -not (Test-Present $partial) } | ConvertTo-Json -Compress
+$gone = -not (Test-Present $partial)
+$inPlace = $false
+# A successful rename keeps the reserved file identity.
+if ($Data.finishing -and $gone -and (Test-Present $dest)) {
+  $target = Get-Item -LiteralPath $dest -Force
+  $inPlace = -not ($target.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+    (Test-SameText (Get-FileIdentity $dest) $Data.fileId)
+}
+@{ gone = $gone; inPlace = $inPlace } | ConvertTo-Json -Compress
 `,
 );
 
@@ -423,10 +444,12 @@ export async function uploadImage(
     await call(ReserveUpload, data),
     "upload reservation",
   );
+  let finishing = false;
   try {
     let success = false;
     try {
       signal.throwIfAborted();
+      // swamp-quality-ignore deno-command: scp transfers the image over SFTP with fixed options from scpArgs and no shell
       const child = new Deno.Command("scp", {
         args: scpArgs(g, localPath, destPath),
         signal,
@@ -440,29 +463,31 @@ export async function uploadImage(
     }
     if (signal.aborted) throw new Error("upload cancelled or timed out");
     if (!success) throw new Error("upload scp failed");
+    finishing = true;
     parseRow(
       z.object({ done: z.literal(true) }).strict(),
       await call(FinishUpload, { ...data, fileId }),
       "upload result",
     );
   } catch (error) {
-    let gone = false;
+    let cleanup;
     try {
-      gone = parseRow(
-        z.object({ gone: z.boolean() }).strict(),
+      cleanup = parseRow(
+        z.object({ gone: z.boolean(), inPlace: z.boolean() }).strict(),
         await call(
           CleanUpload,
-          { destPath, fileId },
+          { destPath, fileId, finishing },
           AbortSignal.timeout(30000),
         ),
         "upload cleanup",
-      ).gone;
+      );
     } catch { /* A failed cleanup check cannot confirm removal. */ }
-    throw new Error(
-      `${error instanceof Error ? error.message : "upload failed"}; partial ${
-        gone ? "gone" : "not confirmed gone"
-      }`,
-    );
+    if (!finishing || !cleanup?.gone || !cleanup.inPlace) {
+      const reason = error instanceof Error ? error.message : "upload failed";
+      const partial = cleanup?.gone ? "gone" : "not confirmed gone";
+      const destination = finishing ? "; destination not confirmed" : "";
+      throw new Error(`${reason}; partial ${partial}${destination}`);
+    }
   }
   const record = UploadSchema.parse({
     ...data,

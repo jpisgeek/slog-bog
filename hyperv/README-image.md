@@ -61,9 +61,15 @@ Remove one unattached disk after exact confirmation.
 ## Notes
 
 **Upload.** `uploadImage` checks SHA-256 locally and on the host. Use OpenSSH
-scp with SFTP and an existing folder under VirtualMachinePath. Keep both folders
+8.7 or later with SFTP and an existing folder under VirtualMachinePath. The path
+cannot pass through a mounted folder, junction or symbolic link
+(`upload-reparse-path`). Avoid ampersands, semicolons, single quotes, dollar
+signs, backticks and percent signs in the destination path. Keep both folders
 stable during transfer. Host work covers the checks and rename. A restart can
-interrupt scp. Check for a leftover `.partial` after a lost connection.
+interrupt scp. Check for a leftover `.partial` after a lost connection. It
+blocks retries and `deleteDisk` cannot remove it. Confirm that the upload has
+stopped and the file belongs to it. Delete the leftover file by hand on the host
+before retrying.
 
 **Host work.** `buildWindowsImage` and `deleteDisk` hold a slot in a host-wide
 count while they run, so `restartHost` (in `@jpisgeek/hyperv/host`) refuses

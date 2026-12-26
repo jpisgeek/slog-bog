@@ -52,7 +52,7 @@ export const VmSchema = z.object({
       switchName: SafeName.nullable(),
       ipv4: z.array(z.ipv4()),
     }).strict(),
-  ).max(8).optional(),
+  ).max(64).optional(),
   /** Resolved name, e.g. Running / Off / Paused -- never the raw enum number. */
   state: z.string(),
   cpuCount: z.number().int().nullable(),

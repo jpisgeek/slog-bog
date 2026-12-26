@@ -234,10 +234,11 @@ Swamp keeps it for only seven days.
 that gives the guest its user and SSH key. `createVm` can also start from a
 Linux disk image, with `secureBootTemplate:
 MicrosoftUEFICertificateAuthority`,
-but then the image must already hold its user, SSH key and network settings.
-This model does not upload an image or attach a DVD: copy the `.vhdx` to the
-host first (a `qcow2` cloud image converts with
-`qemu-img convert -O vhdx -o subformat=dynamic`).
+but then the image must already hold its user, SSH key and network settings. Use
+`uploadImage` in `@jpisgeek/hyperv/image` to put the `.vhdx` on the host first.
+Convert a `qcow2` cloud image with
+`qemu-img convert -O vhdx -o subformat=dynamic`. This model does not attach a
+DVD.
 
 **Guest address of a Linux VM.** `waitReady` reads the address from the guest's
 Hyper-V data exchange (KVP) daemon. Ubuntu cloud images do not run it by

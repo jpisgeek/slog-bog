@@ -159,6 +159,7 @@ export function scpArgs(
   const path = VhdxPath.parse(destPath).replaceAll("\\", "/");
   return [
     ...connectionOptions(g),
+    "-s", // Force SFTP even when scp defaults to the remote shell.
     "-P",
     String(g.port),
     "--",
@@ -639,6 +640,8 @@ export const HOST_REFUSALS = ["work-full", "restart-running"] as const;
 export const UPLOAD_REFUSALS = [
   "destination-exists",
   "partial-exists",
+  "partial-create-failed",
+  "reparse-path",
   "folder-missing",
   "outside-root",
   "attached",

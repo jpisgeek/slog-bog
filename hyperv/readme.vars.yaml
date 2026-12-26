@@ -30,6 +30,9 @@ caveats: |
   image work runs. These have unit tests with a fake host only. Details are on
   each type's page; the old type's page has the full change history.
 
+  **Linux images.** Use `uploadImage` in `@jpisgeek/hyperv/image` to put
+  the `.vhdx` on the host before you run `provisionLinux`.
+
   **Which type to use.** For a new setup, make one definition for each type
   you need, with the same global arguments (host, user, port, timeoutSec). Each
   definition is its own Swamp instance with its own lock, so a long
@@ -361,7 +364,7 @@ typeSummaries:
   "@jpisgeek/hyperv/vm": >-
     Virtual machines: create (bare, Windows, Linux), start, stop, CPU and memory, checkpoints, delete, readiness, guest commands.
   "@jpisgeek/hyperv/image": >-
-    Disk images: build a Windows image, delete one disk.
+    Disk images: upload a VHDX, build a Windows image, delete one disk.
   "@jpisgeek/hyperv/updates": >-
     Windows updates on the host: scan and install. The windows-updates report reads them.
 typeCaveats:
@@ -685,9 +688,10 @@ typeCaveats:
     seed that gives the guest its user and SSH key. `createVm` can also start
     from a Linux disk image, with `secureBootTemplate:
     MicrosoftUEFICertificateAuthority`, but then the image must already hold
-    its user, SSH key and network settings. This model does not upload an
-    image or attach a DVD: copy the `.vhdx` to the host first (a `qcow2` cloud
-    image converts with `qemu-img convert -O vhdx -o subformat=dynamic`).
+    its user, SSH key and network settings. Use `uploadImage` in
+    `@jpisgeek/hyperv/image` to put the `.vhdx` on the host first. Convert a
+    `qcow2` cloud image with `qemu-img convert -O vhdx -o subformat=dynamic`.
+    This model does not attach a DVD.
 
     **Guest address of a Linux VM.** `waitReady` reads the address from the
     guest's Hyper-V data exchange (KVP) daemon. Ubuntu cloud images do not run
@@ -744,9 +748,9 @@ typeCaveats:
     `@jpisgeek/hyperv/updates`; the restart and the wait for a stable boot are
     here. See that type's page for the whole update procedure.
 
-    **Network adapters.** `discover` records up to eight adapters per VM.
+    **Network adapters.** `discover` records up to 64 adapters per VM.
     Each entry has a MAC address, switch name and the IPv4 addresses Hyper-V
-    reports, excluding link-local addresses. More than eight fails discovery.
+    reports, excluding link-local addresses.
 
     **discover** also records each VM's `id` and `diskPaths` (the files its
     drives are attached to now; on a checkpointed VM these are the `.avhdx`
@@ -754,10 +758,15 @@ typeCaveats:
     the VM path is not on a local drive letter).
   "@jpisgeek/hyperv/image": |
     **Upload.** `uploadImage` checks SHA-256 locally and on the host. Use
-    OpenSSH scp with SFTP and an existing folder under VirtualMachinePath.
+    OpenSSH 8.7 or later with SFTP and an existing folder under VirtualMachinePath.
+    The path cannot pass through a mounted folder, junction or symbolic link
+    (`upload-reparse-path`). Avoid ampersands, semicolons, single quotes,
+    dollar signs, backticks and percent signs in the destination path.
     Keep both folders stable during transfer. Host work covers the checks
     and rename. A restart can interrupt scp. Check for a leftover `.partial`
-    after a lost connection.
+    after a lost connection. It blocks retries and `deleteDisk` cannot remove
+    it. Confirm that the upload has stopped and the file belongs to it.
+    Delete the leftover file by hand on the host before retrying.
 
     **Host work.** `buildWindowsImage` and `deleteDisk` hold a slot in a
     host-wide count while they run, so `restartHost` (in `@jpisgeek/hyperv/host`)
