@@ -241,6 +241,8 @@ Get-HostState | ConvertTo-Json -Depth 4 -Compress
 /** The host-wide names of the work count and the restart gate. */
 export const HOST_WORK_NAME = "Global\\swamp-hyperv-work";
 export const RESTART_GATE_NAME = "Global\\swamp-hyperv-restart";
+/** The volatile key restartHost sets before it asks Windows to restart. */
+export const RESTART_MARKER_KEY = "SOFTWARE\\swamp-hyperv-restart-requested";
 /** Slots in the work count: more parallel VM and image work than any run needs. */
 export const HOST_WORK_SLOTS = 64;
 
@@ -264,18 +266,28 @@ export const HOST_WORK_SLOTS = 64;
 export const HOST_WORK = String.raw`
 $hostWorkName = '` + HOST_WORK_NAME + String.raw`'
 $restartGateName = '` + RESTART_GATE_NAME + String.raw`'
+$restartMarkerKey = '` + RESTART_MARKER_KEY + String.raw`'
 function Enter-HostWork {
   $count = New-Object System.Threading.Semaphore(` + HOST_WORK_SLOTS + ", " +
   HOST_WORK_SLOTS + String.raw`, $hostWorkName)
   if (-not $count.WaitOne(0)) { $count.Dispose(); throw "hyperv-host:work-full" }
-  $gate = New-Object System.Threading.Mutex($false, $restartGateName)
-  $free = $false
-  try { $free = $gate.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $free = $true }
-  if (-not $free) {
-    [void]$count.Release()
+  # From here every way out but success gives the slot back.
+  $gate = $null
+  $gateHeld = $false
+  try {
+    $gate = New-Object System.Threading.Mutex($false, $restartGateName)
+    try { $gateHeld = $gate.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $gateHeld = $true }
+    if (-not $gateHeld) { throw "hyperv-host:restart-running" }
+    # The gate ends with restartHost's session, but Windows shuts down about
+    # 20 seconds later: the volatile marker that restartHost sets before it
+    # asks for the restart lasts until the reboot, so work refuses on it too.
+    if (Test-Path -LiteralPath ('HKLM:\' + $restartMarkerKey)) { throw "hyperv-host:restart-running" }
+  } catch {
+    if ($gateHeld) { try { $gate.ReleaseMutex() } catch { <# Windows frees the gate when this session ends #> } }
+    if ($gate) { $gate.Dispose() }
+    try { [void]$count.Release() } catch { <# restartHost refuses while the slot stays taken #> }
     $count.Dispose()
-    $gate.Dispose()
-    throw "hyperv-host:restart-running"
+    throw
   }
   $gate.ReleaseMutex()
   $gate.Dispose()

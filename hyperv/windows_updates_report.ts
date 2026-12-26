@@ -141,6 +141,11 @@ export type RunFacts = {
   /** The last restart step ran after the install step. */
   restartAfterInstall: boolean;
   /**
+   * Split types only: more than one host instance restarted in the run, so
+   * none of their restart and wait steps can be tied to this host.
+   */
+  hostsAmbiguous?: boolean;
+  /**
    * Restart records (every restart step) and wait records (every successful
    * wait step) that were missing or unreadable. The verdict reads the last
    * of each; every one of them must still be readable.
@@ -203,6 +208,9 @@ export function judgeClean(
   const why: string[] = [];
   if (i.installs === 0) why.push("no install ran");
   if (i.installs > 1) why.push("more than one install ran on this host");
+  if (i.hostsAmbiguous) {
+    why.push("more than one Hyper-V host instance restarted in this run");
+  }
   if (i.installs > 0 && !i.installOk) why.push("the install step failed");
   const inst = i.install;
   if (i.installs > 0 && inst === null) {
@@ -572,6 +580,7 @@ export const report = {
       restartOk: restartSteps.length > 0 && restartSteps.every(ok),
       waitRan: waitSteps.length > 0,
       waitOk: waitSteps.length > 0 && waitSteps.every(ok),
+      hostsAmbiguous,
       restartAfterInstall: installAt >= 0 &&
         mine.findLastIndex((s) => s.methodName === "restartHost") > installAt,
       unreadableRecords: 0,

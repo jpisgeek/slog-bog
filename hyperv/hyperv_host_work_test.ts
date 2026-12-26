@@ -20,7 +20,9 @@ import {
   HOST_WORK,
   HOST_WORK_SLOTS,
   RESTART_GATE,
+  RESTART_MARKER_KEY,
   unwrapHostWork,
+  UPDATE_FUNCTIONS,
   withHostWork,
 } from "./_lib/host_state.ts";
 import { classifyRemote } from "./_lib/transport.ts";
@@ -95,17 +97,19 @@ Deno.test("work takes its slot first, then checks the gate, and gives the slot b
     HOST_WORK.indexOf("function Exit-HostWork"),
   );
   const slot = enter.indexOf("$count.WaitOne(0)");
-  const gate = enter.indexOf("$gate.WaitOne(0)");
+  const gate = enter.indexOf("$gateHeld = $gate.WaitOne(0)");
   assert(slot > 0 && gate > slot, "the slot must be taken before the gate");
   assertStringIncludes(
     enter,
     `New-Object System.Threading.Semaphore(${HOST_WORK_SLOTS}, ${HOST_WORK_SLOTS}, $hostWorkName)`,
   );
-  const refusal = enter.slice(enter.indexOf("if (-not $free)"));
-  assert(
-    refusal.indexOf("[void]$count.Release()") <
-      refusal.indexOf('throw "hyperv-host:restart-running"'),
+  // A refusal throws inside the try; its catch gives the slot back.
+  assertStringIncludes(
+    enter,
+    'if (-not $gateHeld) { throw "hyperv-host:restart-running" }',
   );
+  const handler = enter.slice(enter.indexOf("  } catch {\n    if ($gateHeld)"));
+  assertStringIncludes(handler, "[void]$count.Release()");
   assertStringIncludes(enter, 'throw "hyperv-host:work-full"');
 });
 
@@ -165,4 +169,46 @@ Deno.test("the new refusals are classified, never echoed", () => {
     "restart-running",
   );
   assertEquals(classifyRemote("hyperv-host:other"), "unclassified");
+});
+
+// --- wave 2 r1 findings ------------------------------------------------------
+
+Deno.test("work refuses during the shutdown delay: the restart marker outlives the gate", () => {
+  const enter = HOST_WORK.slice(
+    HOST_WORK.indexOf("function Enter-HostWork"),
+    HOST_WORK.indexOf("function Exit-HostWork"),
+  );
+  const gate = enter.indexOf("$gateHeld = $gate.WaitOne(0)");
+  const marker = enter.indexOf(
+    "if (Test-Path -LiteralPath ('HKLM:\\' + $restartMarkerKey)) { throw \"hyperv-host:restart-running\" }",
+  );
+  assert(
+    gate > 0 && marker > gate,
+    "the marker is checked while the gate is held",
+  );
+  // The same key restartHost writes before it asks for the restart.
+  assertStringIncludes(
+    UPDATE_FUNCTIONS,
+    `$restartMarker = '${RESTART_MARKER_KEY}'`,
+  );
+  assertStringIncludes(
+    HOST_WORK,
+    `$restartMarkerKey = '${RESTART_MARKER_KEY}'`,
+  );
+});
+
+Deno.test("every failed entry gives the slot back, also when the gate throws", () => {
+  const enter = HOST_WORK.slice(
+    HOST_WORK.indexOf("function Enter-HostWork"),
+    HOST_WORK.indexOf("function Exit-HostWork"),
+  );
+  const slot = enter.indexOf("$count.WaitOne(0)");
+  const tryAt = enter.indexOf(
+    "  try {\n    $gate = New-Object System.Threading.Mutex",
+  );
+  assert(slot > 0 && tryAt > slot, "gate construction is inside the try");
+  const handler = enter.slice(enter.indexOf("  } catch {\n    if ($gateHeld)"));
+  assertStringIncludes(handler, "[void]$count.Release()");
+  assertStringIncludes(handler, "$gate.ReleaseMutex()");
+  assertStringIncludes(handler, "    throw\n  }");
 });

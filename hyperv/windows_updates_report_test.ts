@@ -1174,3 +1174,29 @@ Deno.test("split types: an old-type run ignores host-type steps, as before", asy
   assertEquals(j.clean, false);
   assertEquals(j.ambiguous, false);
 });
+
+Deno.test("split types: an ambiguous run is never clean, also without a needed restart", async () => {
+  const out = await run([
+    as(
+      step("updatesInstall", "updateInstall", {
+        ...ONE,
+        rebootRequired: false,
+        restartPending: false,
+      }),
+      U,
+      "u1",
+    ),
+    as(step("restartHost", "hostRestart", SPLIT_RESTART), H, "h1"),
+    as(step("restartHost", "hostRestart", SPLIT_RESTART), H, "h2"),
+    as(step("updatesScan", "updateScan", scan([], "26100.2")), U, "u1"),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const j = out.json as any;
+  assertEquals(j.ambiguous, true);
+  assertEquals(j.clean, false);
+  assert(
+    j.reasons.includes(
+      "more than one Hyper-V host instance restarted in this run",
+    ),
+  );
+});
