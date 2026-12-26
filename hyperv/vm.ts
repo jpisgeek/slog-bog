@@ -1053,8 +1053,14 @@ export const SetMemoryArgs = ConfirmVmArgs.extend({
 export const SetNetworkAdapterArgs = ConfirmVmArgs.extend({
   macAddress: z.string().regex(/^[0-9A-Fa-f]{12}$/).refine((v) =>
     v !== "000000000000"
+  ).describe(
+    "The adapter, by its MAC address as discover shows it: 12 hex digits, " +
+      "no separators, not all zero.",
   ),
-  macAddressSpoofing: z.boolean(),
+  macAddressSpoofing: z.boolean().describe(
+    "true lets the guest send frames with other source MAC addresses " +
+      "(removes a network protection); false turns it off again.",
+  ),
 }).refine((v) => v.vmName === v.confirmName, {
   message: "confirmName must match vmName exactly",
   path: ["confirmName"],
@@ -1079,6 +1085,8 @@ function Get-OneAdapter {
 $nic = Get-OneAdapter
 $wanted = if ($Data.macAddressSpoofing) { 'On' } else { 'Off' }
 Set-VMNetworkAdapter -VMNetworkAdapter $nic -MacAddressSpoofing $wanted
+# Read back through a fresh VM object, not a cached adapter.
+$vm = Get-VM -Id $vm.Id
 $nic = Get-OneAdapter
 $current = $nic.MacAddressSpoofing.ToString()
 if (-not (Test-SameText $current $wanted)) { throw 'MAC spoofing read-back differs' }
@@ -2974,7 +2982,7 @@ export const VM_METHODS = {
   },
   setNetworkAdapter: {
     description:
-      "Set MAC address spoofing on one adapter by MAC address, even while the VM runs. Read the setting back.",
+      "Set MAC address spoofing on one adapter by MAC address, even while the VM runs. Read the setting back. Spoofing removes a network protection: enable it only for a trusted guest that needs it, for example one that runs its own VMs on the same network.",
     arguments: SetNetworkAdapterArgs,
     execute: logged("setNetworkAdapter", setNetworkAdapter),
   },

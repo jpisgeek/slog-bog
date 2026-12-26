@@ -24,9 +24,10 @@ caveats: |
   unchanged. New in this version: `provisionLinux` (a Linux VM from a disk
   image with a cloud-init seed disk, a required Secure Boot choice and
   optional nested virtualization), `resizeDisk`, `uploadImage`,
-  `consoleThumbnail`, `setProcessor`, `setMemory`, a read-only
-  `gpuState`, more fields in `discover` (VM ID, disk paths, nesting, Secure
-  Boot, free memory and free space of the VM volume), `waitReady
+  `consoleThumbnail`, `setProcessor`, `setMemory`, `setNetworkAdapter`
+  (MAC address spoofing), a read-only `gpuState`, more fields in `discover`
+  (VM ID, disk paths, network adapters with MAC, spoofing and VLAN, nesting,
+  Secure Boot, free memory and free space of the VM volume), `waitReady
   addressFrom: kvp-or-neighbor`, and `restartHost` now refuses while VM or
   image work runs. These have unit tests with a fake host only. Details are on
   each type's page; the old type's page has the full change history.
@@ -363,7 +364,7 @@ typeSummaries:
   "@jpisgeek/hyperv/host": >-
     The host: discover (VMs, switches, disks, free memory and space), GPU state, restart, wait for a stable boot.
   "@jpisgeek/hyperv/vm": >-
-    Virtual machines: create (bare, Windows, Linux), start, stop, CPU and memory, checkpoints, delete, readiness, guest commands.
+    Virtual machines: create (bare, Windows, Linux), start, stop, CPU and memory, disk growth, network adapter settings, checkpoints, delete, readiness, console picture, guest commands.
   "@jpisgeek/hyperv/image": >-
     Disk images: upload a VHDX, build a Windows image, delete one disk.
   "@jpisgeek/hyperv/updates": >-
@@ -689,7 +690,12 @@ typeCaveats:
     while the VM runs, call `setNetworkAdapter` with the exact VM name in
     `vmName` and `confirmName`, one unique 12-digit hexadecimal `macAddress`
     from `discover`, and `macAddressSpoofing` set to true or false.
-    The method reads the setting back and writes `networkAdapter`.
+    The method reads the setting back and writes `networkAdapter`. Spoofing
+    removes a network protection: enable it only for a guest you trust that
+    needs it, for example a nested-virtualization guest whose own VMs sit
+    directly on the network. A failure or a lost reply can leave the setting
+    changed with no record written: run `discover` (it records each
+    adapter's `macAddressSpoofing`) or repeat the call.
 
 
     **Grow a disk.** Stop the VM and remove checkpoints before you use

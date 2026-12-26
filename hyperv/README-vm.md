@@ -148,14 +148,16 @@ dynamic memory.
 #### `setNetworkAdapter`
 
 Set MAC address spoofing on one adapter by MAC address, even while the VM runs.
-Read the setting back.
+Read the setting back. Spoofing removes a network protection: enable it only for
+a trusted guest that needs it, for example one that runs its own VMs on the same
+network.
 
-| argument             | type    | required | default | description                            |
-| -------------------- | ------- | -------- | ------- | -------------------------------------- |
-| `vmName`             | string  | yes      |         | Name of the target virtual machine.    |
-| `confirmName`        | string  | yes      |         | Repeat vmName exactly, including case. |
-| `macAddress`         | string  | yes      |         |                                        |
-| `macAddressSpoofing` | boolean | yes      |         |                                        |
+| argument             | type    | required | default | description                                                                                                               |
+| -------------------- | ------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `vmName`             | string  | yes      |         | Name of the target virtual machine.                                                                                       |
+| `confirmName`        | string  | yes      |         | Repeat vmName exactly, including case.                                                                                    |
+| `macAddress`         | string  | yes      |         | The adapter, by its MAC address as discover shows it: 12 hex digits, no separators, not all zero.                         |
+| `macAddressSpoofing` | boolean | yes      |         | true lets the guest send frames with other source MAC addresses (removes a network protection); false turns it off again. |
 
 #### `resizeDisk`
 
@@ -260,7 +262,11 @@ send frames with other source MAC addresses. To change it while the VM runs,
 call `setNetworkAdapter` with the exact VM name in `vmName` and `confirmName`,
 one unique 12-digit hexadecimal `macAddress` from `discover`, and
 `macAddressSpoofing` set to true or false. The method reads the setting back and
-writes `networkAdapter`.
+writes `networkAdapter`. Spoofing removes a network protection: enable it only
+for a guest you trust that needs it, for example a nested-virtualization guest
+whose own VMs sit directly on the network. A failure or a lost reply can leave
+the setting changed with no record written: run `discover` (it records each
+adapter's `macAddressSpoofing`) or repeat the call.
 
 **Grow a disk.** Stop the VM and remove checkpoints before you use `resizeDisk`.
 Set `sizeGb` to the new total size in GiB. Repeat the exact VM name in
