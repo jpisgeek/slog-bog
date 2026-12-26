@@ -34,6 +34,7 @@
 """
 import datetime
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -354,6 +355,19 @@ INPUT_LINE = re.compile("|".join((
     r"- Not verified\.")))
 
 
+# One review from before the fixed text existed, by file name and full SHA-256.
+# Gate 6 of hyperv 2026.12.26.1 got a prompt that was cut ("175070 tokens
+# truncated"). Its only finding is the cut input, and each dimension of its report
+# says "input truncated; cannot ...", so it judges no code. Its "Data written"
+# section has free text, so the rule above cannot accept it. claude-studio read it
+# and allowed this one exception on 2026-12-26. Do not add others: a review
+# made now has the fixed text or it is a real FAIL.
+INCOMPLETE_BEFORE_FIXED_TEXT = {
+    "6c692136d5dd06ea5f72b990c9c9b25cd0052a7f31867b7583d31c13871e4333.md":
+        "8092a78b249c0e026331f4fe56b6c9314657cffe9c49b85bd87cf447835db234",
+}
+
+
 def report_key(text):
     """A report as (extension, version, dimensions), or None if it cannot be read."""
     try:
@@ -371,8 +385,11 @@ def last_report(text):
 
 def incomplete(verdict):
     """True only when the review says that its input was incomplete, and no more."""
-    with open(verdict, encoding="utf-8") as f:
-        text = f.read()
+    with open(verdict, "rb") as f:
+        data = f.read()
+    if INCOMPLETE_BEFORE_FIXED_TEXT.get(os.path.basename(verdict)) == hashlib.sha256(data).hexdigest():
+        return True
+    text = data.decode("utf-8")
     if not INCOMPLETE.search(text):
         return False
     rows = findings(verdict)

@@ -88,6 +88,8 @@ its input was cut, and that FAIL then blocked the content for good. Three rules 
   `reviews/<name>/` as `<hash>.incomplete-<time>.md`, never counts as a PASS, and
   the same content can be reviewed again. Every line of it must be
   the fixed text of the review format; else it is a real FAIL, which is never rerun.
+  The one hyperv review above is older than that text. `release-rules.py` names it by
+  file name and SHA-256 as the only exception (claude-studio, 2026-12-26).
 
 ## Why the 2026-12-17 refactor
 

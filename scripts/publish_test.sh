@@ -873,6 +873,25 @@ python3 -c 'import sys; open(sys.argv[1], "w").write("word " * 80000); open(sys.
 fits() { PATH="$work/bin:$PATH" python3 "$root/scripts/release-rules.py" prompt-fits gpt-6-sol "$1" >/dev/null 2>&1; }
 check "400,000 bytes of words fit, 240,000 bytes with no space do not" eval 'fits "$work/plain.txt" && ! fits "$work/dense.txt"'
 
+new_case
+check "the exception for an old review holds for its exact name and bytes only" python3 -B - "$root/scripts/release-rules.py" "$work" <<'PY'
+import hashlib, importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("rules", sys.argv[1])
+rules = importlib.util.module_from_spec(spec); spec.loader.exec_module(rules)
+assert len(rules.INCOMPLETE_BEFORE_FIXED_TEXT) == 1
+row = "| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |"
+text = ("verdict: FAIL (incomplete input)\n\n## Findings\n%s\n\n## Data written by this extension\n- free text\n" % row).encode()
+def says(name, data):
+    path = os.path.join(sys.argv[2], name)
+    open(path, "wb").write(data)
+    return rules.incomplete(path)
+assert not says("old.md", text)
+rules.INCOMPLETE_BEFORE_FIXED_TEXT = {"old.md": hashlib.sha256(text).hexdigest()}
+assert says("old.md", text)
+assert not says("other.md", text)
+assert not says("old.md", text + b"\n")
+PY
+
 # The changes give back each live file exactly.
 new_case
 check "the live changes give back the live file, for each kind of file end" python3 - "$root/scripts/release-rules.py" "$work" <<'PY'
