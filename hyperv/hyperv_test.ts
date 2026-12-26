@@ -425,6 +425,8 @@ Deno.test("parse failures name the field, never the value", () => {
       Status: "OK",
       Generation: "two",
       ProcessorCount: 2,
+      NestedVirtualization: false,
+      SecureBoot: "On",
       MemoryAssigned: 1,
     }, "VM record");
     throw new Error("should have thrown");
@@ -654,6 +656,8 @@ Deno.test("remote names are held to the same rule as caller names", () => {
         Status: "OK",
         Generation: 2,
         ProcessorCount: 1,
+        NestedVirtualization: false,
+        SecureBoot: "On",
         MemoryAssigned: 1,
       }).success,
       false,
@@ -735,6 +739,8 @@ Deno.test("uptime and parent are required, not optional", () => {
         Status: "OK",
         Generation: 2,
         ProcessorCount: 1,
+        NestedVirtualization: false,
+        SecureBoot: "On",
         MemoryAssigned: 1,
       }, "VM record"),
     Error,
@@ -747,6 +753,8 @@ Deno.test("uptime and parent are required, not optional", () => {
     Status: "OK",
     Generation: 2,
     ProcessorCount: 1,
+    NestedVirtualization: false,
+    SecureBoot: "On",
     MemoryAssigned: 1,
     Uptime: null,
   }, "VM record");
@@ -984,6 +992,8 @@ Deno.test("Hyper-V has two generations and no others", () => {
     State: "Running",
     Status: "OK",
     ProcessorCount: 2,
+    NestedVirtualization: false,
+    SecureBoot: "On",
     MemoryAssigned: 1,
     Uptime: null,
   };
@@ -1156,6 +1166,8 @@ Deno.test("measurements must be finite and physically possible", () => {
     Status: "OK",
     Generation: 2,
     ProcessorCount: 1,
+    NestedVirtualization: false,
+    SecureBoot: "On",
     MemoryAssigned: 1,
   };
   // A VM running for a negative amount of time, or 1e308 seconds.
@@ -1238,6 +1250,8 @@ Deno.test("one response cannot flood the datastore", () => {
     Status: "OK",
     Generation: 2,
     ProcessorCount: 1,
+    NestedVirtualization: false,
+    SecureBoot: "On",
     MemoryAssigned: 1,
     Uptime: null,
   };
@@ -1570,6 +1584,8 @@ Deno.test("discover writes nothing when two VMs share a name", async () => {
       Status: "Operating normally",
       Generation: 2,
       ProcessorCount: 2,
+      NestedVirtualization: false,
+      SecureBoot: "On",
       MemoryAssigned: 0,
       Uptime: null,
       State: "Off",
@@ -1818,6 +1834,8 @@ Deno.test("discover stores a state Hyper-V does not define as unrecognised-state
     Status: "Operating normally",
     Generation: 2,
     ProcessorCount: 2,
+    NestedVirtualization: false,
+    SecureBoot: "On",
     MemoryAssigned: 0,
     Uptime: null,
   });

@@ -95,6 +95,9 @@ const ALLOW: [string, string][] = [
   ],
   ["$additional = @{}", "an output hashtable, not a lookup"],
   // numbers, enums, booleans, GUIDs and SIDs
+  ["$vm.Generation -eq 2", "Hyper-V generation is a number"],
+  ["$cpu.Count -ne $Data.cpuCount", "processor counts are integers"],
+  ["$memory.Startup -ne $bytes", "startup memory in bytes, both integers"],
   [
     "$handle.ToInt64() -eq -1 -or $handle -eq [IntPtr]::Zero",
     "handle values (numbers)",

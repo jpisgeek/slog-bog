@@ -398,8 +398,8 @@ const VmSchema = z.object({
   // waitReady with addressFrom kvp-or-neighbor, when the address came from
   // the host's neighbour table.
   addressSource: z.literal("neighbor").optional(),
-  // provisionLinux only: what it set and read back.
-  secureBoot: z.enum(["On", "Off"]).optional(),
+  // Generation 1 has no Secure Boot setting.
+  secureBoot: z.enum(["On", "Off"]).nullable().optional(),
   secureBootTemplate: z.string().nullable().optional(),
   nestedVirtualization: z.boolean().optional(),
   automaticCheckpoints: z.boolean().optional(),
@@ -1625,6 +1625,8 @@ export const PsVmRow = z.object({
   Status: RemoteText(256),
   // Hyper-V has exactly two generations. Anything else is not a VM record.
   Generation: z.union([z.literal(1), z.literal(2)]),
+  NestedVirtualization: z.boolean(),
+  SecureBoot: z.enum(["On", "Off"]).nullable(),
   ProcessorCount: z.number().int().positive().max(4096),
   MemoryAssigned: Measure(0, 1.2e15),
   // A .NET TimeSpan, serialised as an OBJECT carrying TotalSeconds -- not a
@@ -1634,7 +1636,9 @@ export const PsVmRow = z.object({
   // as "uptime unknown" rather than "this response is incomplete", which is
   // the same class of lie as a zeroed memory capacity.
   Uptime: z.object({ TotalSeconds: Measure(0, 3.2e9) }).strict().nullable(),
-}).strict();
+}).strict().refine((v) => (v.Generation === 1) === (v.SecureBoot === null), {
+  message: "Secure Boot must be null only for Generation 1",
+});
 
 export const PsSwitchRow = z.object({
   Name: SafeName,
@@ -1983,7 +1987,17 @@ $h = Get-VMHost | Select-Object Name,LogicalProcessorCount,MemoryCapacity,Virtua
 # keeping an enum table here that drifts the moment Microsoft adds a state.
 # Uptime is a TimeSpan, which serialises with a dozen fields; send only the
 # one the strict schema takes.
-$vms = @(Get-VM | Select-Object Name,Status,Generation,ProcessorCount,MemoryAssigned,@{n='Uptime';e={ if ($null -eq $_.Uptime) { $null } else { [pscustomobject]@{ TotalSeconds = $_.Uptime.TotalSeconds } } }},@{n='State';e={$_.State.ToString()}})
+$vms = @(foreach ($vm in @(Get-VM)) {
+  $cpu = Get-VMProcessor -VM $vm
+  $boot = if ($vm.Generation -eq 2) { (Get-VMFirmware -VM $vm).SecureBoot.ToString() } else { $null }
+  [pscustomobject]@{
+    Name=$vm.Name; Status=$vm.Status; Generation=$vm.Generation
+    ProcessorCount=$vm.ProcessorCount; MemoryAssigned=$vm.MemoryAssigned
+    NestedVirtualization=$cpu.ExposeVirtualizationExtensions; SecureBoot=$boot
+    State=$vm.State.ToString()
+    Uptime=if ($null -ne $vm.Uptime) { [pscustomobject]@{ TotalSeconds=$vm.Uptime.TotalSeconds } } else { $null }
+  }
+})
 $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
 [pscustomobject]@{ host=$h; vms=$vms; switches=$sw } | ConvertTo-Json -Depth 5 -Compress
 `.trim();
@@ -2039,6 +2053,8 @@ $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
           status: v.Status,
           generation: v.Generation,
           cpuCount: v.ProcessorCount,
+          nestedVirtualization: v.NestedVirtualization,
+          secureBoot: v.SecureBoot,
           memoryAssignedBytes: v.MemoryAssigned,
           uptimeSeconds: up ? up.TotalSeconds : null,
         },
@@ -3133,6 +3149,141 @@ const VmResultScript = String.raw`
   parentPath = if ($parentPath) { [string]$parentPath } else { $null }
 } + $additional | ConvertTo-Json -Compress
 `;
+
+const ConfirmVmArgs = VmNameArgs.extend({
+  confirmName: SafeName.describe("Repeat vmName exactly, including case."),
+}).strict();
+
+const SetProcessorArgs = ConfirmVmArgs.extend({
+  cpuCount: z.number().int().min(1).max(64).optional(),
+  nestedVirtualization: z.boolean().optional(),
+}).refine(
+  (v) => v.cpuCount !== undefined || v.nestedVirtualization !== undefined,
+  {
+    message: "Supply cpuCount or nestedVirtualization or both.",
+  },
+);
+
+const SetMemoryArgs = ConfirmVmArgs.extend({
+  memoryGb: z.number().int().min(1).max(256).describe(
+    "Static startup memory in GiB.",
+  ),
+});
+
+const OffVmScript = RESOLVE_ONE_VM_FROM_DATA + String.raw`
+if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
+`;
+
+const StaticMemoryGuard = String.raw`
+$memory = Get-VMMemory -VM $vm
+if ($memory.DynamicMemoryEnabled -isnot [bool] -or $memory.DynamicMemoryEnabled) {
+  throw 'dynamic memory must be off'
+}
+`;
+
+const SettingsResult = String.raw`
+$diskPath = Get-VMHardDiskDrive -VM $vm | Select-Object -First 1 -ExpandProperty Path
+$parentPath = if ($diskPath) { (Get-VHD -Path $diskPath).ParentPath } else { $null }
+$additional.nestedVirtualization = $cpu.ExposeVirtualizationExtensions
+` + VmResultScript;
+
+const SetProcessorScript = OffVmScript + String.raw`
+if ($Data.nestedVirtualization) {
+` + StaticMemoryGuard + String.raw`
+  if (@(Get-VMSnapshot -VM $vm).Count -gt 0) { throw 'VM must have no checkpoints' }
+}
+if ($Data.nestedVirtualization) { Set-VM -VM $vm -AutomaticStopAction ShutDown }
+if ($null -eq $Data.nestedVirtualization) {
+  Set-VMProcessor -VM $vm -Count $Data.cpuCount
+} elseif ($null -eq $Data.cpuCount) {
+  Set-VMProcessor -VM $vm -ExposeVirtualizationExtensions $Data.nestedVirtualization
+} else {
+  Set-VMProcessor -VM $vm -Count $Data.cpuCount -ExposeVirtualizationExtensions $Data.nestedVirtualization
+}
+$vm = Get-VM -Id $vm.Id
+$cpu = Get-VMProcessor -VM $vm
+if ($null -ne $Data.cpuCount -and $cpu.Count -ne $Data.cpuCount) { throw 'CPU count read-back differs' }
+if ($null -ne $Data.nestedVirtualization -and ($cpu.ExposeVirtualizationExtensions -xor $Data.nestedVirtualization)) {
+  throw 'nested virtualization read-back differs'
+}
+if ($Data.nestedVirtualization -and -not (Test-SameText $vm.AutomaticStopAction.ToString() 'ShutDown')) {
+  throw 'automatic stop action read-back differs'
+}
+$additional = @{}
+` + SettingsResult;
+
+const SetMemoryScript = OffVmScript + StaticMemoryGuard + String.raw`
+$bytes = [long]$Data.memoryGb * 1GB
+Set-VMMemory -VM $vm -StartupBytes $bytes -DynamicMemoryEnabled $false
+$vm = Get-VM -Id $vm.Id
+$memory = Get-VMMemory -VM $vm
+if ($memory.DynamicMemoryEnabled -isnot [bool] -or $memory.DynamicMemoryEnabled -or $memory.Startup -ne $bytes) {
+  throw 'static memory read-back differs'
+}
+$cpu = Get-VMProcessor -VM $vm
+$additional = @{ startupBytes = $memory.Startup }
+` + SettingsResult;
+
+const SettingsRecord = VmCreatedRecord.extend({
+  state: z.literal("Off"),
+  nestedVirtualization: z.boolean(),
+});
+
+async function changeSettings(
+  method: string,
+  args: z.infer<typeof ConfirmVmArgs>,
+  script: string,
+  ctx: Ctx,
+) {
+  if (args.vmName !== args.confirmName) {
+    throw new Error("confirmName must match vmName exactly");
+  }
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const raw = await runPowerShell(g, "", ctx.signal, { script, data: args });
+  return { g, reply: oneEnvelope(raw, method) };
+}
+
+async function setProcessor(input: z.infer<typeof SetProcessorArgs>, ctx: Ctx) {
+  const args = SetProcessorArgs.parse(input);
+  const { g, reply } = await changeSettings(
+    "setProcessor",
+    args,
+    SetProcessorScript,
+    ctx,
+  );
+  const record = parseRow(SettingsRecord, reply, "setProcessor reply");
+  if (args.cpuCount !== undefined && record.cpuCount !== args.cpuCount) {
+    throw new Error("CPU count read-back differs");
+  }
+  if (
+    args.nestedVirtualization !== undefined &&
+    record.nestedVirtualization !== args.nestedVirtualization
+  ) {
+    throw new Error("nested virtualization read-back differs");
+  }
+  return await writeProvisionVm(g, args.vmName, record, ctx);
+}
+
+async function setMemory(input: z.infer<typeof SetMemoryArgs>, ctx: Ctx) {
+  const args = SetMemoryArgs.parse(input);
+  const { g, reply } = await changeSettings(
+    "setMemory",
+    args,
+    SetMemoryScript,
+    ctx,
+  );
+  const { startupBytes, ...record } = parseRow(
+    SettingsRecord.extend({
+      startupBytes: z.number().int().positive(),
+    }),
+    reply,
+    "setMemory reply",
+  );
+  if (startupBytes !== args.memoryGb * 2 ** 30) {
+    throw new Error("static memory read-back differs");
+  }
+  return await writeProvisionVm(g, args.vmName, record, ctx);
+}
 
 /**
  * The host request for createVm: a bare VM. Guest setup is refused here as in
@@ -6203,6 +6354,8 @@ export const MUTATING_METHODS = [
   "provisionLinux",
   "guestExec",
   "deleteDisk",
+  "setProcessor",
+  "setMemory",
   "start",
   "stop",
   "checkpoint",
@@ -6534,6 +6687,18 @@ export const model = {
         "virtual switches. Writes one resource each and never mutates.",
       arguments: DiscoverArgsSchema,
       execute: logged("discover", discover),
+    },
+    setProcessor: {
+      description:
+        "Change the CPU count (1 to 64), nested virtualization, or both on an Off VM. Enabling nesting requires static memory and no checkpoints. It sets the automatic stop action to ShutDown.",
+      arguments: SetProcessorArgs,
+      execute: logged("setProcessor", setProcessor),
+    },
+    setMemory: {
+      description:
+        "Set static startup memory (1 to 256 GiB) on an Off VM. Refuse a VM that uses dynamic memory.",
+      arguments: SetMemoryArgs,
+      execute: logged("setMemory", setMemory),
     },
     start: {
       description: "Start a VM. No-op if already running; verifies by " +

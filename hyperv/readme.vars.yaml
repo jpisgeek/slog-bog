@@ -20,6 +20,18 @@ example: |
 caveats: |
   **Change notes (2026.12.26.2).**
 
+  - **Read GPU and VM settings.** `gpuState` reads GPU partitions and
+    assignable devices. `discover` now records `nestedVirtualization` and
+    `secureBoot` for each VM. Secure Boot is null for Generation 1.
+  - **Change an existing VM.** Stop the VM and repeat its exact name in
+    `confirmName`. Use `setProcessor` for the CPU count or nested virtualization.
+    To enable nesting, use static memory and remove all checkpoints first.
+    The method sets the automatic stop action to `ShutDown` before it enables
+    nesting. Disabling nesting leaves the stop action unchanged.
+    Use `setMemory` for static startup memory. It refuses dynamic memory.
+    Both methods read the settings back. A failure can leave a change in
+    place. Check the VM before you retry. The VM record shows assigned memory,
+    which can be zero while the VM is off.
   - **New method `provisionLinux`.** It creates a stopped Generation 2 VM
     from a Linux disk image that is already on the host as a `.vhdx`, and
     adds a cloud-init seed disk. Its `diskMode` default is `copy` (not
@@ -390,7 +402,7 @@ caveats: |
   - **A pre-flight check confirms the host answers.** Before a method that
     changes the host or a guest, the `host-answers` check (label `live`)
     makes one short read-only call and stops the run if the host does not
-    report exactly one Hyper-V host. `discover` and `waitReady` skip it.
+    report exactly one Hyper-V host. `discover`, `gpuState` and `waitReady` skip it.
     Skip it with `--skip-check-label live`. Swamp gives checks no cancel
     signal, so a cancel does not stop this call; its own timeout, at most
     30 seconds, does.

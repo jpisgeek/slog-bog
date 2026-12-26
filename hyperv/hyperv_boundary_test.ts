@@ -1,5 +1,5 @@
 /**
- * Every reply that crosses the PowerShell boundary, in all 19 methods, is
+ * Every reply that crosses the PowerShell boundary, in all 21 methods, is
  * parsed whole against a closed schema before any field is read.
  *
  * These tests run each method's real handler with `Deno.Command` replaced by
@@ -142,10 +142,31 @@ const CASES: Case[] = [
         Status: "Operating normally",
         Generation: 2,
         ProcessorCount: 2,
+        NestedVirtualization: false,
+        SecureBoot: "On",
         MemoryAssigned: 0,
         Uptime: { TotalSeconds: 0 },
       }],
       switches: [{ Name: "lan", SwitchType: 2 }],
+    }],
+  },
+  {
+    method: "setProcessor",
+    args: {
+      vmName: "vm1",
+      confirmName: "vm1",
+      cpuCount: 2,
+      nestedVirtualization: true,
+    },
+    replies: [{ ...VM_CREATED, nestedVirtualization: true }],
+  },
+  {
+    method: "setMemory",
+    args: { vmName: "vm1", confirmName: "vm1", memoryGb: 4 },
+    replies: [{
+      ...VM_CREATED,
+      nestedVirtualization: false,
+      startupBytes: 4294967296,
     }],
   },
   {
@@ -433,7 +454,7 @@ Deno.test("every method is covered by a boundary case", () => {
     new Set(CASES.map((c) => c.method)),
     new Set(Object.keys(model.methods)),
   );
-  assertEquals(CASES.length, 19);
+  assertEquals(CASES.length, 21);
 });
 
 /** The four globals, without timeoutSec for a method that has its own. */
@@ -834,4 +855,150 @@ Deno.test("waitReady refuses two neighbour addresses for one MAC", async () => {
     Error,
     "did not match the expected shape",
   );
+});
+
+for (const method of ["setProcessor", "setMemory"] as const) {
+  const c = ALT(method);
+  Deno.test(method + ": exact confirmation before SSH", async () => {
+    await assertRejects(
+      () => run({ ...c, args: { ...c.args, confirmName: "VM1" } }, c.replies),
+      Error,
+      "confirmName",
+    );
+    assertEquals(spawned, 0);
+    assert(model.checks["host-answers"].appliesTo.includes(method));
+  });
+
+  Deno.test(
+    method + ": host guards precede all changes and read-back follows",
+    async () => {
+      sent = [];
+      const { written } = await run(c, c.replies);
+      assertEquals(sent.length, 1);
+      const script = sent[0];
+      const first = script.indexOf("Set-");
+      assert(first > 0);
+      const guards = script.slice(0, first);
+      assertStringIncludes(guards, "expected exactly one VM");
+      assertStringIncludes(guards, "Test-SameText $vm.State.ToString() 'Off'");
+      assertStringIncludes(guards, "throw 'VM must be Off'");
+      assertStringIncludes(guards, "Get-VMMemory -VM $vm");
+      assertStringIncludes(guards, "throw 'dynamic memory must be off'");
+      const changes = script.slice(first);
+      for (
+        const line of changes.split("\n").filter((v) => v.includes("Set-"))
+      ) {
+        assert(/Set-VM(?:Processor|Memory)? -VM \$vm /.test(line));
+      }
+      if (method === "setProcessor") {
+        assertStringIncludes(guards, "Get-VMSnapshot -VM $vm");
+        assertStringIncludes(guards, "throw 'VM must have no checkpoints'");
+        assertStringIncludes(changes, "-AutomaticStopAction ShutDown");
+        assertStringIncludes(
+          changes,
+          "Test-SameText $vm.AutomaticStopAction.ToString() 'ShutDown'",
+        );
+        assert(
+          changes.indexOf("Get-VMProcessor") >
+            changes.lastIndexOf("Set-VMProcessor"),
+        );
+        assertStringIncludes(changes, "throw 'CPU count read-back differs'");
+        assertStringIncludes(
+          changes,
+          "throw 'nested virtualization read-back differs'",
+        );
+      } else {
+        assertStringIncludes(
+          changes,
+          "-StartupBytes $bytes -DynamicMemoryEnabled $false",
+        );
+        assert(
+          changes.indexOf("Get-VMMemory") > changes.indexOf("Set-VMMemory"),
+        );
+        assertStringIncludes(
+          changes,
+          "throw 'static memory read-back differs'",
+        );
+      }
+      assertEquals(written, [{
+        ...VM_CREATED,
+        nestedVirtualization: method === "setProcessor",
+      }]);
+    },
+  );
+
+  Deno.test(method + ": a mismatched read-back writes nothing", async () => {
+    for (
+      const wrong of method === "setProcessor"
+        ? [{ cpuCount: 4 }, { nestedVirtualization: false }]
+        : [{ startupBytes: 1024 }]
+    ) {
+      const written: unknown[] = [];
+      await assertRejects(
+        () => run(c, [{ ...c.replies[0], ...wrong }], written),
+        Error,
+        "read-back differs",
+      );
+      assertEquals(written, []);
+    }
+  });
+}
+
+Deno.test("processor and memory argument limits, including false without a count", () => {
+  const args = { vmName: "vm1", confirmName: "vm1" };
+  const processor = model.methods.setProcessor.arguments;
+  const memory = model.methods.setMemory.arguments;
+  assertFalse(processor.safeParse(args).success);
+  assert(processor.safeParse({ ...args, nestedVirtualization: false }).success);
+  for (const cpuCount of [0, 1, 1.5, 64, 65]) {
+    assertEquals(
+      processor.safeParse({ ...args, cpuCount }).success,
+      [1, 64].includes(cpuCount),
+    );
+  }
+  for (const memoryGb of [undefined, 0, 1, 1.5, 256, 257]) {
+    assertEquals(
+      memory.safeParse({ ...args, memoryGb }).success,
+      memoryGb === 1 || memoryGb === 256,
+    );
+  }
+});
+
+Deno.test("discover reads nesting and generation-specific Secure Boot in one call", async () => {
+  const c = ALT("discover");
+  const reply = c.replies[0];
+  const vm = (reply.vms as Json[])[0];
+  sent = [];
+  const { written } = await run(c, [{
+    ...reply,
+    vms: [vm, {
+      ...vm,
+      Name: "vm2",
+      SecureBoot: "Off",
+      NestedVirtualization: true,
+    }, { ...vm, Name: "vm3", Generation: 1, SecureBoot: null }],
+  }]);
+  assertEquals(sent.length, 1);
+  assertStringIncludes(sent[0], "Get-VMProcessor -VM $vm");
+  assertStringIncludes(
+    sent[0],
+    "(Get-VMFirmware -VM $vm).SecureBoot.ToString()",
+  );
+  assertEquals(
+    (written.slice(1, 4) as Json[]).map((
+      v,
+    ) => [v.nestedVirtualization, v.secureBoot]),
+    [[false, "On"], [true, "Off"], [false, null]],
+  );
+  for (
+    const bad of [
+      { Generation: 1 },
+      { SecureBoot: null },
+      { SecureBoot: undefined },
+      { NestedVirtualization: undefined },
+      { NestedVirtualization: 0 },
+    ]
+  ) {
+    await assertRejects(() => run(c, [{ ...reply, vms: [{ ...vm, ...bad }] }]));
+  }
 });
