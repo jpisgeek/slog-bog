@@ -53,6 +53,10 @@ if [ "$1 $2" = "extension pull" ]; then
   [ "${STUB_PULL:-ok}" = wrong-version ] && v=2026.1.1.8
   printf 'name: "%s"\nversion: %s\n' "$n" "$v" > "$d/manifest.yaml"
   printf 'export const live = "code people have now";\n' > "$d/models/pubtest.ts"
+  if [ "${STUB_PULL:-ok}" = near ]; then # the new files, with one line changed, and a second copy
+    mkdir -p "$d/reports" "$d/files"; sed 's/Return ok/Return fine/' "$STUB_NEW"/pubtest.ts > "$d/models/pubtest.ts"
+    cp "$d/models/pubtest.ts" "$d/reports/pubtest.ts"; cp "$STUB_NEW"/LICENSE "$d/files/LICENSE"
+  fi
   [ "${STUB_PULL:-ok}" = binary ] && printf '\377\376' > "$d/models/x.bin"
   [ "${STUB_PULL:-ok}" = unverified ] || printf '{ "integrity": "verified", "name": "%s", "version": "%s" }\n' "$n" "${3##*@}"
   exit 0
@@ -94,6 +98,14 @@ cat > "$work/bin/codex" <<'STUB'
 #!/usr/bin/env bash
 # Stub codex exec: writes a verdict (and a filled skeleton) to the -o file.
 set -euo pipefail
+# "codex debug models": the model list, as the real command prints it.
+if [ "$1 $2" = "debug models" ]; then
+  [ "${STUB_MODELS:-}" = none ] && { echo '{"models":[]}'; exit 0; }
+  [ "${STUB_MODELS:-}" = fail ] && exit 1
+  printf '{"models":[{"slug":"gpt-6-sol","context_window":%s,"available_access_programs":{"daybreak_availability":"%s"}}]}\n' \
+    "${STUB_WINDOW:-272000}" "${STUB_DAYBREAK:-available}"
+  exit 0
+fi
 echo call >> "$STUB_STATE/codex.calls"
 echo "$*" > "$STUB_STATE/codex.args"
 for a in "$@"; do [ "${prev:-}" = "--cd" ] && ls -A "$a" > "$STUB_STATE/codex.dir"; prev="$a"; done
@@ -117,6 +129,9 @@ if m:
         rep["dimensions"][1].update(verdict="issue", note="x.ts:1 a low item")
     elif mode == "pending":
         rep["dimensions"][0]["verdict"] = "pending"
+    elif mode == "truncated":
+        for d in rep["dimensions"]:
+            d.update(verdict="issue", note="input truncated")
     elif mode == "missing-id":
         rep["dimensions"].pop()
     elif mode == "dup-id":
@@ -253,7 +268,8 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC
+  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC STUB_MODELS STUB_WINDOW STUB_DAYBREAK
+  export STUB_NEW="$case_dir/pubtest"
   ext=pubtest
 }
 # run_publish <answer> <args...>: sets rc and out.
@@ -747,6 +763,107 @@ export STUB_INFO=live STUB_INFO_LATE=live-next
 run_publish JP-GO
 check "an update PASS refuses when the live version changes at the JP-GO question" \
   eval '[ $rc -ne 0 ] && has "operator approval" && has "the registry state is now: live 2026.1.1.9" && ! pushed'
+
+# The prompt size, and the live version as changes.
+new_case
+export STUB_WINDOW=36000
+run_publish JP-GO
+check "a prompt that does not fit the model refuses before the call, with the size and the limit" \
+  eval '[ $rc -ne 0 ] && has "the prompt is too big" && has "the limit for gpt-6-sol is 400 tokens" && [ "$(codex_calls)" = 0 ] && [ -z "$(verdict_file)" ] && ! pushed'
+
+while IFS='|' read -r var value want; do
+  new_case
+  export "$var=$value"
+  run_publish JP-GO
+  check "a reviewer model with $var=$value refuses before the call" \
+    eval '[ $rc -ne 0 ] && has "$want" && [ "$(codex_calls)" = 0 ] && ! pushed'
+done <<'CASES'
+STUB_DAYBREAK|unavailable_for_model|must support Daybreak
+STUB_MODELS|none|gives no context window
+STUB_MODELS|fail|gives no context window
+STUB_WINDOW|null|gives no usable context window
+CASES
+
+near_row='| 1 | old-fault | pubtest.ts:1 | same fault | `description: "Return fine",` | later |'
+new_case
+export STUB_INFO=live STUB_PULL=near STUB_FINDING="$near_row"
+run_publish JP-GO
+check "a live file near the new one goes in as changes, a second copy and an equal file as one line" \
+  eval '[ $rc -eq 0 ] && pushed && grep -Eq "^=== [0-9a-f]{32} LIVE DIFF: models/pubtest.ts -> pubtest/pubtest.ts ===$" "$STUB_STATE/prompt.txt" && grep -q "^-      description: \"Return fine\",$" "$STUB_STATE/prompt.txt" && grep -Eq "^=== [0-9a-f]{32} LIVE COPY: reports/pubtest.ts .* models/pubtest.ts ===$" "$STUB_STATE/prompt.txt" && grep -Eq "^=== [0-9a-f]{32} LIVE SAME: files/LICENSE .* pubtest/LICENSE ===$" "$STUB_STATE/prompt.txt" && [ "$(grep -c "export const GlobalArgsSchema" "$STUB_STATE/prompt.txt")" = 1 ]'
+
+# An incomplete input is no verdict. A real FAIL still is one.
+cut_row='| 1 | block | x.ts:1 | The review input was truncated. | `cut` | send it all |'
+records() { ls "$case_dir"/reviews/pubtest/*.incomplete-*."$1" 2>/dev/null | wc -l | tr -d ' '; }
+new_case
+export STUB_VERDICT="FAIL (incomplete input)" STUB_FINDING="$cut_row" STUB_REPORT=truncated
+run_publish JP-GO
+check "an incomplete input is no PASS: a record, no verdict, no report, no push" \
+  eval '[ $rc -ne 0 ] && has "NO VERDICT" && [ "$(records md)" = 1 ] && ! report && ! ls "$case_dir"/reviews/pubtest/*.md | grep -v incomplete && ! pushed'
+run_publish JP-GO --skip-review
+check "--skip-review does not take the record for a verdict" eval '[ $rc -ne 0 ] && has "no verdict exists" && ! pushed'
+unset STUB_VERDICT STUB_FINDING STUB_REPORT
+run_publish JP-GO
+check "the same content is reviewed again after an incomplete input, and the record stays" \
+  eval '[ $rc -eq 0 ] && pushed && [ "$(codex_calls)" = 2 ] && [ "$(records md)" = 1 ]'
+
+# A verdict file from before this rule, with its report in place.
+new_case
+run_publish "" --review-only
+old="$(verdict_file)"
+python3 - "$old" "$case_dir"/reviews/pubtest/swamp-extension-review/*.json <<'PY'
+import json, sys
+rep = json.load(open(sys.argv[2]))
+for d in rep["dimensions"]:
+    d.update(verdict="issue", note="input truncated")
+json.dump(rep, open(sys.argv[2], "w"))
+open(sys.argv[1], "w").write("review-rule: full\n# Secrets & Security Review\nverdict: FAIL (incomplete input)\n\n## Findings\n"
+    "| 1 | block | x.ts:1 | The review input was truncated. | `cut` | send it all |\n\n## Adversarial report\n```json\n%s\n```\n" % json.dumps(rep))
+PY
+run_publish JP-GO
+check "an old incomplete verdict and its report are set aside, then the review runs" \
+  eval '[ $rc -eq 0 ] && pushed && [ "$(codex_calls)" = 2 ] && [ "$(records md)" = 1 ] && [ "$(records json)" = 1 ] && report'
+
+while IFS='~' read -r what finding; do
+  new_case
+  export STUB_VERDICT="FAIL (incomplete input)" STUB_FINDING="$(printf '%b' "$finding")"
+  run_publish JP-GO
+  run_publish JP-GO
+  check "an incomplete input $what is a real FAIL, never rerun" \
+    eval '[ $rc -ne 0 ] && has "review did not PASS" && [ "$(codex_calls)" = 1 ] && [ "$(records md)" = 0 ] && ! pushed'
+done <<'CASES'
+with another block~| 1 | block | x.ts:1 | The review input was truncated. | `cut` | send it all |\n| 2 | block | x.ts:9 | A password goes into the log. | `x` | fix |
+whose one block is about the code~| 1 | block | x.ts:9 | Missing input validation. | `x` | fix |
+CASES
+
+# The changes give back each live file exactly.
+new_case
+check "the live changes give back the live file, for each kind of file end" python3 - "$root/scripts/release-rules.py" "$work" <<'PY'
+import importlib.util, os, subprocess, sys, tempfile
+spec = importlib.util.spec_from_file_location("rules", sys.argv[1])
+rules = importlib.util.module_from_spec(spec); spec.loader.exec_module(rules)
+long = "".join("line %d\n" % i for i in range(200))
+cases = [(long, long.replace("line 50\n", "line fifty\nmore\n")), (long + "end", long + "end\n"), (long + "end\n", long + "end"),
+         (long + "a\r\nb\x0cc\u2028d\n", long + "a\nb\x0cc\u2028e\n"), (long, "new first\n" + long), (long + "\n\n", long)]
+for old, new in cases:
+    d = tempfile.mkdtemp(dir=sys.argv[2])
+    os.makedirs(d + "/live/models"); os.makedirs(d + "/new/e")
+    open(d + "/live/models/a.ts", "wb").write(old.encode()); open(d + "/new/e/a.ts", "wb").write(new.encode())
+    lines = rules.live_blocks("K", d + "/live", d + "/new", ["e/a.ts"]).split("\n")
+    assert lines[0] == "=== K LIVE DIFF: models/a.ts -> e/a.ts ===", lines[0]
+    diff = lines[1:lines.index("=== K END LIVE DIFF ===")]
+    # Undo the changes on the new file, as a reader does.
+    source, out, at = new.split("\n"), [], 0
+    for line in diff:
+        if line.startswith("@@"):
+            first = line.split("+")[1].split(" ")[0].split(",")
+            start = int(first[0]) - (0 if first[1:] == ["0"] else 1)
+            out += source[at:start]; at = start
+        elif line[0] == "-": out.append(line[1:])
+        else:
+            assert source[at] == line[1:]; at += 1
+            if line[0] == " ": out.append(line[1:])
+    assert "\n".join(out + source[at:]) == old, (old[-20:], new[-20:])
+PY
 
 new_case
 run_publish no

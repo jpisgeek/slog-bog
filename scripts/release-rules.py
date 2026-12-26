@@ -13,6 +13,18 @@
   release-rules.py live-source <package> <version> <empty folder>
       Pull the live version from the registry into the folder, check it, and
       print the folder that holds its files. Exit 1 if anything is not as expected.
+  release-rules.py live-blocks <key> <live source folder> <new root> <new file>...
+      Print the live version for the review prompt, as changes from each live file
+      to its new file. A live file with no new file, or with more change than text,
+      is printed in full. Nothing is left out: the new file and the changes give
+      back the live file exactly.
+  release-rules.py prompt-fits <model> <prompt file>
+      Exit 1 unless Codex offers Daybreak for the model and the prompt fits it.
+  release-rules.py incomplete <verdict file>
+      Print "yes" if the review says only that its input was incomplete, else "no".
+  release-rules.py set-aside <verdict file> <reports folder>
+      Rename an incomplete review, and the report made from it, to a name that no
+      release step reads as a verdict. Print the new name.
   release-rules.py old-faults <verdict file> [<live source folder>]
       Check the findings table of a new review and print its old-fault rows.
       Without the folder the full rule applies, and one such row exits 1.
@@ -21,6 +33,7 @@
       Exit 1 if its first line and its findings do not agree.
 """
 import datetime
+import difflib
 import json
 import os
 import re
@@ -176,6 +189,75 @@ def read_source(source):
     return {path: files[path] for path in sorted(files)}
 
 
+def read_lines(path):
+    """The exact text of a file, cut after each \\n only."""
+    with open(path, "rb") as f:
+        text = f.read().decode("utf-8")
+    return text.split("\n")
+
+
+def changes(old, new):
+    """A unified diff without file names. The last item of each list is the text
+    after the last \\n, so a missing newline at the end of a file shows as a change."""
+    return list(difflib.unified_diff(old, new, lineterm=""))[2:]
+
+
+def live_blocks(key, source, root, new_files):
+    out, seen = [], {}
+    for path in read_source(source):
+        old = read_lines(os.path.join(source, path))
+        same = next((p for p, lines in seen.items() if lines == old), None)
+        seen.setdefault(path, old)
+        if same is not None:
+            out.append("=== %s LIVE COPY: %s has the same bytes as live file %s ===\n" % (key, path, same))
+            continue
+        # A pull puts files in folders by kind (models/, files/); the new file has none.
+        inside = [f for f in new_files if f.split("/", 1)[-1] in (path, path.split("/", 1)[-1])]
+        full = "\n".join(old)
+        if len(inside) == 1:
+            new = read_lines(os.path.join(root, inside[0]))
+            if new == old:
+                out.append("=== %s LIVE SAME: %s has the same bytes as new file %s ===\n" % (key, path, inside[0]))
+                continue
+            diff = "\n".join(changes(old, new))
+            if len(diff) < len(full):
+                out.append("=== %s LIVE DIFF: %s -> %s ===\n%s\n=== %s END LIVE DIFF ===\n"
+                           % (key, path, inside[0], diff, key))
+                continue
+        out.append("=== %s LIVE FILE: %s ===\n%s\n=== %s END LIVE FILE ===\n" % (key, path, full, key))
+    return "\n".join(out)
+
+
+# Two measured gate 6 runs used 3.6 and 3.9 bytes for each token (2026-12-26).
+# Three is on the safe side. Codex starts to cut its own context near 90% of the
+# window; the answer and Codex's own instructions need room too.
+BYTES_PER_TOKEN = 3
+USABLE_PERCENT = 90
+RESERVED_TOKENS = 32000
+
+
+def prompt_fits(model, prompt):
+    done = subprocess.run(("codex", "debug", "models"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        found = [m for m in json.loads(done.stdout)["models"] if m["slug"] == model]
+        window = found[0]["context_window"]
+        daybreak = found[0]["available_access_programs"]["daybreak_availability"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        stop("Codex gives no context window or Daybreak state for the model %s" % model)
+    if done.returncode != 0 or len(found) != 1 or type(window) is not int:
+        stop("Codex gives no usable context window for the model %s" % model)
+    if daybreak != "available":
+        stop("the reviewer must support Daybreak, and Codex says %r for the model %s" % (daybreak, model))
+    size = os.path.getsize(prompt)
+    tokens = -(-size // BYTES_PER_TOKEN)
+    limit = window * USABLE_PERCENT // 100 - RESERVED_TOKENS
+    text = "the review prompt has %d bytes, about %d tokens; the limit for %s is %d tokens (its window is %d)" % (
+        size, tokens, model, limit, window)
+    if tokens > limit:
+        stop("the prompt is too big. " + text)
+    return text
+
+
 SEVERITIES = ("block", "follow-up", "note", "operator-decision", "old-fault")
 HEADINGS = ("Secrets & Security Review", "Findings", "Checked and clean",
             "Data written by this extension", "Adversarial report")
@@ -242,6 +324,50 @@ def old_faults(verdict, source=None):
     return ["| " + " | ".join(row) + " |" for row in rows]
 
 
+INCOMPLETE = re.compile(r"^verdict:\s*FAIL \(incomplete input\)\s*$", re.M)
+ABOUT_INPUT = re.compile(r"\binput (?:was|is) (?:truncated|incomplete|cut)\b|\b(?:truncated|incomplete) (?:review )?input\b", re.I)
+
+
+def incomplete(verdict):
+    """True only when the reviewer did not get the whole input and found nothing else that blocks."""
+    with open(verdict, encoding="utf-8") as f:
+        if not INCOMPLETE.search(f.read()):
+            return False
+    return all(ABOUT_INPUT.search(row[3]) for row in findings(verdict) if row[1] == "block")
+
+
+def set_aside(verdict, reports):
+    if not incomplete(verdict):
+        stop("this review is a verdict, it cannot be set aside: " + verdict)
+    time = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base = "%s.incomplete-%s" % (re.sub(r"\.md(\.tmp)?$", "", verdict), time)
+    if os.path.lexists(base + ".md") or os.path.lexists(base + ".json"):
+        stop("there is already a record with the name " + base)
+    # The report made from this review has the same dimensions. It says nothing
+    # about the code, and while it is in place Swamp does not ask for a new one.
+    with open(verdict, encoding="utf-8") as f:
+        blocks = re.findall(r"```json[ \t]*\n(.*?)\n```", f.read(), re.S)
+
+    def dimensions(text):
+        try:
+            return [(d["id"], {"n/a": "na"}.get(d["verdict"], d["verdict"]), d.get("note") or "")
+                    for d in json.loads(text)["dimensions"]]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+    ours, found = dimensions(blocks[-1]) if blocks else None, []
+    for name in sorted(os.listdir(reports)) if ours and os.path.isdir(reports) else ():
+        with open(os.path.join(reports, name), encoding="utf-8") as f:
+            theirs = dimensions(f.read())
+        if theirs is not None and sorted(theirs) == sorted(ours):
+            found.append(os.path.join(reports, name))
+    if len(found) > 1:
+        stop("more than one report matches this review: " + ", ".join(found))
+    if found:
+        os.rename(found[0], base + ".json")
+    os.rename(verdict, base + ".md")
+    return base + ".md"
+
+
 def rule(verdict):
     with open(verdict, encoding="utf-8") as f:
         text = f.read()
@@ -265,6 +391,14 @@ def main(args):
         republish(*args[1:])
     elif args[:1] == ["live-source"] and len(args) == 4:
         print(live_source(*args[1:]))
+    elif args[:1] == ["live-blocks"] and len(args) > 4:
+        sys.stdout.buffer.write((live_blocks(args[1], args[2], args[3], args[4:]) + "\n").encode())
+    elif args[:1] == ["prompt-fits"] and len(args) == 3:
+        print(prompt_fits(*args[1:]))
+    elif args[:1] == ["incomplete"] and len(args) == 2:
+        print("yes" if incomplete(args[1]) else "no")
+    elif args[:1] == ["set-aside"] and len(args) == 3:
+        print(set_aside(*args[1:]))
     elif args[:1] == ["old-faults"] and len(args) in (2, 3):
         for row in old_faults(*args[1:]):
             print(row)
