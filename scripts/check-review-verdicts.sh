@@ -4,4 +4,4 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here/.."
-exec python3 "$here/check-committed-reviews.py" "$@"
+exec python3 -B "$here/check-committed-reviews.py" "$@"

@@ -5,6 +5,7 @@ This is a fail-closed CI check. It is not a lock, a review-round registry, an
 agent launcher, or a security boundary against an actor who can rewrite it.
 """
 import hashlib
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -161,8 +162,10 @@ class Checker:
         values = {name: self.verify_file(name, index) for name in sorted(expected)}
         return values, directories, {p: flags[p] for p in indexed}
 
-    def helper(self, manifest, listing=False):
+    def helper(self, manifest, listing=False, groups=False):
         args = [self.deno, "run", "--allow-read", "--allow-run", "scripts/content-hash.ts", manifest]
+        if groups:
+            args.append("--review-groups")
         if listing:
             args.append("--list")
         p = subprocess.run(args, cwd=self.root, capture_output=True, env=self.env, timeout=90)
@@ -220,6 +223,22 @@ class Checker:
             verdict_bytes = self.verify_file(verdict, before_index)[1]
             # Keep the existing anchored PASS rule and content-hash reuse policy.
             passed = any(re.fullmatch(rb"verdict:\s*PASS\s*", line) for line in verdict_bytes.splitlines())
+            if b"review-parts:" in verdict_bytes or b'"partIndex":' in verdict_bytes:
+                for script in ("scripts/review_parts.py", "scripts/release-rules.py",
+                               "review/secrets-security-pass.md", "scripts/classify.ts"):
+                    before_files[script] = self.verify_file(script, before_index)
+                from review_parts import validate
+                graph = json.loads(self.helper(manifest, groups=True))
+                if graph["appDirs"]:
+                    script = "scripts/app-inventory.sh"
+                    before_files[script] = self.verify_file(script, before_index)
+                    env = dict(self.env, PATH=self.env["PATH"] + ":" + str(Path(self.deno).parent))
+                    inventory = subprocess.check_output([script, name], env=env, cwd=self.root, timeout=90)
+                    graph["text"].extend(inventory.decode().splitlines())
+                for f in graph["text"]:
+                    if f not in before_files:
+                        before_files[f] = self.verify_file(f, before_index)
+                validate(verdict_bytes.decode(), verdict, graph, lambda f: before_files[f][1])
             if not passed and name in allowed:
                 reports.append("DEBT     " + name + "  committed non-PASS  HEAD=" + self.head + "  blob=" + self.tree[verdict][2] + "  [CI baseline; no release authority]")
                 continue
@@ -244,7 +263,7 @@ def main():
     try:
         root = Path(__file__).resolve().parent.parent
         Checker(root).check(sys.argv[1:])
-    except (Rejected, OSError, ValueError, UnicodeError, subprocess.TimeoutExpired) as e:
+    except (Rejected, OSError, ValueError, UnicodeError, subprocess.SubprocessError) as e:
         print("check-review-verdicts: REFUSING: " + str(e), file=sys.stderr)
         return 1
     return 0

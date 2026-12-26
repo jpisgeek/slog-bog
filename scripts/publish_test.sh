@@ -120,6 +120,29 @@ prompt = open(sys.argv[1] + ".prompt").read()
 os.remove(sys.argv[1] + ".prompt")
 env = os.environ.get
 text = "# Secrets & Security Review\nverdict: %s\n\n## Findings\n%s\n" % (env("STUB_VERDICT", "PASS"), env("STUB_FINDING", "none"))
+part = re.search(r"^Part (\d+) of (\d+)\.", prompt, re.M)
+if part:
+    from pathlib import Path
+    assert prompt.encode().startswith(Path("review/secrets-security-pass.md").read_bytes() + b"\n\n# INPUT")
+    assert bool(re.search(r"^=== \w{32} ADVERSARIAL SKELETON ===", prompt, re.M)) == (part[1] == part[2])
+    if part[1] == part[2]:
+        assert "host-wide locks" in prompt and "upgrade step" in prompt
+    digest = re.search(r"^content-hash: ([0-9a-f]{64})$", prompt, re.M)[1]
+    if part[1] == "1":
+        assert "LIVE FILE: models/pubtest.ts" in prompt
+        mode = env("STUB_PART")
+        if mode == "edit":
+            with open("pubtest/LICENSE", "a") as f:
+                f.write("x")
+        if mode == "stale":
+            digest = "0" * 64
+        if mode == "missing":
+            sys.exit(0)
+        if mode == "fail":
+            text = text.replace("PASS", "FAIL")
+        if mode == "invalid":
+            text = text.replace("none", "unreadable")
+    text = "content-hash: " + digest + "\n" + text
 m = re.search(r"=== \w{32} ADVERSARIAL SKELETON ===\n(.*?)\n=== \w{32} END ADVERSARIAL SKELETON ===", prompt, re.S)
 if m:
     rep = json.loads(m.group(1))
@@ -266,7 +289,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC STUB_MODELS STUB_WINDOW STUB_DAYBREAK
+  unset STUB_PART STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC STUB_MODELS STUB_WINDOW STUB_DAYBREAK
   export STUB_NEW="$case_dir/pubtest"
   ext=pubtest
 }
@@ -300,6 +323,79 @@ check "PASS reaches JP-GO and pushes interactively (no --yes, no --json)" \
 check "the reviewer runs in an empty Git folder, with no file, shell or app access" \
   eval '[ "$(cat "$STUB_STATE/codex.dir")" = .git ] && ! grep -q -F -- "--cd $case_dir " "$STUB_STATE/codex.args" && grep -q -F -- "-c project_doc_max_bytes=0 --ignore-user-config --ephemeral -s read-only --disable shell_tool --disable unified_exec --disable apps --disable plugins" "$STUB_STATE/codex.args"'
 
+# Compare the complete single prompt with the original wire format.
+single_prompt() {
+  (cd "$case_dir" && python3 - "$STUB_STATE/prompt.txt" <<'PY'
+from pathlib import Path
+import re, subprocess, sys
+raw = Path(sys.argv[1]).read_bytes()
+run = lambda *args: subprocess.check_output(["deno", "run", "--allow-read", "--allow-run",
+                                            "scripts/content-hash.ts", "pubtest/manifest.yaml", *args]).decode().strip()
+key = re.search(rb"^border-key: ([a-f0-9]{32})$", raw, re.M)[1].decode()
+date = re.search(rb"^date: (\d+-\d+-\d+)$", raw, re.M)[1].decode()
+expected = Path("review/secrets-security-pass.md").read_bytes()
+expected += f"\n\n# INPUT\nextension: pubtest\nversion: 2026.1.1.1\ncontent-hash: {run()}\ndate: {date}\nreview-rule: full\nborder-key: {key}\n\n".encode()
+for f in run("--list").splitlines():
+    expected += f"=== {key} FILE: {f} ===\n".encode() + Path(f).read_bytes() + f"\n=== {key} END FILE ===\n\n".encode()
+import json
+skel = {"extension": "@t/pubtest", "version": "2026.1.1.1", "reviewedAt": "<ISO-8601 timestamp>",
+        "dimensions": [{"id": i, "verdict": "pending", "note": ""}
+                       for i in ["credentials-secrets", "error-handling", "schema-strictness"]]}
+expected += f"=== {key} ADVERSARIAL SKELETON ===\n{json.dumps(skel)}\n=== {key} END ADVERSARIAL SKELETON ===\n".encode()
+assert expected == raw
+PY
+  )
+}
+check "the fitting prompt is byte-identical to the original format" single_prompt
+
+parts_case() {
+  new_case
+  export STUB_WINDOW=66000 STUB_PART="$1" STUB_INFO=live
+  python3 - "$STUB_NEW" <<'PY'
+from pathlib import Path
+import sys
+for name in ("pubtest.ts", "LICENSE"):
+    with (Path(sys.argv[1]) / name).open("a") as f:
+        f.write("// padding for this review only\n" * 900)
+PY
+}
+parts_case pass
+run_publish JP-GO
+check "parts fit, include unchanged rules and live blocks, and pass both dry runs" \
+  eval '[ "$rc" = 0 ] && pushed && report && [ "$(dry_runs)" = 2 ] && [ "$(codex_calls)" = 3 ] && has "coverage"'
+check_parts() {
+  (cd "$case_dir" && git add pubtest reviews && git -c user.name=t -c user.email=t@example.com commit -qm parts &&
+    scripts/check-review-verdicts.sh pubtest/manifest.yaml)
+}
+check "CI accepts the committed multipart receipt" check_parts
+run_publish JP-GO --skip-review
+check "cached parts pass without new calls" eval '[ "$rc" = 0 ] && [ "$(codex_calls)" = 3 ]'
+if [ -n "$(verdict_file)" ]; then
+  python3 - "$(verdict_file)" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace('"partIndex": 1', '"partIndex": 9'))
+PY
+  run_publish JP-GO --skip-review
+  check "cached parts require every index" eval '[ "$rc" != 0 ] && has "cannot trust the rule" && [ "$(codex_calls)" = 3 ]'
+  if check_parts; then rejected=no; else rejected=yes; fi
+  check "CI refuses a missing part even with a PASS line" test "$rejected" = yes
+fi
+for mode in stale fail missing invalid edit drop; do
+  parts_case "$mode"
+  if [ "$mode" = drop ]; then
+    sed -i.bak '/^    return result$/i\
+    result["other"].remove("pubtest/LICENSE")
+' "$case_dir/scripts/review_parts.py"
+  fi
+  run_publish JP-GO
+  case "$mode" in
+    edit) check "change after part one stops the next call" eval '[ "$rc" != 0 ] && has "content hash changed" && [ "$(codex_calls)" = 1 ]' ;;
+    drop) check "a dropped file refuses before the first call" eval '[ "$rc" != 0 ] && has "no part covers" && [ "$(codex_calls)" = 0 ]' ;;
+    *) check "part $mode gives a permanent FAIL" eval '[ "$rc" != 0 ] && ! pushed && grep -qx "verdict: FAIL" "$(verdict_file)"' ;;
+  esac
+done
 new_case
 export STUB_CODEX_RC=3
 run_publish JP-GO
@@ -769,7 +865,7 @@ check "an update PASS refuses when the live version changes at the JP-GO questio
 new_case
 export STUB_WINDOW=36000
 run_publish JP-GO
-check "a prompt that does not fit the model refuses before the call, with the size and the limit" \
+check "an oversized part refuses before any call, with the size and the limit" \
   eval '[ $rc -ne 0 ] && has "the prompt is too big" && has "the limit for gpt-6-sol is 400 tokens" && [ "$(codex_calls)" = 0 ] && [ -z "$(verdict_file)" ] && ! pushed'
 
 while IFS='|' read -r var value want; do

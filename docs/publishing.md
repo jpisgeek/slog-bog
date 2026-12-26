@@ -98,3 +98,37 @@ lost because the push dry run then needed two safety acceptance comments,
 which changed the hash. So the dry run now runs before the review, the review
 blocks only on concrete in-model findings at medium severity or higher (plus a
 fixed baseline), and one review per hash fills both records.
+
+## Review in parts
+
+**2026-12-26 (claude-studio's decision).** Gate 6 applies these six rules.
+
+1. The gate checks every file against the copy that gitleaks scanned. It checks
+   the complete file block in each assigned prompt. The verdict lists each path,
+   byte count, SHA-256 and part numbers. Missing bytes stop the review. Each
+   live change travels with its new file. Deleted files go to the cross part.
+   For large live files, a keyed COPY line can refer to identical lines in a new
+   file in that prompt. The gate checks the reconstruction.
+2. Each model gets its own part with its local imports, the manifest, all `_lib`
+   files and its published `README-<stem>.md`. Imports stop at other model
+   roots. A report whose name contains the model stem as a word goes with that
+   model. Other files, including `README.md` and `readme.vars.yaml` when
+   published, get a separate part. Each part names its index and files. All
+   prompts must fit before the first call.
+3. The cross part checks public types and arguments, host-wide locks,
+   credentials, the upload path and the upgrade step. It includes the model
+   roots, shared code, manifest and argument schema excerpts. Only this part
+   fills the adversarial report. The existing skeleton checks and second Swamp
+   dry run still apply.
+4. Each call starts with a fresh output path and a check of the package hash.
+   The gate checks the hash again before filing the verdict. The Markdown file
+   holds a JSON record with each part's index, files, file bytes, verdict and
+   complete answer. A failed, missing, unreadable or wrong-hash answer makes the
+   whole review FAIL. Each part must pass the findings checks.
+5. Only an oversized prompt triggers parts. A fitting prompt goes to the
+   reviewer unchanged in one call. Missing model information still stops the
+   gate.
+6. Every prompt starts with the unchanged `review/secrets-security-pass.md`. The
+   scope note follows those rules. The release gate and CI check the multipart
+   record against the package. Existing single reviews still stand for their
+   exact bytes.

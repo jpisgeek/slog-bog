@@ -346,7 +346,7 @@ awk '
 # update rule is good only while that version is live.
 rule_holds() {
   local used now
-  used="$(python3 scripts/release-rules.py rule "$1")" ||
+  used="$(python3 -B scripts/release-rules.py rule "$1")" ||
     { echo "REFUSING: cannot trust the rule of this verdict. Delete it to review again: rm $1" >&2; return 1; }
   [ "$used" = "full" ] && return 0
   now="$(registry_state)" || now="unknown"
@@ -411,43 +411,58 @@ else
   fi
   # A prompt that does not fit is cut without a word, and the reviewer then
   # judges code that it did not see. So measure it before the call.
-  python3 scripts/release-rules.py prompt-fits "$model" "$prompt" ||
-    { rm -f "$prompt" "$skeleton"; echo "REFUSING: the reviewer cannot take this prompt. Nothing was sent." >&2; exit 1; }
-  # The verdict is filed under $hash, so the prompt must hold exactly those
-  # bytes: a file that changed since the hash refuses before the model call.
-  hash_prompt="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
-    { rm -f "$prompt" "$skeleton"; echo "cannot recompute the content hash" >&2; exit 1; }
-  [ "$hash_prompt" = "$hash" ] || {
-    rm -f "$prompt" "$skeleton"
-    echo "REFUSING: content hash changed before the review (${hash:0:12}… → ${hash_prompt:0:12}…). Rerun." >&2
-    exit 1
-  }
-  # -o writes ONLY the model's final message, so the verdict file holds no
-  # transcript decoration. The reviewer gets the prompt and nothing else: an empty
-  # Git folder, no project instructions, no user config, and no shell, file, app
-  # or plugin access. Its verdict becomes public, so it must not see private files.
-  emptydir="$leakdir.empty"; mkdir "$emptydir"; git init -q "$emptydir"
-  review_rc=0
-  codex exec --model "$model" -c daybreak=true -c project_doc_max_bytes=0 \
-    --ignore-user-config --ephemeral -s read-only \
-    --disable shell_tool --disable unified_exec --disable apps --disable plugins \
-    --disable remote_plugin --disable memories \
-    --cd "$emptydir" -o "$root/$verdict.tmp" - < "$prompt" >/dev/null || review_rc=$?
-  rm -rf "$prompt" "$emptydir"
-  [ "$review_rc" -eq 0 ] || { rm -f "$verdict.tmp" "$skeleton"; echo "the review failed (codex exit $review_rc)" >&2; exit 1; }
-  [ -s "$verdict.tmp" ] || { rm -f "$verdict.tmp" "$skeleton"; echo "review produced no output" >&2; exit 1; }
-  # Separate commands: set -e does not stop a failure on the left of &&.
-  printf 'review-rule: %s\n' "$rule" > "$verdict.part"
-  cat "$verdict.tmp" >> "$verdict.part"
-  mv "$verdict.part" "$verdict.tmp"
-  [ "$(head -n 1 "$verdict.tmp")" = "review-rule: $rule" ] ||
-    { rm -f "$verdict.tmp" "$skeleton"; echo "cannot write the rule line of the verdict" >&2; exit 1; }
-  old_faults="$(python3 scripts/release-rules.py old-faults "$verdict.tmp" ${live_source:+"$live_source"})" ||
-    { cat "$verdict.tmp" >&2; rm -f "$verdict.tmp" "$skeleton"
-      echo "REFUSING: the findings of this review are not usable (printed above; not kept). Rerun." >&2; exit 1; }
+  fits=0
+  python3 scripts/release-rules.py whole-fits "$model" "$prompt" || fits=$?
+  report_input="$verdict.tmp"
+  scan_inputs=("$verdict.tmp")
+  if [ "$fits" -eq 2 ]; then
+    python3 -B scripts/review_parts.py "$model" "$manifest" "$hash" "$rule" "$key" \
+      "$prompt" "$leakdir" "$live_source" "$verdict.tmp" "$livedir" "${review_files[@]}" ||
+      { rm -f "$prompt" "$skeleton"; echo "REFUSING: cannot review in parts." >&2; exit 1; }
+    rm -f "$prompt"
+    old_faults="$(cat "$livedir/old")"
+    report_input="$livedir/cross"
+    scan_inputs+=("$livedir/answers")
+    if ! grep -qx 'verdict: PASS' "$verdict.tmp"; then report_path=""; fi
+  elif [ "$fits" -ne 0 ]; then
+    rm -f "$prompt" "$skeleton"; echo "REFUSING: the reviewer cannot take this prompt. Nothing was sent." >&2; exit 1
+  else
+    # The verdict is filed under $hash, so the prompt must hold exactly those
+    # bytes: a file that changed since the hash refuses before the model call.
+    hash_prompt="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" ||
+      { rm -f "$prompt" "$skeleton"; echo "cannot recompute the content hash" >&2; exit 1; }
+    [ "$hash_prompt" = "$hash" ] || {
+      rm -f "$prompt" "$skeleton"
+      echo "REFUSING: content hash changed before the review (${hash:0:12}… → ${hash_prompt:0:12}…). Rerun." >&2
+      exit 1
+    }
+    # -o writes ONLY the model's final message, so the verdict file holds no
+    # transcript decoration. The reviewer gets the prompt and nothing else: an empty
+    # Git folder, no project instructions, no user config, and no shell, file, app
+    # or plugin access. Its verdict becomes public, so it must not see private files.
+    emptydir="$leakdir.empty"; mkdir "$emptydir"; git init -q "$emptydir"
+    review_rc=0
+    codex exec --model "$model" -c daybreak=true -c project_doc_max_bytes=0 \
+      --ignore-user-config --ephemeral -s read-only \
+      --disable shell_tool --disable unified_exec --disable apps --disable plugins \
+      --disable remote_plugin --disable memories \
+      --cd "$emptydir" -o "$root/$verdict.tmp" - < "$prompt" >/dev/null || review_rc=$?
+    rm -rf "$prompt" "$emptydir"
+    [ "$review_rc" -eq 0 ] || { rm -f "$verdict.tmp" "$skeleton"; echo "the review failed (codex exit $review_rc)" >&2; exit 1; }
+    [ -s "$verdict.tmp" ] || { rm -f "$verdict.tmp" "$skeleton"; echo "review produced no output" >&2; exit 1; }
+    # Separate commands: set -e does not stop a failure on the left of &&.
+    printf 'review-rule: %s\n' "$rule" > "$verdict.part"
+    cat "$verdict.tmp" >> "$verdict.part"
+    mv "$verdict.part" "$verdict.tmp"
+    [ "$(head -n 1 "$verdict.tmp")" = "review-rule: $rule" ] ||
+      { rm -f "$verdict.tmp" "$skeleton"; echo "cannot write the rule line of the verdict" >&2; exit 1; }
+    old_faults="$(python3 scripts/release-rules.py old-faults "$verdict.tmp" ${live_source:+"$live_source"})" ||
+      { cat "$verdict.tmp" >&2; rm -f "$verdict.tmp" "$skeleton"
+        echo "REFUSING: the findings of this review are not usable (printed above; not kept). Rerun." >&2; exit 1; }
+  fi
   # The verdict and its report are committed to a public repo. A name from the
   # private denylist stops; a generic hit (for example a quoted URL) is shown.
-  if ! names="$(scripts/scan-identifiers.sh "$verdict.tmp" 2>&1)"; then
+  if ! names="$(scripts/scan-identifiers.sh "${scan_inputs[@]}" 2>&1)"; then
     printf '%s\n' "$names" >&2
     if printf '%s\n' "$names" | grep -q '^denylist' || ! printf '%s\n' "$names" | grep -q 'hit(s)'; then
       rm -f "$verdict.tmp" "$skeleton"
@@ -498,10 +513,14 @@ out = {"extension": skel["extension"], "version": skel["version"],
 with open(dest, "w") as f:
     json.dump(out, f, indent=2)
     f.write("\n")
-' "$verdict.tmp" "$skeleton" "$report_path.part" ||
+' "$report_input" "$skeleton" "$report_path.part" ||
       { rm -f "$verdict.tmp" "$report_path.part" "$skeleton"; exit 1; }
     mv "$report_path.part" "$report_path"
     echo "wrote $report_path"
+  fi
+  if [ "$fits" -eq 2 ]; then
+    [ "$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" = "$hash" ] ||
+      { rm -f "$verdict.tmp" "$skeleton"; echo "REFUSING: content hash changed before verdict." >&2; exit 1; }
   fi
   mv "$verdict.tmp" "$verdict"
   echo "wrote $verdict"

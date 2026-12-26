@@ -16,6 +16,7 @@
 //   The rule is classify.ts (binary extension, NUL byte, or not valid
 //   UTF-8). Gate 5 scans the text part; gate 6 sends the text part and
 //   an inventory of the binary part, never binary bytes.
+// --review-groups prints model roots, imports and expected review text files.
 // --apps prints the app folders the manifest lists (one per line).
 // --no-dist leaves each app's dist/ out (publish.sh hashes an app's inputs
 //   with it before gate 2 tests, when dist/ may not be built yet).
@@ -95,7 +96,9 @@ const typed = (kind: string, rel: string) =>
   );
 const files = new Set<string>([normalize(manifestPath)]);
 const modelKey = manifest.models !== undefined ? "models" : "behaviors";
-for (const m of strings(manifest[modelKey])) files.add(typed(modelKey, m));
+const models = strings(manifest[modelKey]).map((m) => typed(modelKey, m));
+for (const m of models) files.add(m);
+const imports: Record<string, string[]> = {};
 for (const v of strings(manifest.vaults)) files.add(typed("vaults", v));
 for (const w of strings(manifest.workflows)) files.add(typed("workflows", w));
 for (const r of strings(manifest.reports)) files.add(typed("reports", r));
@@ -209,7 +212,14 @@ for (const file of [...files].filter((p) => p.endsWith(".ts"))) {
     Deno.exit(1);
   }
   const graph = JSON.parse(new TextDecoder().decode(result.stdout)) as {
-    modules: { specifier: string; error?: string }[];
+    modules: {
+      specifier: string;
+      error?: string;
+      dependencies?: {
+        code?: { specifier: string };
+        type?: { specifier: string };
+      }[];
+    }[];
   };
   for (const module of graph.modules) {
     if (!module.specifier.startsWith("file:")) continue;
@@ -217,6 +227,15 @@ for (const file of [...files].filter((p) => p.endsWith(".ts"))) {
     if (module.error || path === ".." || path.startsWith("../")) {
       console.error(`invalid published local import: ${path}`);
       Deno.exit(1);
+    }
+    if (args.includes("--review-groups")) {
+      imports[path] = (module.dependencies ?? []).flatMap((dep) =>
+        [dep.code, dep.type].flatMap((edge) =>
+          edge?.specifier?.startsWith("file:")
+            ? [relative(repoRoot, fromFileUrl(edge.specifier))]
+            : []
+        )
+      );
     }
     files.add(path);
   }
@@ -241,6 +260,15 @@ for (const f of sorted) {
   }
 }
 
+if (args.includes("--review-groups")) {
+  const reports = strings(manifest.reports).map((r) => typed("reports", r));
+  const text = [];
+  for (const f of sorted) {
+    if (!appDirs.length || !await isBinary(f)) text.push(f);
+  }
+  console.log(JSON.stringify({ models, reports, imports, text, appDirs }));
+  Deno.exit(0);
+}
 if (list) {
   for (const f of sorted) console.log(f);
   Deno.exit(0);

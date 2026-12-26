@@ -202,9 +202,9 @@ def changes(old, new):
     return list(difflib.unified_diff(old, new, lineterm=""))[2:]
 
 
-def live_blocks(key, source, root, new_files):
+def live_blocks(key, source, root, new_files, paths=None, compact=None):
     out, seen = [], {}
-    for path in read_source(source):
+    for path in (read_source(source) if paths is None else paths):
         old = read_lines(os.path.join(source, path))
         same = next((p for p, lines in seen.items() if lines == old), None)
         seen.setdefault(path, old)
@@ -224,6 +224,11 @@ def live_blocks(key, source, root, new_files):
                 out.append("=== %s LIVE DIFF: %s -> %s ===\n%s\n=== %s END LIVE DIFF ===\n"
                            % (key, path, inside[0], diff, key))
                 continue
+        if compact:
+            block = compact(path, old)
+            if block:
+                out.append(block)
+                continue
         out.append("=== %s LIVE FILE: %s ===\n%s\n=== %s END LIVE FILE ===\n" % (key, path, full, key))
     return "\n".join(out)
 
@@ -239,7 +244,7 @@ USABLE_PERCENT = 90
 RESERVED_TOKENS = 32000
 
 
-def prompt_fits(model, prompt):
+def prompt_fits(model, prompt, split=False):
     done = subprocess.run(("codex", "debug", "models"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         found = [m for m in json.loads(done.stdout)["models"] if m["slug"] == model]
@@ -259,6 +264,9 @@ def prompt_fits(model, prompt):
     text = "the review prompt has %d bytes, about %d tokens (a high estimate); the limit for %s is %d tokens (its window is %d)" % (
         size, tokens, model, limit, window)
     if tokens > limit:
+        if split:
+            print("the prompt is too big. " + text)
+            sys.exit(2)
         stop("the prompt is too big. " + text)
     return text
 
@@ -273,6 +281,10 @@ def findings(verdict):
     """The rows of the findings table, as lists of 6 cells. A row that cannot be read stops."""
     with open(verdict, encoding="utf-8") as f:
         text = f.read()
+    return parse_findings(text)
+
+
+def parse_findings(text):
     if len(re.findall(r"^\s*[*_]*verdict[*_]*\s*:", text, re.M | re.I)) != 1:
         stop("the review must have exactly one verdict line")
     part = re.search(r"^## Findings[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
@@ -372,6 +384,14 @@ def rule(verdict):
         text = f.read()
     first = text.split("\n", 1)[0]
     update = re.fullmatch(r"review-rule: update of live version (\d+(?:\.\d+)*)", first)
+    if "review-parts:" in text or '"partIndex":' in text:
+        from review_parts import validate
+        validate(text, verdict)
+        if update:
+            return "update " + update.group(1)
+        if first != "review-rule: full":
+            stop("missing review rule")
+        return "full"
     if update:
         findings(verdict)
         return "update " + update.group(1)
@@ -392,6 +412,8 @@ def main(args):
         print(live_source(*args[1:]))
     elif args[:1] == ["live-blocks"] and len(args) > 4:
         sys.stdout.buffer.write((live_blocks(args[1], args[2], args[3], args[4:]) + "\n").encode())
+    elif args[:1] == ["whole-fits"] and len(args) == 3:
+        print(prompt_fits(*args[1:], split=True))
     elif args[:1] == ["prompt-fits"] and len(args) == 3:
         print(prompt_fits(*args[1:]))
     elif args[:1] == ["set-aside"] and len(args) == 2:
