@@ -52,18 +52,31 @@ hand.
 
 **What is new in 2026.12.26.2.** The package has four types beside
 `@jpisgeek/hyperv`: `/host`, `/vm`, `/image` and `/updates`. They have the same
-methods, arguments and guards as the old type, which still works unchanged. New
-in this version: `provisionLinux` (a Linux VM from a disk image with a
-cloud-init seed disk, a required Secure Boot choice and optional nested
-virtualization), `attachIso`, `detachIso`, `resizeDisk`, `uploadImage`,
-`consoleThumbnail`, `setProcessor`, `setMemory`, `setNetworkAdapter` (MAC
-address spoofing), a read-only `gpuState`, more fields in `discover` (VM ID,
-disk paths, network adapters with MAC, spoofing and VLAN, nesting, Secure Boot,
-free memory and free space of the VM volume),
+methods, arguments and guards as the old type, which still works with the
+renamed global arguments. New in this version: `provisionLinux` (a Linux VM from
+a disk image with a cloud-init seed disk, a required Secure Boot choice and
+optional nested virtualization), `attachIso`, `detachIso`, `resizeDisk`,
+`uploadImage`, `consoleThumbnail`, `setProcessor`, `setMemory`,
+`setNetworkAdapter` (MAC address spoofing), a read-only `gpuState`, more fields
+in `discover` (VM ID, disk paths, network adapters with MAC, spoofing and VLAN,
+nesting, Secure Boot, free memory and free space of the VM volume),
 `waitReady
 addressFrom: kvp-or-neighbor`, and `restartHost` now refuses while VM
-or image work runs. These have unit tests with a fake host only. Details are on
-each type's page; the old type's page has the full change history.
+or image work runs. See each type's page for details.
+
+**Live checks for this release.** On a Hyper-V host, we ran `discover`,
+`gpuState`, `uploadImage`, `provisionLinux` with Secure Boot on, `start`,
+`stop`, `setProcessor`, `setMemory`, `resizeDisk` with an explicit timeout,
+`attachIso` and `detachIso`. We read back MAC spoofing as disabled with
+`setNetworkAdapter`. `delete` removed the VM, its disks and its empty folder.
+`consoleThumbnail` returned a picture before the offset fix. We checked the
+corrected offset locally on that capture, without rerunning the method.
+
+We did not run `restartHost` or `updatesInstall` live. Only fake-host tests
+covered the restart guard's semaphore and mutex. We did not enable MAC spoofing
+or get an address with `kvp-or-neighbor`. We left nested virtualization off in
+`provisionLinux` here. A separate microVM test ran with nested virtualization
+on.
 
 **Linux images.** Use `uploadImage` in `@jpisgeek/hyperv/image` to put the
 `.vhdx` on the host before you run `provisionLinux`.
@@ -85,10 +98,11 @@ definition is its own Swamp instance with its own lock, so a long
   same. Filter by definition or by type.
 - **Different instances can act on one host at the same time.** The host guards
   the dangerous pair: long VM and image work (create, provision, delete,
-  checkpoints, image build, disk delete) holds a slot in a host-wide count, and
-  `restartHost` refuses (`vm-work-running`) while a slot is taken. Work started
-  during a restart refuses with `host-restart-running`; more than 64 parallel
-  jobs refuse with `host-work-full`.
+  checkpoints, image build, disk delete, `resizeDisk`, `attachIso` and the
+  reserve and finish steps of `uploadImage`) holds a slot in a host-wide count,
+  and `restartHost` refuses (`vm-work-running`) while a slot is taken. Work
+  started during a restart refuses with `host-restart-running`; more than 64
+  parallel jobs refuse with `host-work-full`.
 
 **Authentication is public-key only, and left to ssh.** Load an identity the
 target authorizes before running anything here — from an agent, or from your own
@@ -111,9 +125,8 @@ are validated rather than softened — a value that is neither the .NET form nor
 ISO-8601 is rejected, not stored as "no timestamp". Both parse cleanly into
 something wrong if taken at face value, which is the dangerous kind of wrong.
 
-(Hyper-V's `SecureBoot` has the same shape — an enum where **0 means ON**, so
-reading it as a boolean reports the security posture backwards. This extension
-does not collect it. Worth knowing if you extend the model.)
+Hyper-V's `SecureBoot` is also an enum where **0 means ON**. Reading it as a
+boolean reverses the result. `discover` records it as `secureBoot`.
 
 `ConvertTo-Json` returns an object for one item and an array for many, so the
 remote side is always told to emit an array. Code that assumes one shape breaks
@@ -154,17 +167,20 @@ expressions for the Windows setup and PowerShell Direct passwords. These methods
 carry sensitive inputs over SSH stdin using a fixed launcher.
 
 **What is written.** Inventory and lifecycle records include capacity, state,
-checkpoint metadata, and virtual disk paths. PowerShell Direct stores the
-supplied script's exit status, and its bounded output only when `storeOutput` is
-set. Stored output can hold secrets or personal data the script read; only the
-supplied password is scrubbed from it. `exec` records are kept for seven days.
-`guestExec` runs the PowerShell you give it, as the user you give it: treat it
-as remote code execution on the guest. Its `script` argument is marked
-sensitive, as are its `user` and `password` and `provisionWindows`'s whole
-`guest` object, so Swamp redacts them wherever it records arguments. That
-redaction covers Swamp only, not Windows: the script's text reaches PowerShell
-as a cmdlet argument on the host and as a script block in the guest, so Windows
-logging can record it (see below). Keep secrets out of scripts where you can.
+checkpoint metadata, and virtual disk paths. `consoleThumbnail` stores a picture
+of the VM console for seven days. It can show secrets on the screen.
+
+PowerShell Direct stores the supplied script's exit status, and its bounded
+output only when `storeOutput` is set. Stored output can hold secrets or
+personal data the script read; only the supplied password is scrubbed from it.
+`exec` records are kept for seven days. `guestExec` runs the PowerShell you give
+it, as the user you give it: treat it as remote code execution on the guest. Its
+`script` argument is marked sensitive, as are its `user` and `password` and
+`provisionWindows`'s whole `guest` object, so Swamp redacts them wherever it
+records arguments. That redaction covers Swamp only, not Windows: the script's
+text reaches PowerShell as a cmdlet argument on the host and as a script block
+in the guest, so Windows logging can record it (see below). Keep secrets out of
+scripts where you can.
 
 **Linux seed.** The seed disk of `provisionLinux` is not encrypted and stays
 attached to the VM. It holds only the host name, the user name, the SSH public
@@ -344,13 +360,15 @@ with a fixed verdict: `vm-not-unique`, `vm-running-unconfirmed`,
 `remove-vm-failed` means `Remove-VM` itself failed. Only the verdict leaves the
 host.
 
-**After `delete`, run `discover` before trusting other records.** Swamp treats a
-method named `delete` as deleting the whole behavior's resources, so a
-successful `delete` of one VM marks every `vm`, `vmHost`, `vmSwitch` and
-`diskDelete` record of that behavior as deleted. On the host only the named VM
-is removed. Until the next `discover`, an expression such as `data.latest(...)`
-for another VM can read a record marked deleted. This is true of earlier
-versions too.
+**Refresh inventory after `delete`.** The host removes only the named VM. Swamp
+marks all resource records of the definition that ran `delete` as deleted,
+including `vm` records for other VMs.
+
+- With the split types, `/vm` runs `delete`. Run `discover` on the `/host`
+  definition for the same host. Read that definition's `vm` records in inventory
+  expressions. Discovery cannot restore the `/vm` records.
+- With `@jpisgeek/hyperv`, run `discover` on the same definition that ran
+  `delete`. Read its refreshed inventory records.
 
 **Names must identify one object.** PowerShell's `-Name` parameters accept
 wildcards, so `*` is a well-formed argument that means _every_ machine. Every

@@ -24,7 +24,7 @@ caveats: |
   **What is new in 2026.12.26.2.** The package has four types beside
   `@jpisgeek/hyperv`: `/host`, `/vm`, `/image` and `/updates`. They have the
   same methods, arguments and guards as the old type, which still works
-  unchanged. New in this version: `provisionLinux` (a Linux VM from a disk
+  with the renamed global arguments. New in this version: `provisionLinux` (a Linux VM from a disk
   image with a cloud-init seed disk, a required Secure Boot choice and
   optional nested virtualization), `attachIso`, `detachIso`, `resizeDisk`, `uploadImage`,
   `consoleThumbnail`, `setProcessor`, `setMemory`, `setNetworkAdapter`
@@ -32,8 +32,21 @@ caveats: |
   (VM ID, disk paths, network adapters with MAC, spoofing and VLAN, nesting,
   Secure Boot, free memory and free space of the VM volume), `waitReady
   addressFrom: kvp-or-neighbor`, and `restartHost` now refuses while VM or
-  image work runs. These have unit tests with a fake host only. Details are on
-  each type's page; the old type's page has the full change history.
+  image work runs. See each type's page for details.
+
+  **Live checks for this release.** On a Hyper-V host, we ran `discover`,
+  `gpuState`, `uploadImage`, `provisionLinux` with Secure Boot on, `start`,
+  `stop`, `setProcessor`, `setMemory`, `resizeDisk` with an explicit timeout,
+  `attachIso` and `detachIso`. We read back MAC spoofing as disabled with
+  `setNetworkAdapter`. `delete` removed the VM, its disks and its empty folder.
+  `consoleThumbnail` returned a picture before the offset fix. We checked
+  the corrected offset locally on that capture, without rerunning the method.
+
+  We did not run `restartHost` or `updatesInstall` live. Only fake-host tests
+  covered the restart guard's semaphore and mutex. We did not enable MAC
+  spoofing or get an address with `kvp-or-neighbor`. We left nested
+  virtualization off in `provisionLinux` here. A separate microVM test
+  ran with nested virtualization on.
 
   **Linux images.** Use `uploadImage` in `@jpisgeek/hyperv/image` to put
   the `.vhdx` on the host before you run `provisionLinux`.
@@ -55,7 +68,8 @@ caveats: |
     the same. Filter by definition or by type.
   - **Different instances can act on one host at the same time.** The host
     guards the dangerous pair: long VM and image work (create, provision,
-    delete, checkpoints, image build, disk delete) holds a slot in a host-wide
+    delete, checkpoints, image build, disk delete, `resizeDisk`, `attachIso`
+    and the reserve and finish steps of `uploadImage`) holds a slot in a host-wide
     count, and `restartHost` refuses (`vm-work-running`) while a slot is
     taken. Work started during a restart refuses with `host-restart-running`;
     more than 64 parallel jobs refuse with `host-work-full`.
@@ -83,9 +97,8 @@ caveats: |
   cleanly into something wrong if taken at face value, which is the dangerous
   kind of wrong.
 
-  (Hyper-V's `SecureBoot` has the same shape — an enum where **0 means ON**,
-  so reading it as a boolean reports the security posture backwards. This
-  extension does not collect it. Worth knowing if you extend the model.)
+  Hyper-V's `SecureBoot` is also an enum where **0 means ON**. Reading it as
+  a boolean reverses the result. `discover` records it as `secureBoot`.
 
   `ConvertTo-Json` returns an object for one item and an array for many, so
   the remote side is always told to emit an array. Code that assumes one shape
@@ -126,7 +139,10 @@ security: |
   These methods carry sensitive inputs over SSH stdin using a fixed launcher.
 
   **What is written.** Inventory and lifecycle records include capacity, state,
-  checkpoint metadata, and virtual disk paths. PowerShell Direct stores the
+  checkpoint metadata, and virtual disk paths. `consoleThumbnail` stores a
+  picture of the VM console for seven days. It can show secrets on the screen.
+
+  PowerShell Direct stores the
   supplied script's exit status, and its bounded output only when
   `storeOutput` is set. Stored output can hold secrets or personal data the
   script read; only the supplied password is scrubbed from it. `exec`
@@ -326,13 +342,15 @@ security: |
   `pre-check-failed` for anything else. `remove-vm-failed` means `Remove-VM`
   itself failed. Only the verdict leaves the host.
 
-  **After `delete`, run `discover` before trusting other records.** Swamp
-  treats a method named `delete` as deleting the whole behavior's
-  resources, so a successful `delete` of one VM marks every `vm`, `vmHost`,
-  `vmSwitch` and `diskDelete` record of that behavior as deleted. On the
-  host only the named VM is removed. Until the next `discover`, an
-  expression such as `data.latest(...)` for another VM can read a record
-  marked deleted. This is true of earlier versions too.
+  **Refresh inventory after `delete`.** The host removes only the named VM.
+  Swamp marks all resource records of the definition that ran `delete` as
+  deleted, including `vm` records for other VMs.
+
+  - With the split types, `/vm` runs `delete`. Run `discover` on the `/host`
+    definition for the same host. Read that definition's `vm` records in
+    inventory expressions. Discovery cannot restore the `/vm` records.
+  - With `@jpisgeek/hyperv`, run `discover` on the same definition that ran
+    `delete`. Read its refreshed inventory records.
 
   **Names must identify one object.** PowerShell's `-Name` parameters accept
   wildcards, so `*` is a well-formed argument that means *every* machine.
@@ -374,7 +392,9 @@ typeSummaries:
     Windows updates on the host: scan and install. The windows-updates report reads them.
 typeCaveats:
   "@jpisgeek/hyperv": |
-    **This type still works and is not changed.** Use `@jpisgeek/hyperv/host`,
+    **This type still works.** Swamp moves the stored global arguments
+    `user` and `timeoutSec` to `sshUser` and `sshTimeoutSec`.
+    Use `@jpisgeek/hyperv/host`,
     `/vm`, `/image` and `/updates` for new setups; see "Which type to use" on the
     package page. Its methods are the same definitions as theirs.
 
@@ -478,8 +498,8 @@ typeCaveats:
       `allowBaseDisk: true` (the seed is not a differencing disk). A failure in `provisionLinux`
       removes the VM, `system.vhdx`, `seed.vhdx` and the empty folder, and
       never the base image.
-    - These changes have unit tests with a fake host only. They have not been
-      run on a host.
+    - For the methods tested on a host and the limits of those tests, see
+      [Live checks for this release](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README.md).
 
     **Change notes (2026.12.26.1).**
 
@@ -496,8 +516,8 @@ typeCaveats:
       but skipped is still not clean.
     - **`createVm` takes `secureBootTemplate`.** The default,
       `MicrosoftWindows`, is what earlier versions always set. Set
-      `MicrosoftUEFICertificateAuthority` for a Linux image; see "Linux
-      guests". `provisionWindows` refuses the argument. The new value has unit
+      `MicrosoftUEFICertificateAuthority` for a Linux image; see "Linux guests" on the
+      [VM page](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README-vm.md). `provisionWindows` refuses the argument. The new value has unit
       tests only; it has not been run on a host.
     - **An unknown VM state is stored as `unrecognised-state`.** `discover`
       stored whatever text the host reported.
@@ -677,7 +697,7 @@ typeCaveats:
       host-supplied VM name.
     - **`guestExec`'s `user` is marked sensitive**, like the host login, so
       Swamp redacts the guest account name.
-    - **The global `sshTimeoutSec` is capped at 3600 seconds.** A larger value is
+    - **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
       refused instead of leaving SSH calls without a usable timeout. An
       existing behavior that stores a larger number is lowered to 3600 by
       Swamp's upgrade the first time it runs on this version.
@@ -969,4 +989,5 @@ typeCaveats:
     **With the split types**, run `updatesScan` and `updatesInstall` on the
     updates definition and `restartHost` and `waitHost` on the host definition of
     the same host. The report pairs them when the run has exactly one host
-    definition that restarts; a run with two is not judged.
+    definition that runs `restartHost` or `waitHost`. If two definitions run
+    either method, the report cannot judge the run, even if one only waits.

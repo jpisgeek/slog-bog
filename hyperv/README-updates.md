@@ -139,4 +139,5 @@ holding host inventory, like the resources this model writes.
 **With the split types**, run `updatesScan` and `updatesInstall` on the updates
 definition and `restartHost` and `waitHost` on the host definition of the same
 host. The report pairs them when the run has exactly one host definition that
-restarts; a run with two is not judged.
+runs `restartHost` or `waitHost`. If two definitions run either method, the
+report cannot judge the run, even if one only waits.

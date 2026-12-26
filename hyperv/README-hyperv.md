@@ -396,7 +396,8 @@ be used again.
 
 ## Notes
 
-**This type still works and is not changed.** Use `@jpisgeek/hyperv/host`,
+**This type still works.** Swamp moves the stored global arguments `user` and
+`timeoutSec` to `sshUser` and `sshTimeoutSec`. Use `@jpisgeek/hyperv/host`,
 `/vm`, `/image` and `/updates` for new setups; see "Which type to use" on the
 package page. Its methods are the same definitions as theirs.
 
@@ -498,8 +499,8 @@ SSH call.
   `seed.vhdx` with `deleteDisk` and `allowBaseDisk: true` (the seed is not a
   differencing disk). A failure in `provisionLinux` removes the VM,
   `system.vhdx`, `seed.vhdx` and the empty folder, and never the base image.
-- These changes have unit tests with a fake host only. They have not been run on
-  a host.
+- For the methods tested on a host and the limits of those tests, see
+  [Live checks for this release](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README.md).
 
 **Change notes (2026.12.26.1).**
 
@@ -517,8 +518,10 @@ SSH call.
   still not clean.
 - **`createVm` takes `secureBootTemplate`.** The default, `MicrosoftWindows`, is
   what earlier versions always set. Set `MicrosoftUEFICertificateAuthority` for
-  a Linux image; see "Linux guests". `provisionWindows` refuses the argument.
-  The new value has unit tests only; it has not been run on a host.
+  a Linux image; see "Linux guests" on the
+  [VM page](https://github.com/jpisgeek/slog-bog/blob/main/hyperv/README-vm.md).
+  `provisionWindows` refuses the argument. The new value has unit tests only; it
+  has not been run on a host.
 - **An unknown VM state is stored as `unrecognised-state`.** `discover` stored
   whatever text the host reported.
 - **A cancel or a timeout while the request is sent is reported as one.** It
@@ -684,7 +687,7 @@ SSH call.
   host-supplied VM name.
 - **`guestExec`'s `user` is marked sensitive**, like the host login, so Swamp
   redacts the guest account name.
-- **The global `sshTimeoutSec` is capped at 3600 seconds.** A larger value is
+- **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
   refused instead of leaving SSH calls without a usable timeout. An existing
   behavior that stores a larger number is lowered to 3600 by Swamp's upgrade the
   first time it runs on this version.
