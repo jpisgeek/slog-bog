@@ -221,19 +221,10 @@ mkdir -p "reviews/$name"
 # Swamp keeps its adversarial report beside the verdicts, so it is committed
 # with them and a retry finds it. Its file name uses Swamp's own content hash.
 export SWAMP_EXTENSION_REVIEW_DIR="$root/reviews/$name"
-# An answer of "incomplete input" says nothing about the code, so it is no verdict:
-# not a PASS, and not a FAIL that stops a new run. It stays as a record under its
-# own name. A real FAIL is never set aside (release-rules.py decides).
-set_aside() {
-  local record
-  record="$(python3 scripts/release-rules.py set-aside "$1" "$SWAMP_EXTENSION_REVIEW_DIR/swamp-extension-review")" ||
-    { echo "REFUSING: cannot set aside the incomplete review $1." >&2; exit 1; }
-  echo "NO VERDICT: the reviewer did not get the whole input. Record: $record"
-}
+# One old review is no verdict (NOT_A_VERDICT in release-rules.py). It becomes a record.
 if [ -f "$verdict" ]; then
-  no_input="$(python3 scripts/release-rules.py incomplete "$verdict")" ||
-    { echo "REFUSING: cannot read the verdict $verdict." >&2; exit 1; }
-  if [ "$no_input" = "yes" ]; then set_aside "$verdict"; fi
+  python3 scripts/release-rules.py set-aside "$verdict" ||
+    { echo "REFUSING: cannot set aside $verdict." >&2; exit 1; }
 fi
 
 # The warnings rule. Arguments: the review ruleIds this dry run allows.
@@ -365,7 +356,7 @@ rule_holds() {
   return 1
 }
 # One review per content hash. An unchanged extension keeps its verdict, and a
-# FAIL verdict is never rerun (an incomplete input is no verdict, see set_aside). Why existing verdicts stand after a reviewer
+# FAIL verdict is never rerun. Why existing verdicts stand after a reviewer
 # change: docs/publishing.md.
 if [ -f "$verdict" ]; then
   echo "verdict already on file for ${hash:0:12}…: $verdict"
@@ -462,13 +453,6 @@ else
       rm -f "$verdict.tmp" "$skeleton"
       echo "REFUSING: the review text has a private name, or the scan failed. It is not kept." >&2; exit 1
     fi
-  fi
-  no_input="$(python3 scripts/release-rules.py incomplete "$verdict.tmp")" ||
-    { rm -f "$verdict.tmp" "$skeleton"; echo "cannot read the review" >&2; exit 1; }
-  if [ "$no_input" = "yes" ]; then
-    rm -f "$skeleton"
-    set_aside "$verdict.tmp"
-    echo "This is not a PASS. You can run the review of this content again." >&2; exit 1
   fi
   if [ -n "$report_path" ]; then
     mkdir -p "$(dirname "$report_path")"

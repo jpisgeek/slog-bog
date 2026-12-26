@@ -71,12 +71,12 @@ read files outside the repo. Its verdict is public. It now runs in an empty
 folder with no shell, file, app or plugin access, and its text is scanned for
 private names before it is kept.
 
-## The prompt must fit, and an incomplete input is no verdict
+## The prompt must fit the reviewer
 
 **2026-12-26.** The update rule sent the whole live version beside the new one. A pull
 holds `hyperv.ts` twice, so the hyperv prompt was about 960 KB, near the 272,000-token
 window of the reviewer. One run said PASS. The next one, after a small fix, said that
-its input was cut, and that FAIL then blocked the content for good. Three rules now:
+its input was cut, and that FAIL then blocked the content for good. Two rules now:
 
 - The live version goes in as changes from the live files to the new files. The new
   file and the changes give back the live file exactly, so no evidence is lost.
@@ -84,12 +84,11 @@ its input was cut, and that FAIL then blocked the content for good. Three rules 
   the model, and names the size and the limit. The estimate is high on purpose (2 bytes
   for each token, 1 for base64 and the like; real runs used 3.6 to 3.9). The window comes from Codex's own model
   list. A model that the list does not offer Daybreak for is refused too.
-- A review that says only "incomplete input" is no verdict. It stays in
-  `reviews/<name>/` as `<hash>.incomplete-<time>.md`, never counts as a PASS, and
-  the same content can be reviewed again. Every line of it must be
-  the fixed text of the review format; else it is a real FAIL, which is never rerun.
-  The one hyperv review above is older than that text. `release-rules.py` names it by
-  file name and SHA-256 as the only exception (claude-studio, 2026-12-26).
+
+The prompt is measured, so an incomplete input should not happen again. If it does, that
+review is a FAIL like any other. The hyperv review above is the one exception:
+`release-rules.py` names it by path and SHA-256 (claude-studio, 2026-12-26) and keeps it
+as a record. Another exception needs its own line there, in a reviewed diff.
 
 ## Why the 2026-12-17 refactor
 

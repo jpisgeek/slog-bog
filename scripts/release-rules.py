@@ -20,11 +20,8 @@
       back the live file exactly.
   release-rules.py prompt-fits <model> <prompt file>
       Exit 1 unless Codex offers Daybreak for the model and the prompt fits it.
-  release-rules.py incomplete <verdict file>
-      Print "yes" if the review says only that its input was incomplete, else "no".
-  release-rules.py set-aside <verdict file> <reports folder>
-      Rename an incomplete review, and the report made from it, to a name that no
-      release step reads as a verdict. Print the new name.
+  release-rules.py set-aside <verdict file>
+      Rename the one review in NOT_A_VERDICT, and its report. Else do nothing.
   release-rules.py old-faults <verdict file> [<live source folder>]
       Check the findings table of a new review and print its old-fault rows.
       Without the folder the full rule applies, and one such row exits 1.
@@ -332,96 +329,36 @@ def old_faults(verdict, source=None):
     return ["| " + " | ".join(row) + " |" for row in rows]
 
 
-# The fixed text for an incomplete input (review/secrets-security-pass.md). This is
-# a list of the lines that such a review can have, and incomplete() compares every
-# raw line with it. Nothing is parsed or left out first, so no part of a review can
-# hold a finding about the code that this check does not see.
-INPUT_CUT = r"(?:[\w./-]+(?::\d+)?: )?input (?:truncated|incomplete); cannot (?:verify|run mechanical (?:schema|name) checks)\."
-INPUT_ROW = (r"\| 1 \| block \| `?[\w./-]+:\d+`? \| The review input was (?:truncated|incomplete)\."
-             r"(?: The full published file set and all resource writes cannot be verified\.)?"
-             r" \| `(?:…\d+ tokens truncated…|missing file: [\w./-]+)`"
-             r" \| Provide the complete bordered input and request a new review\. \|")
-INPUT_LINE = re.compile("|".join((
-    r"", r"review-rule: (?:full|update of live version [\d.]+)", r"# Secrets & Security Review",
-    r"extension: [\w@/-]+ +version: [\d.]+", r"content-hash: [0-9a-f]{64}",
-    r"reviewer: [\w.-]+(?: [\w.-]+)? +date: [\d-]+", r"verdict: FAIL \(incomplete input\)",
-    r"## (?:%s)" % "|".join(re.escape(h) for h in HEADINGS[1:]),
-    r"\| # \| severity \| file:line \| what \| evidence \| fix \|", r"\|(?:-+\|){6}", INPUT_ROW,
-    r"\d\. (?:Secrets and identifying information|Credential handling|Transport and network|Untrusted input|"
-    r"Supply chain|Documentation matches code|Data written): (?:not verified|see findings)\.",
-    r"- Not verified\.",
-    # The report, with one dimension on one line or on several.
-    r"```json", r"```", r"[{}]", r"\},?", r"\]", r'"dimensions": ?\[',
-    r'"extension": ?"@[\w-]+/[\w-]+",', r'"version": ?"[\d.]+",', r'"reviewedAt": ?"(?:[\dTZ:.+-]+|<ISO-8601 timestamp>)",',
-    r'"id": ?"[a-z-]+",', r'"verdict": ?"issue",', r'"note": ?"%s"' % INPUT_CUT,
-    r'\{ ?"id": ?"[a-z-]+", ?"verdict": ?"issue", ?"note": ?"%s" ?\},?' % INPUT_CUT)))
+# The one review that is no verdict: its path, its report, and the SHA-256 of each.
+# Gate 6 of hyperv 2026.12.26.1 got a prompt that was cut ("175070 tokens truncated").
+# Its only finding is the cut input, and each dimension of its report says "input
+# truncated; cannot ...", so it judges no code. claude-studio read it and allowed
+# this on 2026-12-26. Every other FAIL stands, also one for an incomplete input.
+# A person can add another review here only in a reviewed diff.
+NOT_A_VERDICT = [
+    ("reviews/hyperv/6c692136d5dd06ea5f72b990c9c9b25cd0052a7f31867b7583d31c13871e4333.md",
+     "8092a78b249c0e026331f4fe56b6c9314657cffe9c49b85bd87cf447835db234",
+     "reviews/hyperv/swamp-extension-review/_jpisgeek_hyperv-ece786983d52658b9dbc53113cce9e2667f827fe6ad650f4e5339b04b72f7e7b.json",
+     "e090e0c114c0157954d530f8cba20493edf0ea673374ada90d39e062b8fe0fa4"),
+]
 
 
-# One review from before the fixed text existed, by file name and full SHA-256.
-# Gate 6 of hyperv 2026.12.26.1 got a prompt that was cut ("175070 tokens
-# truncated"). Its only finding is the cut input, and each dimension of its report
-# says "input truncated; cannot ...", so it judges no code. Its "Data written"
-# section has free text, so the rule above cannot accept it. claude-studio read it
-# and allowed this one exception on 2026-12-26. Do not add others: a review
-# made now has the fixed text or it is a real FAIL.
-INCOMPLETE_BEFORE_FIXED_TEXT = {
-    "6c692136d5dd06ea5f72b990c9c9b25cd0052a7f31867b7583d31c13871e4333.md":
-        "8092a78b249c0e026331f4fe56b6c9314657cffe9c49b85bd87cf447835db234",
-}
-
-
-def report_key(text):
-    """A report as (extension, version, dimensions), or None if it cannot be read."""
-    try:
-        rep = json.loads(text)
-        return rep["extension"], rep["version"], [
-            (d["id"], {"n/a": "na"}.get(d["verdict"], d["verdict"]), d.get("note") or "") for d in rep["dimensions"]]
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return None
-
-
-def last_report(text):
-    blocks = re.findall(r"```json[ \t]*\n(.*?)\n```", text, re.S)
-    return report_key(blocks[-1]) if blocks else None
-
-
-def incomplete(verdict):
-    """True only when the review says that its input was incomplete, and no more."""
-    with open(verdict, "rb") as f:
-        data = f.read()
-    if INCOMPLETE_BEFORE_FIXED_TEXT.get(os.path.basename(verdict)) == hashlib.sha256(data).hexdigest():
-        return True
-    lines = [line.strip(" ") for line in data.decode("utf-8").split("\n")]
-    return all(INPUT_LINE.fullmatch(line) for line in lines) and \
-        lines.count("verdict: FAIL (incomplete input)") == 1 and \
-        sum(re.fullmatch(INPUT_ROW, line) is not None for line in lines) == 1
-
-
-def set_aside(verdict, reports):
-    if not incomplete(verdict):
-        stop("this review is a verdict, it cannot be set aside: " + verdict)
-    time = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    base = "%s.incomplete-%s" % (re.sub(r"\.md(\.tmp)?$", "", verdict), time)
-    if os.path.lexists(base + ".md") or os.path.lexists(base + ".json"):
-        stop("there is already a record with the name " + base)
-    # publish.sh writes a report only with a verdict file, so a new answer (.tmp) has
-    # none. The report of an old verdict file has its extension, version and
-    # dimensions. incomplete() proved that each dimension says only "cannot verify",
-    # so a report that matches holds no review of any code.
-    with open(verdict, encoding="utf-8") as f:
-        ours = last_report(f.read())
-    found = []
-    if ours and verdict.endswith(".md") and os.path.isdir(reports):
-        for name in sorted(os.listdir(reports)):
-            with open(os.path.join(reports, name), encoding="utf-8") as f:
-                if report_key(f.read()) == ours:
-                    found.append(os.path.join(reports, name))
-    if len(found) > 1:
-        stop("more than one report matches this review: " + ", ".join(found))
-    if found:
-        os.rename(found[0], base + ".json")
-    os.rename(verdict, base + ".md")
-    return base + ".md"
+def set_aside(verdict):
+    def digest(path):
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    for path, path_sha, report, report_sha in NOT_A_VERDICT:
+        if verdict == path and digest(path) == path_sha:
+            if digest(report) != report_sha:
+                stop("the report of the review to set aside has changed: " + report)
+            record = re.sub(r"\.md$", ".incomplete", path)
+            if os.path.lexists(record + ".md") or os.path.lexists(record + ".json"):
+                stop("there is already a record with the name " + record)
+            # The report too: while it is in place, Swamp asks for no new one.
+            os.rename(report, record + ".json")
+            os.rename(path, record + ".md")
+            return "NO VERDICT: this review did not get the whole input. Record: %s.md" % record
+    return ""
 
 
 def rule(verdict):
@@ -451,10 +388,8 @@ def main(args):
         sys.stdout.buffer.write((live_blocks(args[1], args[2], args[3], args[4:]) + "\n").encode())
     elif args[:1] == ["prompt-fits"] and len(args) == 3:
         print(prompt_fits(*args[1:]))
-    elif args[:1] == ["incomplete"] and len(args) == 2:
-        print("yes" if incomplete(args[1]) else "no")
-    elif args[:1] == ["set-aside"] and len(args) == 3:
-        print(set_aside(*args[1:]))
+    elif args[:1] == ["set-aside"] and len(args) == 2:
+        print(set_aside(args[1]))
     elif args[:1] == ["old-faults"] and len(args) in (2, 3):
         for row in old_faults(*args[1:]):
             print(row)
