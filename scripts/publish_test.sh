@@ -53,6 +53,7 @@ if [ "$1 $2" = "extension pull" ]; then
   [ "${STUB_PULL:-ok}" = wrong-version ] && v=2026.1.1.8
   printf 'name: "%s"\nversion: %s\n' "$n" "$v" > "$d/manifest.yaml"
   printf 'export const live = "code people have now";\n' > "$d/models/pubtest.ts"
+  mkdir -p "$d/files"; printf '# Live README\n\nThe live README has this line.\n' > "$d/files/README.md"
   if [ "${STUB_PULL:-ok}" = near ]; then # the new files, with one line changed, and a second copy
     mkdir -p "$d/reports" "$d/files"; sed 's/Return ok/Return fine/' "$STUB_NEW"/pubtest.ts > "$d/models/pubtest.ts"
     cp "$d/models/pubtest.ts" "$d/reports/pubtest.ts"; cp "$STUB_NEW"/LICENSE "$d/files/LICENSE"
@@ -669,12 +670,15 @@ while IFS='~' read -r what row want; do
   check "an old fault $what refuses; no verdict is kept" \
     eval '[ $rc -ne 0 ] && has "$want" && [ -z "$(verdict_file)" ] && ! pushed'
 done <<'CASES'
-that quotes code the live version does not have~| 1 | old-fault | x.ts:1 | f | `const invented = "not there";` | later |~quotes no full line of the live version
-with no quote~| 1 | old-fault | x.ts:1 | f | see the live file | later |~quotes no full line of the live version
-with a quote that is too short~| 1 | old-fault | x.ts:1 | f | `const` | later |~quotes no full line of the live version
-with the quote in another cell~| 1 | old-fault | `export const live = "code people have now";` | f | new code | later |~quotes no full line of the live version
-with a quote of a part of a line~| 1 | old-fault | x.ts:1 | f | `const live = "code people` | later |~quotes no full line of the live version
-with no first pipe~1 | old-fault | x.ts:1 | f | new code | later~quotes no full line of the live version
+that quotes code the live version does not have~| 1 | old-fault | x.ts:1 | f | `const invented = "not there";` | later |~quotes no full line of the live code
+with no quote~| 1 | old-fault | x.ts:1 | f | see the live file | later |~quotes no full line of the live code
+with a quote that is too short~| 1 | old-fault | x.ts:1 | f | `const` | later |~quotes no full line of the live code
+with the quote in another cell~| 1 | old-fault | `export const live = "code people have now";` | f | new code | later |~quotes no full line of the live code
+with a quote of a part of a line~| 1 | old-fault | x.ts:1 | f | `const live = "code people` | later |~quotes no full line of the live code
+with one more space inside the quote~| 1 | old-fault | x.ts:1 | f | `export const live = "code  people have now";` | later |~quotes no full line of the live code
+that quotes the live README~| 1 | old-fault | x.ts:1 | f | `The live README has this line.` | later |~quotes no full line of the live code
+that quotes the live manifest~| 1 | old-fault | x.ts:1 | f | `version: 2026.1.1.0` | later |~quotes no full line of the live code
+with no first pipe~1 | old-fault | x.ts:1 | f | new code | later~quotes no full line of the live code
 with another spelling~| 1 | old_fault | x.ts:1 | f | `export const live = "code people have now";` | later |~cannot read this row
 with a missing cell~| 1 | old-fault | x.ts:1 | `export const live = "code people have now";` | later |~cannot read this row
 that is a mechanical failure~| 1 | **old-fault** | x.ts:1 | MECHANICAL: f | `export const live = "code people have now";` | later |~always blocks

@@ -314,18 +314,24 @@ def findings(verdict):
     return rows
 
 
+# Only these files hold code. A line of a README, a manifest or a data file proves
+# no old fault in the code.
+CODE = (".ts", ".tsx", ".js", ".mjs", ".py", ".sh", ".css", ".html")
+
+
 def old_faults(verdict, source=None):
     rows = [row for row in findings(verdict) if row[1] == "old-fault"]
     if rows and source is None:
         stop("the review used old-fault, but the full rule applies")
-    live = {squeeze(line) for text in (read_source(source).values() if rows else ())
-            for line in text.splitlines()}
+    # The quote is the exact line. Only the spaces at its two ends can differ.
+    live = {line.strip() for path, text in (read_source(source).items() if rows else ())
+            if path.endswith(CODE) for line in text.splitlines()}
     for row in rows:
         if "MECHANICAL:" in " ".join(row):
             stop("a MECHANICAL failure always blocks, it cannot be an old fault: " + row[3])
-        quotes = [squeeze(q) for q in re.findall(r"`([^`]+)`", row[4])]
+        quotes = [q.strip() for q in re.findall(r"`([^`]+)`", row[4])]
         if not any(len(q) >= 12 and q in live for q in quotes):
-            stop("the evidence of an old-fault quotes no full line of the live version: " + row[3])
+            stop("the evidence of an old-fault quotes no full line of the live code: " + row[3])
     return ["| " + " | ".join(row) + " |" for row in rows]
 
 
