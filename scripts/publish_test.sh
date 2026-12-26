@@ -141,7 +141,13 @@ if m:
         rep["version"] = "2000.1.1.1"
     elif mode == "no-note":
         rep["dimensions"][1].update(verdict="issue", note=" ")
-    text += "\n## Adversarial report\n```json\n" + json.dumps(rep, indent=2) + "\n```\n"
+    if mode == "dup-key":
+        for d in rep["dimensions"]:
+            d.update(verdict="issue", note="input truncated; cannot verify.")
+    body = json.dumps(rep, indent=2)
+    if mode == "dup-key":
+        body = body.replace('"note":', '"note": "x.ts:9 logs a password",\n      "note":', 1)
+    text += "\n## Adversarial report\n```json\n" + body + "\n```\n"
 open(sys.argv[1], "w").write(text)
 PY
 STUB
@@ -817,7 +823,7 @@ for d in rep["dimensions"]:
     d.update(verdict="issue", note="input truncated; cannot verify.")
 json.dump(rep, open(sys.argv[2], "w"))
 open(sys.argv[1], "w").write("review-rule: full\n# Secrets & Security Review\nverdict: FAIL (incomplete input)\n\n## Findings\n"
-    "| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |\n\n## Adversarial report\n```json\n%s\n```\n" % json.dumps(rep))
+    "| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |\n\n## Adversarial report\n```json\n%s\n```\n" % json.dumps(rep, indent=2))
 PY
 run_publish JP-GO
 check "an old incomplete verdict and its report are set aside, then the review runs" \
@@ -836,6 +842,8 @@ that also names a fault in its text~| 1 | block | x.ts:1 | The review input was 
 that also names a fault in its evidence~| 1 | block | x.ts:1 | The review input was truncated. | `log(password)` | Provide the complete bordered input and request a new review. |
 that also names a fault in its fix~| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Do not log the password. |
 with a note row~| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |\n| 2 | note | x.ts:9 | The code logs a password. | `x` | fix |
+with a fault in a second table header~| # | severity | x.ts:9 | BLOCK: logs a password | e | fix |\n| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |
+with a fault under a repeated key of its report~| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |~dup-key
 with a fault in its report~| 1 | block | x.ts:1 | The review input was truncated. | `…175 tokens truncated…` | Provide the complete bordered input and request a new review. |~issue
 whose one block is about the code~| 1 | block | x.ts:9 | Missing input validation. | `x` | fix |
 CASES
