@@ -255,13 +255,14 @@ Grow a fixed or dynamic VHDX on an Off VM without checkpoints. The guest
 partition and file system do not grow here. On most Linux cloud images,
 cloud-init runs growpart on the next boot.
 
-| argument      | type    | required | default | description                            |
-| ------------- | ------- | -------- | ------- | -------------------------------------- |
-| `vmName`      | string  | yes      |         | Name of the target virtual machine.    |
-| `confirmName` | string  | yes      |         | Repeat vmName exactly, including case. |
-| `diskPath`    | string  | yes      |         |                                        |
-| `sizeGb`      | integer | yes      |         | New total size in GiB.                 |
-| `confirmGrow` | boolean | yes      |         |                                        |
+| argument      | type    | required | default | description                                                      |
+| ------------- | ------- | -------- | ------- | ---------------------------------------------------------------- |
+| `vmName`      | string  | yes      |         | Name of the target virtual machine.                              |
+| `confirmName` | string  | yes      |         | Repeat vmName exactly, including case.                           |
+| `diskPath`    | string  | yes      |         | Use the path shown by the VM drive. See diskPaths from discover. |
+| `sizeGb`      | integer | yes      |         | New total size in GiB.                                           |
+| `confirmGrow` | boolean | yes      |         | Must be true to confirm growth.                                  |
+| `timeoutSec`  | integer | no       | `1800`  | SSH timeout in seconds for disk growth.                          |
 
 #### `start`
 
@@ -363,6 +364,8 @@ package page. Its methods are the same definitions as theirs.
 
 **Change notes (2026.12.26.2).**
 
+- `resizeDisk` grows a VHDX. A failure can leave the disk grown. `uploadImage`
+  copies a VHDX to the host. `consoleThumbnail` captures the VM screen as a PNG.
 - **Read GPU and VM settings.** `gpuState` reads GPU partitions and assignable
   devices. `discover` now records `nestedVirtualization` and `secureBoot` for
   each VM. Secure Boot is null for Generation 1.

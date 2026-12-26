@@ -151,13 +151,14 @@ Grow a fixed or dynamic VHDX on an Off VM without checkpoints. The guest
 partition and file system do not grow here. On most Linux cloud images,
 cloud-init runs growpart on the next boot.
 
-| argument      | type    | required | default | description                            |
-| ------------- | ------- | -------- | ------- | -------------------------------------- |
-| `vmName`      | string  | yes      |         | Name of the target virtual machine.    |
-| `confirmName` | string  | yes      |         | Repeat vmName exactly, including case. |
-| `diskPath`    | string  | yes      |         |                                        |
-| `sizeGb`      | integer | yes      |         | New total size in GiB.                 |
-| `confirmGrow` | boolean | yes      |         |                                        |
+| argument      | type    | required | default | description                                                      |
+| ------------- | ------- | -------- | ------- | ---------------------------------------------------------------- |
+| `vmName`      | string  | yes      |         | Name of the target virtual machine.                              |
+| `confirmName` | string  | yes      |         | Repeat vmName exactly, including case.                           |
+| `diskPath`    | string  | yes      |         | Use the path shown by the VM drive. See diskPaths from discover. |
+| `sizeGb`      | integer | yes      |         | New total size in GiB.                                           |
+| `confirmGrow` | boolean | yes      |         | Must be true to confirm growth.                                  |
+| `timeoutSec`  | integer | no       | `1800`  | SSH timeout in seconds for disk growth.                          |
 
 #### `start`
 
@@ -244,9 +245,12 @@ be used again.
 **Grow a disk.** Stop the VM and remove checkpoints before you use `resizeDisk`.
 Set `sizeGb` to the new total size in GiB. Repeat the exact VM name in
 `confirmName` and set `confirmGrow` to true. Only an unshared, fixed or dynamic
-VHDX can grow. The method leaves the guest partition and file system unchanged.
-On most Linux cloud images, cloud-init runs `growpart` on the next boot. Check
-the file system size after boot.
+VHDX can grow. A failure can leave the disk grown. After a lost reply, the
+method checks the size again. An unchanged size at that check does not rule out
+later growth. Retry with the same target to verify and record it without growing
+it again. The method leaves the guest partition and file system unchanged. On
+most Linux cloud images, cloud-init runs `growpart` on the next boot. Check the
+file system size after boot.
 
 **Console pictures.** `consoleThumbnail` captures the screen of a running VM as
 a PNG (up to 2 MiB). The picture can show secrets typed on the guest console, so

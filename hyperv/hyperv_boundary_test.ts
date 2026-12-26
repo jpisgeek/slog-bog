@@ -194,6 +194,12 @@ const CASES: Case[] = [
     replies: [{
       vmName: "vm1",
       diskPath: "C:\\vm1.vhdx",
+      fileId: "A".repeat(48),
+      sizeBytes: 2 ** 32,
+      vhdType: "Dynamic",
+    }, {
+      vmName: "vm1",
+      diskPath: "C:\\vm1.vhdx",
       oldSizeBytes: 2 ** 32,
       newSizeBytes: 2 ** 33,
       vhdType: "Dynamic",
@@ -594,6 +600,9 @@ for (const c of CASES) {
           bad,
           ...c.replies.slice(i + 1),
         ];
+        // A failed resize reply triggers one read-only check.
+        const recover = c.method === "resizeDisk" && i === 1;
+        if (recover) replies.push(c.replies[0]);
         const written: unknown[] = [];
         const err = await assertRejects(() => run(c, replies, written));
         const message = (err as Error).message;
@@ -601,7 +610,11 @@ for (const c of CASES) {
         assertFalse(message.includes(MARK), "injected text echoed");
         assertFalse(message.includes("12345"), "injected value echoed");
         assertEquals(written.length, 0, "a resource was written");
-        assertEquals(spawned, i + 1, "the method went on past the bad reply");
+        assertEquals(
+          spawned,
+          i + 1 + Number(recover),
+          "the method went on past the bad reply",
+        );
       });
     }
   });

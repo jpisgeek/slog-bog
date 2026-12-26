@@ -23,7 +23,8 @@ caveats: |
   same methods, arguments and guards as the old type, which still works
   unchanged. New in this version: `provisionLinux` (a Linux VM from a disk
   image with a cloud-init seed disk, a required Secure Boot choice and
-  optional nested virtualization), `setProcessor`, `setMemory`, a read-only
+  optional nested virtualization), `resizeDisk`, `uploadImage`,
+  `consoleThumbnail`, `setProcessor`, `setMemory`, a read-only
   `gpuState`, more fields in `discover` (VM ID, disk paths, nesting, Secure
   Boot, free memory and free space of the VM volume), `waitReady
   addressFrom: kvp-or-neighbor`, and `restartHost` now refuses while VM or
@@ -358,7 +359,7 @@ security: |
 pages: true
 typeSummaries:
   "@jpisgeek/hyperv": >-
-    All 21 methods in one type. It still works; use the four types below for new setups.
+    All methods in one type. It still works; use the four types below for new setups.
   "@jpisgeek/hyperv/host": >-
     The host: discover (VMs, switches, disks, free memory and space), GPU state, restart, wait for a stable boot.
   "@jpisgeek/hyperv/vm": >-
@@ -377,6 +378,9 @@ typeCaveats:
 
     **Change notes (2026.12.26.2).**
 
+    - `resizeDisk` grows a VHDX. A failure can leave the disk grown.
+      `uploadImage` copies a VHDX to the host. `consoleThumbnail` captures
+      the VM screen as a PNG.
     - **Read GPU and VM settings.** `gpuState` reads GPU partitions and
       assignable devices. `discover` now records `nestedVirtualization` and
       `secureBoot` for each VM. Secure Boot is null for Generation 1.
@@ -683,7 +687,11 @@ typeCaveats:
     **Grow a disk.** Stop the VM and remove checkpoints before you use
     `resizeDisk`. Set `sizeGb` to the new total size in GiB. Repeat the exact
     VM name in `confirmName` and set `confirmGrow` to true. Only an unshared,
-    fixed or dynamic VHDX can grow. The method leaves the guest partition
+    fixed or dynamic VHDX can grow. A failure can leave the disk grown.
+    After a lost reply, the method checks the size again. An unchanged
+    size at that check does not rule out later growth. Retry with the same
+    target to verify and record it without growing it again.
+    The method leaves the guest partition
     and file system unchanged. On most Linux cloud images, cloud-init runs
     `growpart` on the next boot. Check the file system size after boot.
 

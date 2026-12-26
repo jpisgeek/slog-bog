@@ -39,6 +39,7 @@ import {
 import {
   AdminPassword,
   AuthorizedKeys,
+  foldWindowsPath,
   hasControlChar,
   psQuote,
   PsText,
@@ -1054,9 +1055,14 @@ if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
 `;
 
 const ResizeDiskArgs = ConfirmVmArgs.extend({
-  diskPath: VhdxPath,
+  diskPath: VhdxPath.describe(
+    "Use the path shown by the VM drive. See diskPaths from discover.",
+  ),
   sizeGb: z.number().int().min(1).max(4096).describe("New total size in GiB."),
-  confirmGrow: z.literal(true),
+  confirmGrow: z.literal(true).describe("Must be true to confirm growth."),
+  timeoutSec: z.number().int().min(60).max(3600).default(1800).describe(
+    "SSH timeout in seconds for disk growth.",
+  ),
 }).refine((v) => v.confirmName === v.vmName, {
   message: "confirmName must match vmName exactly",
   path: ["confirmName"],
@@ -1070,9 +1076,9 @@ const DiskResizeRecord = z.object({
   vhdType: z.enum(["Fixed", "Dynamic"]),
 }).strict();
 
-const ResizeDiskScript = withHostWork(
-  OffVmScript + PathPresence + FileIdentity + FolderCase + CasePath +
-    VmDrivePaths + DiskChain + String.raw`
+const DiskCheck = OffVmScript + PathPresence + FileIdentity + FolderCase +
+  CasePath +
+  VmDrivePaths + DiskChain + String.raw`
 if (@(Get-VMSnapshot -VM $vm).Count -ne 0) { throw 'VM must have no checkpoints' }
 $path = $Data.diskPath
 Assert-CaseInsensitivePath $path
@@ -1082,15 +1088,23 @@ if ($drives.Count -ne 1 -or -not (Test-SameText (Get-FileIdentity $drives[0].Pat
   throw 'disk must match one current drive'
 }
 # Include checkpoint drives and parents, even under another file name.
+$selected = $false
 foreach ($other in @(Get-VM -ErrorAction Stop)) {
-  if (Test-SameText $other.Id $vm.Id) { continue }
   foreach ($drive in @(Get-VmDrivePaths $other)) {
     if (-not $drive) { continue }
+    if (-not $selected -and (Test-SameText $other.Id $vm.Id) -and (Test-SameName $drive $path)) {
+      $selected = $true
+      continue
+    }
     foreach ($link in (Get-DiskChain $drive)) {
-      if (Test-SameText $link.id $id) { throw 'disk shared with another VM' }
+      if (Test-SameText $link.id $id) {
+        if (Test-SameText $other.Id $vm.Id) { throw 'disk must match one current drive' }
+        throw 'disk shared with another VM'
+      }
     }
   }
 }
+if (-not $selected) { throw 'disk must match one current drive' }
 $before = @(Get-VHD -Path $path)
 if ($before.Count -ne 1 -or $before[0].Size -le 0) { throw 'disk size unreadable' }
 $type = $before[0].VhdType.ToString()
@@ -1098,14 +1112,34 @@ if ($before[0].ParentPath -or -not (Test-TextIn $type @('Fixed', 'Dynamic'))) {
   throw 'disk must be fixed or dynamic without a parent'
 }
 $old = $before[0].Size
+`;
+
+const DiskRead = DiskCheck + String.raw`
+@{ vmName = $vm.Name; diskPath = $path; fileId = $id; sizeBytes = $old; vhdType = $type } | ConvertTo-Json -Compress
+`;
+
+const DiskObservation = DiskResizeRecord.pick({
+  vmName: true,
+  diskPath: true,
+  vhdType: true,
+}).extend({
+  fileId: z.string().regex(/^[A-F0-9]{48}$/),
+  sizeBytes: z.number().int().positive(),
+}).strict();
+
+const ResizeDiskScript = withHostWork(
+  DiskCheck + String.raw`
+if (-not (Test-SameText $id $Data.fileId)) { throw 'disk must match one current drive' }
 $bytes = [long]$Data.sizeGb * 1GB
-if ($bytes -le $old) { throw 'disk size must increase' }
-$volume = @(Get-Volume -FilePath $path)
-if ($volume.Count -ne 1) { throw 'expected exactly one volume for the disk' }
-if (Test-SameText $type 'Fixed') {
-  if ($volume[0].SizeRemaining -lt ($bytes - $old)) { throw 'disk growth exceeds free space' }
-} elseif ($volume[0].Size -lt $bytes) { throw 'disk size exceeds volume size' }
-Resize-VHD -Path $path -SizeBytes $bytes
+if ($bytes -lt $old) { throw 'disk size must increase' }
+if ($bytes -gt $old) {
+  $volume = @(Get-Volume -FilePath $path)
+  if ($volume.Count -ne 1) { throw 'expected exactly one volume for the disk' }
+  if (Test-SameText $type 'Fixed') {
+    if ($volume[0].SizeRemaining -lt ($bytes - $old)) { throw 'disk growth exceeds free space' }
+  } elseif ($volume[0].Size -lt $bytes) { throw 'disk size exceeds volume size' }
+  Resize-VHD -Path $path -SizeBytes $bytes
+}
 $after = @(Get-VHD -Path $path)
 if ($after.Count -ne 1 -or -not $bytes.Equals([long]$after[0].Size)) { throw 'disk size read-back differs' }
 @{
@@ -1117,25 +1151,82 @@ if ($after.Count -ne 1 -or -not $bytes.Equals([long]$after[0].Size)) { throw 'di
 
 async function resizeDisk(input: z.infer<typeof ResizeDiskArgs>, ctx: Ctx) {
   const args = ResizeDiskArgs.parse(input);
-  const { g, reply } = await changeSettings(
-    "resizeDisk",
-    args,
-    ResizeDiskScript,
-    ctx,
-  );
-  const record = parseRow(DiskResizeRecord, reply, "resizeDisk reply");
-  if (
-    !sameName(record.vmName, args.vmName) ||
-    record.diskPath !== args.diskPath ||
-    record.oldSizeBytes >= record.newSizeBytes ||
-    record.newSizeBytes !== args.sizeGb * 2 ** 30
-  ) {
-    throw new Error("disk resize read-back differs");
+  const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const target = args.sizeGb * 2 ** 30;
+  async function observe() {
+    const raw = await runPowerShell(g, "", ctx.signal, {
+      script: DiskRead,
+      data: args,
+    });
+    const disk = parseRow(
+      DiskObservation,
+      oneEnvelope(raw, "resizeDisk"),
+      "disk observation",
+    );
+    if (
+      !sameName(disk.vmName, args.vmName) || disk.diskPath !== args.diskPath
+    ) {
+      throw new Error("disk resize read-back differs");
+    }
+    return disk;
+  }
+
+  // Keep a baseline across a lost SSH session. Only the changing call holds a slot.
+  const before = await observe();
+  let record: z.infer<typeof DiskResizeRecord>;
+  try {
+    const raw = await runPowerShell(
+      { ...g, timeoutSec: args.timeoutSec },
+      "",
+      ctx.signal,
+      {
+        script: ResizeDiskScript,
+        data: { ...args, fileId: before.fileId },
+      },
+    );
+    record = parseRow(
+      DiskResizeRecord,
+      oneEnvelope(raw, "resizeDisk"),
+      "resizeDisk reply",
+    );
+    if (
+      record.vmName !== before.vmName || record.diskPath !== args.diskPath ||
+      record.vhdType !== before.vhdType || record.oldSizeBytes > target ||
+      record.newSizeBytes !== target
+    ) {
+      throw new Error("disk resize read-back differs");
+    }
+  } catch (error) {
+    const after = ctx.signal.aborted
+      ? undefined
+      : await observe().catch(() => undefined);
+    const same = after && after.fileId === before.fileId &&
+      after.vmName === before.vmName &&
+      after.vhdType === before.vhdType;
+    if (!same || after.sizeBytes !== target || before.sizeBytes > target) {
+      const state = same && after.sizeBytes === before.sizeBytes
+        ? "unchanged at read-back"
+        : "unknown";
+      const reason = error instanceof Error ? error.message : "resize failed";
+      throw new Error(reason + "; disk size " + state);
+    }
+    record = {
+      vmName: after.vmName,
+      diskPath: after.diskPath,
+      vhdType: after.vhdType,
+      oldSizeBytes: before.sizeBytes,
+      newSizeBytes: after.sizeBytes,
+    };
   }
   return [
     await ctx.writeResource(
       "diskResize",
-      await resourceId(targetKey(g), "disk-resize", args.vmName, args.diskPath),
+      await resourceId(
+        targetKey(g),
+        "disk-resize",
+        record.vmName,
+        foldWindowsPath(args.diskPath),
+      ),
       record,
     ),
   ];
