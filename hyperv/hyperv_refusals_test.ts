@@ -9,7 +9,11 @@ import {
   FIXED_REFUSALS,
   refusalCode,
 } from "./_lib/transport.ts";
-import { createVmRequest, provisionLinuxRequest } from "./vm.ts";
+import {
+  createVmRequest,
+  provisionLinuxRequest,
+  provisionWindowsRequest,
+} from "./vm.ts";
 import { readHypervSource } from "./test_source.ts";
 
 /**
@@ -82,6 +86,19 @@ Deno.test("create, Windows and Linux provisioning refuse a missing base image fi
         ],
       },
     }, "0123456789abcdef0123456789abcdef").script,
+    provisionWindowsRequest(
+      {
+        ...args,
+        guest: {
+          os: "windows",
+          computerName: "VM1",
+          adminPassword: "aaaaaaaaaaaaaaaa",
+          authorizedKeys: [],
+        },
+      },
+      "Kq7-Vt2_Mx9.Rb4!Hn6#Pz3%Wc8+Ld5=",
+      "0123456789abcdef0123456789abcdef",
+    ).script,
   ];
   for (const script of scripts) {
     const check = script.indexOf(

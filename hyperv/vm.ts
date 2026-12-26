@@ -2393,9 +2393,18 @@ $folder = 'absent'
 try { $folderThere = Test-Path -LiteralPath $vmFolder -PathType Container } catch { $folderThere = $false; $folder = 'remove-failed' }
 if ($folderThere) {
   try {
-    $full = [System.IO.Path]::GetFullPath($vmFolder).TrimEnd('\')
-    $rootFull = [System.IO.Path]::GetFullPath($hostRoot).TrimEnd('\')
-    if (-not (Test-SameName ([System.IO.Path]::GetFileName($full)) $vmNameNow) -or (Test-SameName $full $rootFull)) {
+    $full = [System.IO.Path]::GetFullPath($vmFolder).TrimEnd('\\')
+    $rootFull = [System.IO.Path]::GetFullPath($hostRoot).TrimEnd('\\')
+    # Not the VM's own when the host's VM path is this folder or lies below it.
+    $rootInside = (Test-SameName $full $rootFull) -or
+      $rootFull.StartsWith($full + '\\', [StringComparison]::OrdinalIgnoreCase)
+    # Not when the folder or any folder above it is a reparse point: the
+    # enumeration below would follow it to another place.
+    $linked = $false
+    for ($cur = $full; $cur; $cur = [System.IO.Path]::GetDirectoryName($cur)) {
+      if ((Get-Item -LiteralPath $cur -Force -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint) { $linked = $true }
+    }
+    if (-not (Test-SameName ([System.IO.Path]::GetFileName($full)) $vmNameNow) -or $rootInside -or $linked) {
       $folder = 'kept-not-own'
     } else {
       $entries = @(Get-ChildItem -LiteralPath $full -Recurse -Force -ErrorAction Stop)

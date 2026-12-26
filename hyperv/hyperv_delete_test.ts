@@ -429,10 +429,35 @@ Deno.test("delete removes the VM's own folder only when it holds no file", () =>
     );
     const tidy = script.slice(script.indexOf("$folder = 'absent'"));
     assert(script.indexOf("$folder = 'absent'") > removal, "after Remove-VM");
-    // Only the VM's own folder: named like the VM and not the host's VM path.
+    // Only the VM's own folder: named like the VM, the host's VM path not at
+    // or below it, no reparse point at or above it. The backslashes reach
+    // PowerShell as one each (the script is a template literal).
     assertStringIncludes(
       tidy,
-      "if (-not (Test-SameName ([System.IO.Path]::GetFileName($full)) $vmNameNow) -or (Test-SameName $full $rootFull)) {",
+      "$full = [System.IO.Path]::GetFullPath($vmFolder).TrimEnd('\\')",
+    );
+    assertStringIncludes(
+      tidy,
+      "$rootFull = [System.IO.Path]::GetFullPath($hostRoot).TrimEnd('\\')",
+    );
+    assertStringIncludes(
+      tidy,
+      "if (-not (Test-SameName ([System.IO.Path]::GetFileName($full)) $vmNameNow) -or $rootInside -or $linked) {",
+    );
+    // Not when the host's VM path is the folder or below it.
+    assertStringIncludes(
+      tidy,
+      "$rootFull.StartsWith($full + '\\', [StringComparison]::OrdinalIgnoreCase)",
+    );
+    // The folder itself and every folder above it: no reparse point.
+    assertStringIncludes(
+      tidy,
+      "for ($cur = $full; $cur; $cur = [System.IO.Path]::GetDirectoryName($cur)) {",
+    );
+    assert(
+      tidy.indexOf("$linked = $true") <
+        tidy.indexOf("Get-ChildItem -LiteralPath $full -Recurse"),
+      "ancestors are checked before the folder is enumerated",
     );
     // No reparse point and no file at any depth.
     assertStringIncludes(tidy, "[IO.FileAttributes]::ReparsePoint");
