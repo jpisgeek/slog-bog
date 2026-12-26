@@ -1709,8 +1709,9 @@ Deno.test("the README names every delete refusal", async () => {
 });
 
 Deno.test("approving an update is said to accept its license", async () => {
+  // On the updates type's page, where updatesInstall is documented.
   const readme = await Deno.readTextFile(
-    new URL("./README.md", import.meta.url),
+    new URL("./README-updates.md", import.meta.url),
   );
   assertStringIncludes(
     readme,

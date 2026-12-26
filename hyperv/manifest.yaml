@@ -19,12 +19,17 @@ description: >
   restarts, a guarded host restart that checks the UEFI boot order, and a
   read-only wait for a stable boot. Linux guests: a VM from a Linux disk
   image with a cloud-init seed disk, a required Secure Boot choice and
-  optional nested virtualization.
+  optional nested virtualization. Types: @jpisgeek/hyperv/host, /vm, /image
+  and /updates, beside the original @jpisgeek/hyperv, which still works.
 repository: https://github.com/jpisgeek/slog-bog/tree/main/hyperv
 paths:
   base: manifest
 models:
   - hyperv.ts
+  - host.ts
+  - vm.ts
+  - image.ts
+  - updates.ts
 workflows: []
 vaults: []
 drivers: []
@@ -33,6 +38,11 @@ reports:
   - windows_updates_report.ts
 additionalFiles:
   - README.md
+  - README-hyperv.md
+  - README-host.md
+  - README-vm.md
+  - README-image.md
+  - README-updates.md
   - LICENSE
 platforms:
   - darwin-aarch64

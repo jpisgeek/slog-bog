@@ -902,8 +902,9 @@ Deno.test("the README states the sshd_config text the code writes", async () => 
     ...ps.split("$known = @(")[1].split("\n)")[0].matchAll(/'([^']*)'/g),
   ].map((m) => m[1]);
   assertEquals(lines.length, 7);
+  // In the change history, on the old type's page.
   const readme = await Deno.readTextFile(
-    new URL("./README.md", import.meta.url),
+    new URL("./README-hyperv.md", import.meta.url),
   );
   const block = readme.split("drops the image's SSH customizations")[1].split(
     "Nothing is read from the image",

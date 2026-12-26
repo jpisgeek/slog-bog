@@ -18,444 +18,39 @@ example: |
     port: 22
     timeoutSec: 30
 caveats: |
-  **Change notes (2026.12.26.2).**
+  **What is new in 2026.12.26.2.** The package has four types beside
+  `@jpisgeek/hyperv`: `/host`, `/vm`, `/image` and `/updates`. They have the
+  same methods, arguments and guards as the old type, which still works
+  unchanged. New in this version: `provisionLinux` (a Linux VM from a disk
+  image with a cloud-init seed disk, a required Secure Boot choice and
+  optional nested virtualization), `setProcessor`, `setMemory`, a read-only
+  `gpuState`, more fields in `discover` (VM ID, disk paths, nesting, Secure
+  Boot, free memory and free space of the VM volume), `waitReady
+  addressFrom: kvp-or-neighbor`, and `restartHost` now refuses while VM or
+  image work runs. These have unit tests with a fake host only. Details are on
+  each type's page; the old type's page has the full change history.
 
-  - **Read GPU and VM settings.** `gpuState` reads GPU partitions and
-    assignable devices. `discover` now records `nestedVirtualization` and
-    `secureBoot` for each VM. Secure Boot is null for Generation 1.
-  - **`discover` records what a caller checks before a delete.** Each VM
-    record has `id` (the VM's GUID) and `diskPaths` (the files its drives
-    are attached to now; a pass-through disk is left out, and on a
-    checkpointed VM these are the `.avhdx` files). The host record has
-    `freeMemoryBytes` and `vmVolumeFreeBytes`, the free space of the volume
-    that holds `virtualMachinePath`, also when that volume is mounted in a
-    folder; it is null when that path is not on a local drive letter. All are read in the same read-only call.
-  - **Change an existing VM.** Stop the VM and repeat its exact name in
-    `confirmName`. Use `setProcessor` for the CPU count or nested virtualization.
-    To enable nesting, use static memory and remove all checkpoints first.
-    The method sets the automatic stop action to `ShutDown` before it enables
-    nesting. Disabling nesting leaves the stop action unchanged.
-    Use `setMemory` for static startup memory. It refuses dynamic memory.
-    Both methods read the settings back. A failure can leave a change in
-    place. Check the VM before you retry. Both methods write a VM record with
-    the name, state, CPU count, startup memory in bytes (`startupBytes`),
-    nested virtualization and automatic stop action. They do not read disks.
-    Run `discover` for assigned memory, status, generation and uptime.
-  - **New method `provisionLinux`.** It creates a stopped Generation 2 VM
-    from a Linux disk image that is already on the host as a `.vhdx`, and
-    adds a cloud-init seed disk. Its `diskMode` default is `copy` (not
-    `differencing` as in `createVm`), and a copy needs a base image without
-    a parent disk. A copy keeps the image's virtual size:
-    grow the image before you copy it to the host, for example with
-    `qemu-img resize`. The seed is
-    `seed.vhdx` in the VM's folder: a 256 MB FAT32 disk with the volume label
-    `CIDATA` and the files `meta-data` and `user-data`, which cloud-init's
-    NoCloud source reads. It holds a host name, one user with SSH public keys
-    and no password, optional passwordless sudo (on by default) and up to 16
-    package names. There is no free-form cloud-config. The VM stays Off: run
-    `start`, then `waitReady`.
-  - **Secure Boot is a required choice in `provisionLinux`.** `on` uses the
-    `MicrosoftUEFICertificateAuthority` template, for an image with a
-    Microsoft-signed boot loader (shim). `off` turns Secure Boot off for
-    that VM only, for an unsigned boot loader or kernel. `createVm` and
-    `provisionWindows` still always keep Secure Boot on.
-  - **Nested virtualization.** `provisionLinux` takes
-    `nestedVirtualization` (default false). When it is true, the processor's
-    virtualization extensions are exposed to the guest, and the VM's
-    automatic stop action is `ShutDown`, because Hyper-V cannot save the
-    state of a VM with nested virtualization. Memory is static and automatic
-    checkpoints are off on every VM that `provisionLinux` makes. The method
-    reads each setting back (Secure Boot and its template, the system disk
-    first in the boot order, nested virtualization, static memory, no
-    checkpoints, the stop action) and fails, removing what it made, if one
-    differs.
-  - **`waitReady` can read the host's neighbour table.** With `addressFrom:
-    kvp-or-neighbor`, a guest that reports no address through the Hyper-V
-    data exchange daemon is found by its MAC address in the host's IPv4
-    neighbour (ARP) table. The host has an entry only after traffic with the
-    guest. Two different addresses for one MAC are refused. The default,
-    `kvp`, is unchanged. If it times out waiting for `ipv4`, the host has no
-    entry yet: find the guest's address where your network's DHCP server
-    leases it, or let the host reach the guest once (for example, ping the
-    leased address from the host), then run `waitReady` again. Many cloud images do not run the daemon; the
-    package that has it (for example `linux-cloud-tools-virtual` on Ubuntu,
-    `hyperv-daemons` on Fedora-family images) can go in `guest.packages`.
-  - **`delete` with `deleteDisks` removes the seed disk too**, because it
-    removes every disk attached to the VM, for a VM made with `diskMode:
-    copy`. With `differencing`, `delete` refuses `deleteDisks`
-    (`base-disk-in-chain`): delete the VM with its disks kept, then remove
-    `system.vhdx` with `deleteDisk`, and `seed.vhdx` with `deleteDisk` and
-    `allowBaseDisk: true` (the seed is not a differencing disk). A failure in `provisionLinux`
-    removes the VM, `system.vhdx`, `seed.vhdx` and the empty folder, and
-    never the base image.
-  - These changes have unit tests with a fake host only. They have not been
-    run on a host.
+  **Which type to use.** For a new setup, make one definition for each type
+  you need, with the same global arguments (host, user, port, timeoutSec). Each
+  definition is its own Swamp instance with its own lock, so a long
+  `updatesInstall` no longer blocks VM methods.
 
-  **Change notes (2026.12.26.1).**
-
-  - **A scan-only run has its own result.** The `@jpisgeek/windows-updates`
-    report said `NOT clean` for a workflow that only scans, because no
-    install ran. It now says, for example, `scan only: 1 update pending`,
-    and adds a pending restart or a leftover install task or folder. If the
-    last scan failed or its record cannot be read, it says `scan only:
-    FAILED` and gives no count. The report's JSON has two new fields,
-    `scanOnly` and `result`. **JSON change:** `clean` is `null` for a
-    scan-only run (it was `false`), and `reasons` is empty.
-  - **A skipped step no longer counts as a step that failed.** The report
-    leaves out steps that the workflow skipped. A restart that was needed
-    but skipped is still not clean.
-  - **`createVm` takes `secureBootTemplate`.** The default,
-    `MicrosoftWindows`, is what earlier versions always set. Set
-    `MicrosoftUEFICertificateAuthority` for a Linux image; see "Linux
-    guests". `provisionWindows` refuses the argument. The new value has unit
-    tests only; it has not been run on a host.
-  - **An unknown VM state is stored as `unrecognised-state`.** `discover`
-    stored whatever text the host reported.
-  - **A cancel or a timeout while the request is sent is reported as one.**
-    It could be reported as `could not write the complete PowerShell
-    request`.
-  - **`provisionWindows` errors say "before the administrator password's
-    rotation was verified".** They said "before the administrator password
-    was rotated", but the password can be changed before the check that
-    proves it fails.
-
-  **Linux guests.** Use `provisionLinux` for a cloud image: it writes the
-  seed that gives the guest its user and SSH key. `createVm` can also start
-  from a Linux disk image, with `secureBootTemplate:
-  MicrosoftUEFICertificateAuthority`, but then the image must already hold
-  its user, SSH key and network settings. This model does not upload an
-  image or attach a DVD: copy the `.vhdx` to the host first (a `qcow2` cloud
-  image converts with `qemu-img convert -O vhdx -o subformat=dynamic`).
-
-  **Windows updates (since 2026.12.23.1).** Four methods patch the Hyper-V host.
-  **Approving an update accepts its license terms:** `updatesInstall`
-  accepts the Microsoft license (EULA) of each update you approve that has
-  one, and of no other update. Read `eulaAccepted` in the scan before you
-  approve.
-
-
-  1. `updatesScan` is read-only. It lists pending software updates (no
-     drivers) with their `updateId`, `revision`, KB, title, severity and
-     reboot behaviour, and the OS build, last boot time and any pending
-     restart. It also reports leftover install tasks and whether
-     `restartHost` would refuse on boot order or VM states; it takes no
-     lock, so it cannot see an install that starts at the same moment, and
-     `restartHost` checks that itself. Its `approvable` list is the input for
-     `updatesInstall`, which takes at most 40 updates, each ID once: when
-     a scan lists more, choose up to 40 to approve. A search just after boot can take minutes. Its
-     `updateAgent` restart flag is null over SSH, because Windows refuses
-     that COM object to a remote session; the two registry flags still
-     apply.
-  2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it
-     is given, as SYSTEM in a one-time scheduled task, and accepts the
-     license terms of those updates only. The task's script is
-     in its own arguments, so SYSTEM runs no file. Its result goes to a new
-     folder that only SYSTEM and Administrators can use. It never restarts.
-     An update that is no longer offered, or offered at another revision, is
-     recorded (`notOffered`) and skipped. If the search fails before it has
-     listed every update, the approved updates it did not reach are
-     recorded as `unchecked`, not as `notOffered`. If the install began
-     but the result of an approved update could not be read, that update
-     is recorded as `unknown` (it may be installed), never as failed. If
-     the installer's restart need could not be read, `rebootRequired` is
-     null and `restartPending` is true, so the restart gate is offered. It uses one SSH connection for the
-     whole install, so a short-lived agent key is enough. It tries to remove
-     the task and folder afterwards, also after a failure, and reports
-     `cleanupComplete: false` when a removal fails; a task that still runs at
-     the time limit is left alone, and the next install removes it once it
-     is idle. One host-wide lock lets only one install, or one restart, act
-     at a time. A task result whose outcome disagrees with its result code,
-     HRESULT or restart flag is refused and not stored. If the install fails
-     after its task could have started, the error says so: run `updatesScan`
-     before you try again.
-  3. `restartHost` refuses, with nothing changed, unless Windows Boot
-     Manager is first in the UEFI boot order with no one-time boot sequence
-     (not checked on a BIOS host), no install task runs, and every VM is Off
-     or Saved or named in `shutdownVms`. It shuts the named VMs down
-     gracefully and does not start them again. Before it requests the
-     restart it sets a volatile registry key, which Windows removes at the
-     next boot; `updatesInstall` refuses while that key exists. If a step
-     fails after it has begun to stop VMs, the host does not restart, the
-     stopped VMs stay off, and, when the host replies, the method writes
-     its record with `restartIssued: false`, the failure, and the names of
-     the VMs that are off, before it fails. If the reply is lost or
-     cannot be used, or the record cannot be written, no record is kept,
-     and the error says that VMs named in `shutdownVms` may be off and to
-     check them. If the VM states cannot be read at that point,
-     the record says so (`vmStateKnown: false`) and the error tells you to
-     check every VM in `shutdownVms`. Removal of the restart key is then
-     attempted; if it fails, the record says so (`markerRemains: true`) and
-     `updatesInstall` refuses until the next boot, which removes the key.
-  4. `waitHost` is read-only. After a restart, Windows can restart a second
-     time, so it waits until the boot time is newer than `sinceBootTime`,
-     stays the same for `stableSec`, and no restart is pending.
-
-  For a run that only scans, the `@jpisgeek/windows-updates` report gives a
-  `scan only` result and no clean verdict. For every other run it says clean
-  only in one state:
-  exactly one install ran, its step succeeded and its record was read; every approved update
-  was installed, none failed, installed with errors, was no longer
-  offered, or was left unchecked or unknown, and the install task and folder were removed; a final scan after
-  every change succeeded and lists no pending update at all (approved or
-  not), no restart signal and no leftover; and when a restart ran or the
-  install needed one, both the restart and the wait succeeded, and the wait
-  ran after the restart from the boot time it recorded. These records
-  decide it, and each one missing or unreadable counts against clean: the
-  install record, the final scan, every restart record and every
-  successful wait's record. The first scan only fills the "before" part
-  of the report. The report lists each
-  reason. When the approved updates are installed but other updates are
-  still pending, it says so and is not clean. The update agent's restart
-  signal is unknown over SSH; the report shows a line when it is. Host text
-  in its Markdown is escaped.
-
-  **What the report stores.** Swamp keeps the report's Markdown and JSON
-  with the workflow run, in the repository's Swamp datastore, where
-  `swamp report get` reads them. They hold update IDs, KB numbers and
-  titles, the host's OS build and boot times, and the names of the VMs
-  `restartHost` stopped. Treat that store as holding host inventory, like
-  the resources this model writes.
-
-  **Change notes (2026.12.23.1).** Fixes to methods that 2026.12.12.1
-  already had:
-
-  - **Names with curly single quotes are escaped.** PowerShell ends a
-    single-quoted string on U+2018, U+2019, U+201A and U+201B as well as on
-    the ASCII apostrophe. Earlier versions escaped only the apostrophe, so a
-    VM or checkpoint name from workflow input could end the string and run
-    PowerShell on the host. All five are now doubled, as PowerShell's own
-    escaping does; the host's PowerShell parser reads each case as one
-    string with the same value.
-  - **`delete` with `deleteDisks` protects other VMs' checkpoint disks.**
-    Its ownership check listed only the disks other VMs had attached now,
-    so a disk that another VM kept only through a checkpoint (and needs to
-    restore it) could be deleted. Both ownership checks now use the rule
-    the disk methods use: every other VM's current and checkpoint drives,
-    and their parent chains. Other VMs are chosen by ID, so a second VM with
-    the same name is no longer skipped. Any enumeration error refuses the
-    delete. The earlier live VM tests did not cover this changed code; it
-    has unit tests and a host parse check only.
-  - **Disks are compared by file identity, not path text.** A junction, a
-    symbolic link, a hard link or a short name reaches one file by another
-    path, so two different-looking paths could be one disk and pass the
-    shared-disk check. `delete` (both ownership checks and the
-    attached-twice check), `deleteDisk` and `buildWindowsImage` now compare
-    each file's volume serial and file ID, read with a Win32 call that is
-    defined in memory and opens the file for read-attributes only. If an
-    identity cannot be read, the operation refuses: `delete` with
-    `disk-identity-unreadable`, the others with the same verdict. On a real
-    host (read-only) it read each VHDX of a stopped VM, matched `fsutil`'s
-    file ID, and gave one identity for two spellings of one path. It has
-    not been seen on a disk in use by a running VM or through a junction
-    (none existed); if it cannot read such a disk, the delete refuses
-    rather than guesses.
-  - **One disk-chain walk, ended only by a disk with no parent.** The three
-    walks (`delete`'s own disks, its check of other VMs' disks, and the
-    disk methods' attachment check) ended when a parent path compared equal
-    to its child as text. A linguistic compare can call two different files
-    equal, so a walk could stop early and leave a shared parent out. They
-    now use one walk that ends only when a disk has no parent, refuses a
-    file identity seen twice (`disk-chain-cyclic`), and keeps the 32-disk
-    limit.
-  - **Resource IDs keep Unicode normalization forms apart.** The ID digest
-    was taken over NFC-normalized parts, so two disk paths (or VM, switch or
-    checkpoint names) that differ only in normalization, such as a
-    precomposed é and e + U+0301, got one ID, and one record overwrote the
-    other. Windows treats them as different. The digest now uses the raw
-    text; the readable slug is unchanged. **ID change:** a resource whose
-    name or path is not in NFC form gets a new ID, and its old record is no
-    longer updated. Names and paths already in NFC form (all plain ASCII
-    ones included) keep their IDs. Image IDs fold case one character at a
-    time, as Windows compares names: a path with a character whose
-    lowercase is two characters or has another uppercase (U+0130, the
-    Kelvin sign) gets a new image ID; other image paths keep theirs.
-  - **No path under a case-sensitive folder.** Windows can make one folder
-    case-sensitive, so A and a are two names there. This model compares
-    paths without case (image IDs, the prior-image match, folder checks),
-    so `buildWindowsImage` (output and ISO), `deleteDisk`, `delete` with
-    `deleteDisks` (every disk in the VM's chain) and `createVm` and
-    `provisionWindows` (VM folder and base image) refuse a path with a
-    case-sensitive folder at any existing level up to the drive root
-    (`path-case-sensitive`, or `disk-path-case-sensitive` from `delete`).
-    A level not yet made inherits from the folder above it. Where Windows
-    or the file system has no such setting, a folder is not case-sensitive;
-    any other failure to read it refuses (`case-sensitivity-unreadable`).
-    `delete` also compares a checkpoint disk's folder with its parent's by
-    file identity.
-  - **`buildWindowsImage` checks its reply.** The reply must name the
-    requested image (path and ISO path compared as the ID compares them,
-    edition and size exactly), or nothing is written (`buildWindowsImage
-    target mismatch`), as `deleteDisk` already checked its reply. The
-    edition is matched exactly, code unit by code unit.
-  - **Stored `guestExec` output keeps no part of the password.** With
-    `storeOutput`, output cut at the cap (524,288 characters, counted as
-    UTF-16 code units, not bytes) could end in the first
-    characters of the password, which the scrub (whole forms only) missed.
-    The guest now removes every form of the password the scrub knows
-    (plain, base64 UTF-8, base64 UTF-16LE and the two answer-file forms)
-    from each output line, error lines included, before the cap, and after
-    a cut drops any tail that is the start of a form. If a form is still
-    there after that (a password can contain the replacement text), the
-    whole output is dropped. The host repeats all three. The cap keeps the head of the output, never the tail.
-  - **Guest SSH setup installs a known configuration and proves it.** On
-    an image that already had the key file, an `sshd_config` or a running
-    sshd, setup kept the key file's other access grants, kept the image's
-    configuration (where a `Match` block could turn password sign-in back
-    on for some clients) and left sshd on its old settings. Setup now
-    **drops the image's SSH customizations** and writes this whole
-    `sshd_config` itself (the settings of Microsoft's default that OpenSSH
-    on Windows needs, behind the sign-in lines); add your own settings
-    after setup:
-
-    ```
-    PasswordAuthentication no
-    KbdInteractiveAuthentication no
-    PubkeyAuthentication yes
-    AuthorizedKeysFile .ssh/authorized_keys
-    Subsystem sftp sftp-server.exe
-    Match Group administrators
-           AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys
-    ```
-
-    Nothing is read from the image or from Microsoft's default file. The
-    key file and `sshd_config` each get their whole access list and owner
-    (SYSTEM and Administrators only), read back. The sshd service must
-    start `sshd.exe` with no argument (no `-f` file, no `-o` option). Then
-    `sshd -t` checks the file, sshd restarts, and `sshd -T` for an
-    administrator must show both sign-in methods off. `sshd -T` checks one
-    connection; the claim that password sign-in is off for every
-    connection rests on the known file and that check together. If any
-    step fails, the script stops before the done marker, and
-    `provisionWindows` fails.
-  - **A provisioning error warns unless the reply proves the outcome.**
-    `provisionWindows` accepts only the failure replies its script can
-    make (the password is rotated only at the last stage, and then nothing
-    is cleaned up). Unless a reply proves that the password was rotated or
-    the disk was removed, the error tells you to delete the VM and its
-    disk, because the one-time password may still be valid there. That
-    includes no reply, an unusable reply and a reply whose fields disagree.
-  - **A `delete` that keeps disks refuses a reply that reports disks.**
-  - **A failed read no longer passes as "absent".** `Test-Path` answers
-    false when it cannot read a path, so "is the disk gone?", "is a restart
-    pending?" and "does this folder exist?" could take a failed read for
-    the good answer. Those checks now treat only a real not-found as
-    absent, and fail on any other error: the disk-removal checks of
-    `delete` and `deleteDisk`, the restart signals and restart marker of the
-    update methods, the output and folder checks of `buildWindowsImage`,
-    `createVm` and `updatesInstall`, and the end-of-setup check of
-    `provisionWindows`.
-  - **Text is compared ordinally, by one rule.** PowerShell's `-eq`,
-    `-ceq`, `-in`, `-like`, `switch` and hashtable keys compare text
-    linguistically: on a real host, `'cafe' -eq` the same word with a soft
-    hyphen inside is true. Every comparison of text from the host or the
-    caller now goes through two helpers, exact (`Test-SameText`) or
-    ignoring case as Hyper-V does (`Test-SameName`), and the approved
-    update IDs sit in an ordinal dictionary. VM lookups list every VM and
-    stop on an error instead of asking `Get-VM -Name` with errors
-    suppressed. A unit test reads every generated script and fails on any
-    other text comparison, and on suppressed errors and empty catches,
-    unless an allowlist entry gives the reason it is safe.
-  - **A sweep refuses same-named objects instead of keeping one.** Hyper-V
-    allows two VMs, two virtual switches, or two checkpoints of one VM with
-    the same name. They got one resource ID, so `discover` (or a checkpoint
-    method's record write) silently kept only the last one. It now refuses
-    before writing anything, names the kind and the counts, and asks you to
-    rename one. After a checkpoint method, the change itself has completed;
-    only its records are not written.
-  - **A failed provisioning cleanup no longer reports `removed`.** After a
-    failed `provisionWindows`, the search for leftover disk files ignored
-    its own errors, so a search that could not read the folder looked like
-    "no disk left". It now stops on an error, and the cleanup is reported
-    as `disk-left`.
-
-  **Change notes (2026.12.04.1, breaking).**
-
-  - **`createVm` no longer takes `guest`**, and refuses it rather than
-    ignoring it. Use `provisionWindows` for a configured Windows guest.
-    Earlier versions wrote the caller's administrator password into an
-    answer file on the guest disk, in Windows Setup's reversible encoding.
-    Deleting that file after first boot does not remove its bytes, so the
-    password stayed recoverable from the disk. If you provisioned guests
-    with an earlier version, change their administrator password.
-  - **`guestExec` stores output only when `storeOutput` is set.** By default
-    the `exec` record holds the exit status and truncation flag, and `exec`
-    records are kept for seven days.
-  - An image in use is reported as `image is in use by a VM`, without the
-    host-supplied VM name.
-  - **`guestExec`'s `user` is marked sensitive**, like the host login, so
-    Swamp redacts the guest account name.
-  - **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
-    refused instead of leaving SSH calls without a usable timeout. An
-    existing behavior that stores a larger number is lowered to 3600 by
-    Swamp's upgrade the first time it runs on this version.
-  - **`delete` with `deleteDisks` no longer deletes a base image.** It used
-    to follow a differencing disk to its root and add every parent to the
-    deletion set, so a golden image that no other VM had attached would have
-    gone with the VM. It now refuses with `base-disk-in-chain` before
-    anything is touched, unless `allowBaseDisk` is set. See "Base images".
-  - **`delete` names the guard that refused**, such as `shared-disk`,
-    `base-disk-in-chain` or `disk-chain-unreadable`, instead of
-    `unclassified`. A refused delete no longer powers off a running VM first.
-  - **`delete` with `deleteDisks` now runs.** Its script was longer than the
-    Windows command line accepts, so `cmd.exe` refused it before PowerShell
-    started, in every earlier version, and the method failed as
-    `unclassified` without touching anything. It is now sent over stdin, and
-    any command too long for an argument is refused locally.
-  - **`deleteDisk` on a dynamic base disk no longer reports a completed
-    delete as a failure.** Get-VHD reports "no parent" as an empty
-    `ParentPath`, which the reply check used to reject.
-  - **Requests over stdin no longer hang.** Windows OpenSSH did not always
-    pass the end of stdin to PowerShell for requests of about 6 KB and up, so
-    `provisionWindows`, `createVm`, `guestExec` and `delete` could wait until
-    they timed out. The launcher now reads one newline-terminated line.
-  - **A pre-flight check confirms the host answers.** Before a method that
-    changes the host or a guest, the `host-answers` check (label `live`)
-    makes one short read-only call and stops the run if the host does not
-    report exactly one Hyper-V host. `discover`, `gpuState` and `waitReady` skip it.
-    Skip it with `--skip-check-label live`. Swamp gives checks no cancel
-    signal, so a cancel does not stop this call; its own timeout, at most
-    30 seconds, does.
-  - **Every method logs its start and end**, and a failure, with only the
-    method name and a record count.
-  - **`createVm` and `provisionWindows` can record a VM without a disk.**
-    The `vm` record accepted a missing `diskPath` but not a null one.
-
-  **Windows guest (`provisionWindows`).** One run creates the VM, boots it,
-  waits for first-boot setup, and sets the administrator password:
-
-  | field | required | what it does on the guest |
-  | --- | --- | --- |
-  | `os` | yes | `"windows"`, the only guest type. |
-  | `computerName` | yes | Windows computer name, 1–15 characters. |
-  | `adminPassword` | yes | Built-in Administrator password, 14–127 characters. Sensitive: source it from a vault. Set by rotation after setup, never written to a guest file, and never in plain text in any cmdlet's parameters (see Security). |
-  | `authorizedKeys` | yes | Up to 16 unique SSH public keys, written to `administrators_authorized_keys` (SYSTEM and Administrators only). |
-  | `timeZone` | no | Windows time zone name, default `UTC`. |
-  | `enableSsh` | no | Default `true`: installs OpenSSH Server if it is missing, starts it with password authentication off, and opens 22/TCP. |
-
-  Windows Setup cannot run headless without a password in its answer file,
-  so the answer file carries a random one-time password instead. The run
-  then:
-
-  1. turns automatic checkpoints off;
-  2. starts the VM, and waits for a per-run value the guest publishes over
-     Hyper-V key-value exchange at the start of first-boot setup. The host
-     reads it without logging in, so no failed logon can count toward an
-     account lockout;
-  3. logs in with the one-time password over PowerShell Direct, stopping
-     after 3 recognised authentication failures or 5 failed attempts of any
-     kind, whatever language the host's errors are in. It refuses to go on
-     if any checkpoint exists;
-  4. sets `adminPassword`, proves with a single attempt that the one-time
-     password is rejected, and checks `adminPassword` works;
-  5. waits for first-boot setup to report it finished.
-
-  If anything fails before step 4 succeeds, the VM and its disk are removed,
-  because the one-time password may still be valid on that disk. If removal
-  fails, the error says so and tells you to delete the VM and its
-  `system.vhdx`. Don't checkpoint or copy a guest before `provisionWindows`
-  returns. The run holds this behavior's lock for up to `timeoutSec`
-  (default 1200 seconds) plus about five minutes for VM creation and
-  cleanup.
+  - **Existing definitions of `@jpisgeek/hyperv` keep working**, with their
+    records. Nothing moves to the new types, and the new types do not see the
+    old records: records are stored per type and per definition. Run
+    `discover` on the new host definition once to fill its records.
+  - **Do not change `type:` in an existing definition.** It loads, but it
+    silently loses sight of its old records (they stay on disk, under the old
+    type, and come back if you restore the line), its history starts again,
+    and methods of other types fail. Make new definitions instead.
+  - **A query by record name returns records of both types**: the names are
+    the same. Filter by definition or by type.
+  - **Different instances can act on one host at the same time.** The host
+    guards the dangerous pair: long VM and image work (create, provision,
+    delete, checkpoints, image build, disk delete) holds a slot in a host-wide
+    count, and `restartHost` refuses (`vm-work-running`) while a slot is
+    taken. Work started during a restart refuses with `host-restart-running`;
+    more than 64 parallel jobs refuse with `host-work-full`.
 
   **Authentication is public-key only, and left to ssh.** Load an identity the
   target authorizes before running anything here — from an agent, or from your
@@ -757,3 +352,486 @@ security: |
   an error — not "zero found". `delete` reconciles the disk-removal results
   against the number of disks the host reported, because a proof that went
   missing is not a proof of success.
+pages: true
+typeSummaries:
+  "@jpisgeek/hyperv": >-
+    All 21 methods in one type. It still works; use the four types below for new setups.
+  "@jpisgeek/hyperv/host": >-
+    The host: discover (VMs, switches, disks, free memory and space), GPU state, restart, wait for a stable boot.
+  "@jpisgeek/hyperv/vm": >-
+    Virtual machines: create (bare, Windows, Linux), start, stop, CPU and memory, checkpoints, delete, readiness, guest commands.
+  "@jpisgeek/hyperv/image": >-
+    Disk images: build a Windows image, delete one disk.
+  "@jpisgeek/hyperv/updates": >-
+    Windows updates on the host: scan and install. The windows-updates report reads them.
+typeCaveats:
+  "@jpisgeek/hyperv": |
+    **This type still works and is not changed.** Use `@jpisgeek/hyperv/host`,
+    `/vm`, `/image` and `/updates` for new setups; see "Which type to use" on the
+    package page. Its methods are the same definitions as theirs.
+
+    **Change history.**
+
+    **Change notes (2026.12.26.2).**
+
+    - **Read GPU and VM settings.** `gpuState` reads GPU partitions and
+      assignable devices. `discover` now records `nestedVirtualization` and
+      `secureBoot` for each VM. Secure Boot is null for Generation 1.
+    - **`discover` records what a caller checks before a delete.** Each VM
+      record has `id` (the VM's GUID) and `diskPaths` (the files its drives
+      are attached to now; a pass-through disk is left out, and on a
+      checkpointed VM these are the `.avhdx` files). The host record has
+      `freeMemoryBytes` and `vmVolumeFreeBytes`, the free space of the volume
+      that holds `virtualMachinePath`, also when that volume is mounted in a
+      folder; it is null when that path is not on a local drive letter. All are read in the same read-only call.
+    - **Change an existing VM.** Stop the VM and repeat its exact name in
+      `confirmName`. Use `setProcessor` for the CPU count or nested virtualization.
+      To enable nesting, use static memory and remove all checkpoints first.
+      The method sets the automatic stop action to `ShutDown` before it enables
+      nesting. Disabling nesting leaves the stop action unchanged.
+      Use `setMemory` for static startup memory. It refuses dynamic memory.
+      Both methods read the settings back. A failure can leave a change in
+      place. Check the VM before you retry. Both methods write a VM record with
+      the name, state, CPU count, startup memory in bytes (`startupBytes`),
+      nested virtualization and automatic stop action. They do not read disks.
+      Run `discover` for assigned memory, status, generation and uptime.
+    - **New method `provisionLinux`.** It creates a stopped Generation 2 VM
+      from a Linux disk image that is already on the host as a `.vhdx`, and
+      adds a cloud-init seed disk. Its `diskMode` default is `copy` (not
+      `differencing` as in `createVm`), and a copy needs a base image without
+      a parent disk. A copy keeps the image's virtual size:
+      grow the image before you copy it to the host, for example with
+      `qemu-img resize`. The seed is
+      `seed.vhdx` in the VM's folder: a 256 MB FAT32 disk with the volume label
+      `CIDATA` and the files `meta-data` and `user-data`, which cloud-init's
+      NoCloud source reads. It holds a host name, one user with SSH public keys
+      and no password, optional passwordless sudo (on by default) and up to 16
+      package names. There is no free-form cloud-config. The VM stays Off: run
+      `start`, then `waitReady`.
+    - **Secure Boot is a required choice in `provisionLinux`.** `on` uses the
+      `MicrosoftUEFICertificateAuthority` template, for an image with a
+      Microsoft-signed boot loader (shim). `off` turns Secure Boot off for
+      that VM only, for an unsigned boot loader or kernel. `createVm` and
+      `provisionWindows` still always keep Secure Boot on.
+    - **Nested virtualization.** `provisionLinux` takes
+      `nestedVirtualization` (default false). When it is true, the processor's
+      virtualization extensions are exposed to the guest, and the VM's
+      automatic stop action is `ShutDown`, because Hyper-V cannot save the
+      state of a VM with nested virtualization. Memory is static and automatic
+      checkpoints are off on every VM that `provisionLinux` makes. The method
+      reads each setting back (Secure Boot and its template, the system disk
+      first in the boot order, nested virtualization, static memory, no
+      checkpoints, the stop action) and fails, removing what it made, if one
+      differs.
+    - **`waitReady` can read the host's neighbour table.** With `addressFrom:
+      kvp-or-neighbor`, a guest that reports no address through the Hyper-V
+      data exchange daemon is found by its MAC address in the host's IPv4
+      neighbour (ARP) table. The host has an entry only after traffic with the
+      guest. Two different addresses for one MAC are refused. The default,
+      `kvp`, is unchanged. If it times out waiting for `ipv4`, the host has no
+      entry yet: find the guest's address where your network's DHCP server
+      leases it, or let the host reach the guest once (for example, ping the
+      leased address from the host), then run `waitReady` again. Many cloud images do not run the daemon; the
+      package that has it (for example `linux-cloud-tools-virtual` on Ubuntu,
+      `hyperv-daemons` on Fedora-family images) can go in `guest.packages`.
+    - **`delete` with `deleteDisks` removes the seed disk too**, because it
+      removes every disk attached to the VM, for a VM made with `diskMode:
+      copy`. With `differencing`, `delete` refuses `deleteDisks`
+      (`base-disk-in-chain`): delete the VM with its disks kept, then remove
+      `system.vhdx` with `deleteDisk`, and `seed.vhdx` with `deleteDisk` and
+      `allowBaseDisk: true` (the seed is not a differencing disk). A failure in `provisionLinux`
+      removes the VM, `system.vhdx`, `seed.vhdx` and the empty folder, and
+      never the base image.
+    - These changes have unit tests with a fake host only. They have not been
+      run on a host.
+
+    **Change notes (2026.12.26.1).**
+
+    - **A scan-only run has its own result.** The `@jpisgeek/windows-updates`
+      report said `NOT clean` for a workflow that only scans, because no
+      install ran. It now says, for example, `scan only: 1 update pending`,
+      and adds a pending restart or a leftover install task or folder. If the
+      last scan failed or its record cannot be read, it says `scan only:
+      FAILED` and gives no count. The report's JSON has two new fields,
+      `scanOnly` and `result`. **JSON change:** `clean` is `null` for a
+      scan-only run (it was `false`), and `reasons` is empty.
+    - **A skipped step no longer counts as a step that failed.** The report
+      leaves out steps that the workflow skipped. A restart that was needed
+      but skipped is still not clean.
+    - **`createVm` takes `secureBootTemplate`.** The default,
+      `MicrosoftWindows`, is what earlier versions always set. Set
+      `MicrosoftUEFICertificateAuthority` for a Linux image; see "Linux
+      guests". `provisionWindows` refuses the argument. The new value has unit
+      tests only; it has not been run on a host.
+    - **An unknown VM state is stored as `unrecognised-state`.** `discover`
+      stored whatever text the host reported.
+    - **A cancel or a timeout while the request is sent is reported as one.**
+      It could be reported as `could not write the complete PowerShell
+      request`.
+    - **`provisionWindows` errors say "before the administrator password's
+      rotation was verified".** They said "before the administrator password
+      was rotated", but the password can be changed before the check that
+      proves it fails.
+
+    **Change notes (2026.12.23.1).** Fixes to methods that 2026.12.12.1
+    already had:
+
+    - **Names with curly single quotes are escaped.** PowerShell ends a
+      single-quoted string on U+2018, U+2019, U+201A and U+201B as well as on
+      the ASCII apostrophe. Earlier versions escaped only the apostrophe, so a
+      VM or checkpoint name from workflow input could end the string and run
+      PowerShell on the host. All five are now doubled, as PowerShell's own
+      escaping does; the host's PowerShell parser reads each case as one
+      string with the same value.
+    - **`delete` with `deleteDisks` protects other VMs' checkpoint disks.**
+      Its ownership check listed only the disks other VMs had attached now,
+      so a disk that another VM kept only through a checkpoint (and needs to
+      restore it) could be deleted. Both ownership checks now use the rule
+      the disk methods use: every other VM's current and checkpoint drives,
+      and their parent chains. Other VMs are chosen by ID, so a second VM with
+      the same name is no longer skipped. Any enumeration error refuses the
+      delete. The earlier live VM tests did not cover this changed code; it
+      has unit tests and a host parse check only.
+    - **Disks are compared by file identity, not path text.** A junction, a
+      symbolic link, a hard link or a short name reaches one file by another
+      path, so two different-looking paths could be one disk and pass the
+      shared-disk check. `delete` (both ownership checks and the
+      attached-twice check), `deleteDisk` and `buildWindowsImage` now compare
+      each file's volume serial and file ID, read with a Win32 call that is
+      defined in memory and opens the file for read-attributes only. If an
+      identity cannot be read, the operation refuses: `delete` with
+      `disk-identity-unreadable`, the others with the same verdict. On a real
+      host (read-only) it read each VHDX of a stopped VM, matched `fsutil`'s
+      file ID, and gave one identity for two spellings of one path. It has
+      not been seen on a disk in use by a running VM or through a junction
+      (none existed); if it cannot read such a disk, the delete refuses
+      rather than guesses.
+    - **One disk-chain walk, ended only by a disk with no parent.** The three
+      walks (`delete`'s own disks, its check of other VMs' disks, and the
+      disk methods' attachment check) ended when a parent path compared equal
+      to its child as text. A linguistic compare can call two different files
+      equal, so a walk could stop early and leave a shared parent out. They
+      now use one walk that ends only when a disk has no parent, refuses a
+      file identity seen twice (`disk-chain-cyclic`), and keeps the 32-disk
+      limit.
+    - **Resource IDs keep Unicode normalization forms apart.** The ID digest
+      was taken over NFC-normalized parts, so two disk paths (or VM, switch or
+      checkpoint names) that differ only in normalization, such as a
+      precomposed é and e + U+0301, got one ID, and one record overwrote the
+      other. Windows treats them as different. The digest now uses the raw
+      text; the readable slug is unchanged. **ID change:** a resource whose
+      name or path is not in NFC form gets a new ID, and its old record is no
+      longer updated. Names and paths already in NFC form (all plain ASCII
+      ones included) keep their IDs. Image IDs fold case one character at a
+      time, as Windows compares names: a path with a character whose
+      lowercase is two characters or has another uppercase (U+0130, the
+      Kelvin sign) gets a new image ID; other image paths keep theirs.
+    - **No path under a case-sensitive folder.** Windows can make one folder
+      case-sensitive, so A and a are two names there. This model compares
+      paths without case (image IDs, the prior-image match, folder checks),
+      so `buildWindowsImage` (output and ISO), `deleteDisk`, `delete` with
+      `deleteDisks` (every disk in the VM's chain) and `createVm` and
+      `provisionWindows` (VM folder and base image) refuse a path with a
+      case-sensitive folder at any existing level up to the drive root
+      (`path-case-sensitive`, or `disk-path-case-sensitive` from `delete`).
+      A level not yet made inherits from the folder above it. Where Windows
+      or the file system has no such setting, a folder is not case-sensitive;
+      any other failure to read it refuses (`case-sensitivity-unreadable`).
+      `delete` also compares a checkpoint disk's folder with its parent's by
+      file identity.
+    - **`buildWindowsImage` checks its reply.** The reply must name the
+      requested image (path and ISO path compared as the ID compares them,
+      edition and size exactly), or nothing is written (`buildWindowsImage
+      target mismatch`), as `deleteDisk` already checked its reply. The
+      edition is matched exactly, code unit by code unit.
+    - **Stored `guestExec` output keeps no part of the password.** With
+      `storeOutput`, output cut at the cap (524,288 characters, counted as
+      UTF-16 code units, not bytes) could end in the first
+      characters of the password, which the scrub (whole forms only) missed.
+      The guest now removes every form of the password the scrub knows
+      (plain, base64 UTF-8, base64 UTF-16LE and the two answer-file forms)
+      from each output line, error lines included, before the cap, and after
+      a cut drops any tail that is the start of a form. If a form is still
+      there after that (a password can contain the replacement text), the
+      whole output is dropped. The host repeats all three. The cap keeps the head of the output, never the tail.
+    - **Guest SSH setup installs a known configuration and proves it.** On
+      an image that already had the key file, an `sshd_config` or a running
+      sshd, setup kept the key file's other access grants, kept the image's
+      configuration (where a `Match` block could turn password sign-in back
+      on for some clients) and left sshd on its old settings. Setup now
+      **drops the image's SSH customizations** and writes this whole
+      `sshd_config` itself (the settings of Microsoft's default that OpenSSH
+      on Windows needs, behind the sign-in lines); add your own settings
+      after setup:
+
+      ```
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PubkeyAuthentication yes
+      AuthorizedKeysFile .ssh/authorized_keys
+      Subsystem sftp sftp-server.exe
+      Match Group administrators
+             AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys
+      ```
+
+      Nothing is read from the image or from Microsoft's default file. The
+      key file and `sshd_config` each get their whole access list and owner
+      (SYSTEM and Administrators only), read back. The sshd service must
+      start `sshd.exe` with no argument (no `-f` file, no `-o` option). Then
+      `sshd -t` checks the file, sshd restarts, and `sshd -T` for an
+      administrator must show both sign-in methods off. `sshd -T` checks one
+      connection; the claim that password sign-in is off for every
+      connection rests on the known file and that check together. If any
+      step fails, the script stops before the done marker, and
+      `provisionWindows` fails.
+    - **A provisioning error warns unless the reply proves the outcome.**
+      `provisionWindows` accepts only the failure replies its script can
+      make (the password is rotated only at the last stage, and then nothing
+      is cleaned up). Unless a reply proves that the password was rotated or
+      the disk was removed, the error tells you to delete the VM and its
+      disk, because the one-time password may still be valid there. That
+      includes no reply, an unusable reply and a reply whose fields disagree.
+    - **A `delete` that keeps disks refuses a reply that reports disks.**
+    - **A failed read no longer passes as "absent".** `Test-Path` answers
+      false when it cannot read a path, so "is the disk gone?", "is a restart
+      pending?" and "does this folder exist?" could take a failed read for
+      the good answer. Those checks now treat only a real not-found as
+      absent, and fail on any other error: the disk-removal checks of
+      `delete` and `deleteDisk`, the restart signals and restart marker of the
+      update methods, the output and folder checks of `buildWindowsImage`,
+      `createVm` and `updatesInstall`, and the end-of-setup check of
+      `provisionWindows`.
+    - **Text is compared ordinally, by one rule.** PowerShell's `-eq`,
+      `-ceq`, `-in`, `-like`, `switch` and hashtable keys compare text
+      linguistically: on a real host, `'cafe' -eq` the same word with a soft
+      hyphen inside is true. Every comparison of text from the host or the
+      caller now goes through two helpers, exact (`Test-SameText`) or
+      ignoring case as Hyper-V does (`Test-SameName`), and the approved
+      update IDs sit in an ordinal dictionary. VM lookups list every VM and
+      stop on an error instead of asking `Get-VM -Name` with errors
+      suppressed. A unit test reads every generated script and fails on any
+      other text comparison, and on suppressed errors and empty catches,
+      unless an allowlist entry gives the reason it is safe.
+    - **A sweep refuses same-named objects instead of keeping one.** Hyper-V
+      allows two VMs, two virtual switches, or two checkpoints of one VM with
+      the same name. They got one resource ID, so `discover` (or a checkpoint
+      method's record write) silently kept only the last one. It now refuses
+      before writing anything, names the kind and the counts, and asks you to
+      rename one. After a checkpoint method, the change itself has completed;
+      only its records are not written.
+    - **A failed provisioning cleanup no longer reports `removed`.** After a
+      failed `provisionWindows`, the search for leftover disk files ignored
+      its own errors, so a search that could not read the folder looked like
+      "no disk left". It now stops on an error, and the cleanup is reported
+      as `disk-left`.
+
+    **Change notes (2026.12.04.1, breaking).**
+
+    - **`createVm` no longer takes `guest`**, and refuses it rather than
+      ignoring it. Use `provisionWindows` for a configured Windows guest.
+      Earlier versions wrote the caller's administrator password into an
+      answer file on the guest disk, in Windows Setup's reversible encoding.
+      Deleting that file after first boot does not remove its bytes, so the
+      password stayed recoverable from the disk. If you provisioned guests
+      with an earlier version, change their administrator password.
+    - **`guestExec` stores output only when `storeOutput` is set.** By default
+      the `exec` record holds the exit status and truncation flag, and `exec`
+      records are kept for seven days.
+    - An image in use is reported as `image is in use by a VM`, without the
+      host-supplied VM name.
+    - **`guestExec`'s `user` is marked sensitive**, like the host login, so
+      Swamp redacts the guest account name.
+    - **The global `timeoutSec` is capped at 3600 seconds.** A larger value is
+      refused instead of leaving SSH calls without a usable timeout. An
+      existing behavior that stores a larger number is lowered to 3600 by
+      Swamp's upgrade the first time it runs on this version.
+    - **`delete` with `deleteDisks` no longer deletes a base image.** It used
+      to follow a differencing disk to its root and add every parent to the
+      deletion set, so a golden image that no other VM had attached would have
+      gone with the VM. It now refuses with `base-disk-in-chain` before
+      anything is touched, unless `allowBaseDisk` is set. See "Base images".
+    - **`delete` names the guard that refused**, such as `shared-disk`,
+      `base-disk-in-chain` or `disk-chain-unreadable`, instead of
+      `unclassified`. A refused delete no longer powers off a running VM first.
+    - **`delete` with `deleteDisks` now runs.** Its script was longer than the
+      Windows command line accepts, so `cmd.exe` refused it before PowerShell
+      started, in every earlier version, and the method failed as
+      `unclassified` without touching anything. It is now sent over stdin, and
+      any command too long for an argument is refused locally.
+    - **`deleteDisk` on a dynamic base disk no longer reports a completed
+      delete as a failure.** Get-VHD reports "no parent" as an empty
+      `ParentPath`, which the reply check used to reject.
+    - **Requests over stdin no longer hang.** Windows OpenSSH did not always
+      pass the end of stdin to PowerShell for requests of about 6 KB and up, so
+      `provisionWindows`, `createVm`, `guestExec` and `delete` could wait until
+      they timed out. The launcher now reads one newline-terminated line.
+    - **A pre-flight check confirms the host answers.** Before a method that
+      changes the host or a guest, the `host-answers` check (label `live`)
+      makes one short read-only call and stops the run if the host does not
+      report exactly one Hyper-V host. `discover`, `gpuState` and `waitReady` skip it.
+      Skip it with `--skip-check-label live`. Swamp gives checks no cancel
+      signal, so a cancel does not stop this call; its own timeout, at most
+      30 seconds, does.
+    - **Every method logs its start and end**, and a failure, with only the
+      method name and a record count.
+    - **`createVm` and `provisionWindows` can record a VM without a disk.**
+      The `vm` record accepted a missing `diskPath` but not a null one.
+  "@jpisgeek/hyperv/vm": |
+    **Linux guests.** Use `provisionLinux` for a cloud image: it writes the
+    seed that gives the guest its user and SSH key. `createVm` can also start
+    from a Linux disk image, with `secureBootTemplate:
+    MicrosoftUEFICertificateAuthority`, but then the image must already hold
+    its user, SSH key and network settings. This model does not upload an
+    image or attach a DVD: copy the `.vhdx` to the host first (a `qcow2` cloud
+    image converts with `qemu-img convert -O vhdx -o subformat=dynamic`).
+
+    **Windows guest (`provisionWindows`).** One run creates the VM, boots it,
+    waits for first-boot setup, and sets the administrator password:
+
+    | field | required | what it does on the guest |
+    | --- | --- | --- |
+    | `os` | yes | `"windows"`, the only guest type. |
+    | `computerName` | yes | Windows computer name, 1–15 characters. |
+    | `adminPassword` | yes | Built-in Administrator password, 14–127 characters. Sensitive: source it from a vault. Set by rotation after setup, never written to a guest file, and never in plain text in any cmdlet's parameters (see Security). |
+    | `authorizedKeys` | yes | Up to 16 unique SSH public keys, written to `administrators_authorized_keys` (SYSTEM and Administrators only). |
+    | `timeZone` | no | Windows time zone name, default `UTC`. |
+    | `enableSsh` | no | Default `true`: installs OpenSSH Server if it is missing, starts it with password authentication off, and opens 22/TCP. |
+
+    Windows Setup cannot run headless without a password in its answer file,
+    so the answer file carries a random one-time password instead. The run
+    then:
+
+    1. turns automatic checkpoints off;
+    2. starts the VM, and waits for a per-run value the guest publishes over
+       Hyper-V key-value exchange at the start of first-boot setup. The host
+       reads it without logging in, so no failed logon can count toward an
+       account lockout;
+    3. logs in with the one-time password over PowerShell Direct, stopping
+       after 3 recognised authentication failures or 5 failed attempts of any
+       kind, whatever language the host's errors are in. It refuses to go on
+       if any checkpoint exists;
+    4. sets `adminPassword`, proves with a single attempt that the one-time
+       password is rejected, and checks `adminPassword` works;
+    5. waits for first-boot setup to report it finished.
+
+    If anything fails before step 4 succeeds, the VM and its disk are removed,
+    because the one-time password may still be valid on that disk. If removal
+    fails, the error says so and tells you to delete the VM and its
+    `system.vhdx`. Don't checkpoint or copy a guest before `provisionWindows`
+    returns. The run holds this behavior's lock for up to `timeoutSec`
+    (default 1200 seconds) plus about five minutes for VM creation and
+    cleanup.
+
+    **Host work.** `createVm`, `provisionWindows`, `provisionLinux`, `delete` and
+    the three checkpoint methods hold a slot in a host-wide count while they run,
+    so `restartHost` (in `@jpisgeek/hyperv/host`) refuses until they end. They
+    refuse with `host-restart-running` while a restart is under way.
+  "@jpisgeek/hyperv/host": |
+    **restartHost and other instances.** `restartHost` takes a host-wide gate and
+    refuses (`vm-work-running`), with nothing changed, while VM or image work from
+    any instance holds a slot. Windows updates are scanned and installed by
+    `@jpisgeek/hyperv/updates`; the restart and the wait for a stable boot are
+    here. See that type's page for the whole update procedure.
+
+    **discover** also records each VM's `id` and `diskPaths` (the files its
+    drives are attached to now; on a checkpointed VM these are the `.avhdx`
+    files), and the host's `freeMemoryBytes` and `vmVolumeFreeBytes` (null when
+    the VM path is not on a local drive letter).
+  "@jpisgeek/hyperv/image": |
+    **Host work.** `buildWindowsImage` and `deleteDisk` hold a slot in a
+    host-wide count while they run, so `restartHost` (in `@jpisgeek/hyperv/host`)
+    refuses until they end.
+  "@jpisgeek/hyperv/updates": |
+    **Windows updates (since 2026.12.23.1).** Four methods patch the Hyper-V host.
+    **Approving an update accepts its license terms:** `updatesInstall`
+    accepts the Microsoft license (EULA) of each update you approve that has
+    one, and of no other update. Read `eulaAccepted` in the scan before you
+    approve.
+
+
+    1. `updatesScan` is read-only. It lists pending software updates (no
+       drivers) with their `updateId`, `revision`, KB, title, severity and
+       reboot behaviour, and the OS build, last boot time and any pending
+       restart. It also reports leftover install tasks and whether
+       `restartHost` would refuse on boot order or VM states; it takes no
+       lock, so it cannot see an install that starts at the same moment, and
+       `restartHost` checks that itself. Its `approvable` list is the input for
+       `updatesInstall`, which takes at most 40 updates, each ID once: when
+       a scan lists more, choose up to 40 to approve. A search just after boot can take minutes. Its
+       `updateAgent` restart flag is null over SSH, because Windows refuses
+       that COM object to a remote session; the two registry flags still
+       apply.
+    2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it
+       is given, as SYSTEM in a one-time scheduled task, and accepts the
+       license terms of those updates only. The task's script is
+       in its own arguments, so SYSTEM runs no file. Its result goes to a new
+       folder that only SYSTEM and Administrators can use. It never restarts.
+       An update that is no longer offered, or offered at another revision, is
+       recorded (`notOffered`) and skipped. If the search fails before it has
+       listed every update, the approved updates it did not reach are
+       recorded as `unchecked`, not as `notOffered`. If the install began
+       but the result of an approved update could not be read, that update
+       is recorded as `unknown` (it may be installed), never as failed. If
+       the installer's restart need could not be read, `rebootRequired` is
+       null and `restartPending` is true, so the restart gate is offered. It uses one SSH connection for the
+       whole install, so a short-lived agent key is enough. It tries to remove
+       the task and folder afterwards, also after a failure, and reports
+       `cleanupComplete: false` when a removal fails; a task that still runs at
+       the time limit is left alone, and the next install removes it once it
+       is idle. One host-wide lock lets only one install, or one restart, act
+       at a time. A task result whose outcome disagrees with its result code,
+       HRESULT or restart flag is refused and not stored. If the install fails
+       after its task could have started, the error says so: run `updatesScan`
+       before you try again.
+    3. `restartHost` refuses, with nothing changed, unless Windows Boot
+       Manager is first in the UEFI boot order with no one-time boot sequence
+       (not checked on a BIOS host), no install task runs, and every VM is Off
+       or Saved or named in `shutdownVms`. It shuts the named VMs down
+       gracefully and does not start them again. Before it requests the
+       restart it sets a volatile registry key, which Windows removes at the
+       next boot; `updatesInstall` refuses while that key exists. If a step
+       fails after it has begun to stop VMs, the host does not restart, the
+       stopped VMs stay off, and, when the host replies, the method writes
+       its record with `restartIssued: false`, the failure, and the names of
+       the VMs that are off, before it fails. If the reply is lost or
+       cannot be used, or the record cannot be written, no record is kept,
+       and the error says that VMs named in `shutdownVms` may be off and to
+       check them. If the VM states cannot be read at that point,
+       the record says so (`vmStateKnown: false`) and the error tells you to
+       check every VM in `shutdownVms`. Removal of the restart key is then
+       attempted; if it fails, the record says so (`markerRemains: true`) and
+       `updatesInstall` refuses until the next boot, which removes the key.
+    4. `waitHost` is read-only. After a restart, Windows can restart a second
+       time, so it waits until the boot time is newer than `sinceBootTime`,
+       stays the same for `stableSec`, and no restart is pending.
+
+    For a run that only scans, the `@jpisgeek/windows-updates` report gives a
+    `scan only` result and no clean verdict. For every other run it says clean
+    only in one state:
+    exactly one install ran, its step succeeded and its record was read; every approved update
+    was installed, none failed, installed with errors, was no longer
+    offered, or was left unchecked or unknown, and the install task and folder were removed; a final scan after
+    every change succeeded and lists no pending update at all (approved or
+    not), no restart signal and no leftover; and when a restart ran or the
+    install needed one, both the restart and the wait succeeded, and the wait
+    ran after the restart from the boot time it recorded. These records
+    decide it, and each one missing or unreadable counts against clean: the
+    install record, the final scan, every restart record and every
+    successful wait's record. The first scan only fills the "before" part
+    of the report. The report lists each
+    reason. When the approved updates are installed but other updates are
+    still pending, it says so and is not clean. The update agent's restart
+    signal is unknown over SSH; the report shows a line when it is. Host text
+    in its Markdown is escaped.
+
+    **What the report stores.** Swamp keeps the report's Markdown and JSON
+    with the workflow run, in the repository's Swamp datastore, where
+    `swamp report get` reads them. They hold update IDs, KB numbers and
+    titles, the host's OS build and boot times, and the names of the VMs
+    `restartHost` stopped. Treat that store as holding host inventory, like
+    the resources this model writes.
+
+    **With the split types**, run `updatesScan` and `updatesInstall` on the
+    updates definition and `restartHost` and `waitHost` on the host definition of
+    the same host. The report pairs them when the run has exactly one host
+    definition that restarts; a run with two is not judged.
