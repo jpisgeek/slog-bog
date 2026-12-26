@@ -484,7 +484,7 @@ Deno.test("renderSetupComplete installs the OpenSSH capability only when sshd is
   const ps = renderSetupComplete({ enableSsh: true, authorizedKeys: [KEY_A] });
   assertMatch(
     ps,
-    /Get-Service\s+(-Name\s+)?sshd[^\n]*-ErrorAction\s+SilentlyContinue/,
+    /Get-Service -ErrorAction Stop[^\n]*sshd/,
   );
   assertStringIncludes(ps, "Add-WindowsCapability");
   assertStringIncludes(ps, "OpenSSH.Server");
@@ -886,7 +886,7 @@ Deno.test("renderSetupComplete writes its own sshd_config and checks its source"
   assertFalse(/Include/i.test(known));
   assertEquals((known.match(/Match/g) ?? []).length, 1);
   const remove = ps.indexOf(
-    "if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config -Force }",
+    "if (Test-Present $config) { Remove-Item -LiteralPath $config -Force }",
   );
   const write = ps.indexOf("[IO.File]::WriteAllText($config, ($known -join");
   const acl = ps.indexOf("Set-AdminOnlyAcl $config");

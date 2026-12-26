@@ -129,6 +129,8 @@ security: |
   of the task's result and has not run on a real host. `restartHost` and
   `waitHost` have not yet run on a real host; unit tests cover them.
 
+  Anyone who can list inventory resource IDs can read the slugged `sshUser@host:port`.
+
   **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
   identity ssh selects — an agent identity, or an identity file your own ssh
   configuration names or defaults to. This model narrows ssh to public-key
@@ -238,7 +240,9 @@ security: |
   **What the identifiers themselves reveal.** Inventory resource IDs are not
   opaque. (The four update resources are the exception: they have fixed
   names within the model, `updates-scan`, `updates-install`, `host-restart`
-  and `host-boot`, and carry no target.) Each inventory ID
+  and `host-boot`, and carry no target in the ID.) The four records store
+  `targetDigest`, a SHA-256 digest of the configured host and port. It lets
+  the report compare targets. Anyone can test a guessed address against it. Each inventory ID
   is built as `<kind>--<target>--<name>[--<name>]-<sha256>`, where `<target>`
   is the slugged `sshUser@host:port` you configured — **including the login
   user**, which is therefore readable in every inventory resource ID. The user is part
@@ -421,7 +425,7 @@ typeCaveats:
       record has `id` (the VM's GUID) and `diskPaths` (the files its drives
       are attached to now; a pass-through disk is left out, and on a
       checkpointed VM these are the `.avhdx` files). The host record has
-      `freeMemoryBytes` and `vmVolumeFreeBytes`, the free space of the volume
+      `freeMemoryBytes` (null if Windows gives no valid reading) and `vmVolumeFreeBytes`, the free space of the volume
       that holds `virtualMachinePath`, also when that volume is mounted in a
       folder; it is null when that path is not on a local drive letter. All are read in the same read-only call.
     - **Change an existing VM.** Stop the VM and repeat its exact name in
@@ -866,6 +870,9 @@ typeCaveats:
     so `restartHost` (in `@jpisgeek/hyperv/host`) refuses until they end. They
     refuse with `host-restart-running` while a restart is under way.
   "@jpisgeek/hyperv/host": |
+    `restartHost` and `waitHost` stop with `restart-signal-unknown` if the
+    update agent cannot give its restart status. This can happen over SSH.
+
     **restartHost and other instances.** `restartHost` takes a host-wide gate and
     refuses (`vm-work-running`), with nothing changed, while VM or image work from
     any instance holds a slot. Windows updates are scanned and installed by
@@ -888,7 +895,7 @@ typeCaveats:
 
     **discover** also records each VM's `id` and `diskPaths` (the files its
     drives are attached to now; on a checkpointed VM these are the `.avhdx`
-    files), and the host's `freeMemoryBytes` and `vmVolumeFreeBytes` (null when
+    files), and the host's `freeMemoryBytes` (null if Windows gives no valid reading) and `vmVolumeFreeBytes` (null when
     the VM path is not on a local drive letter).
   "@jpisgeek/hyperv/image": |
     **Upload.** `uploadImage` checks SHA-256 locally and on the host. Use
@@ -923,9 +930,13 @@ typeCaveats:
        `restartHost` checks that itself. Its `approvable` list is the input for
        `updatesInstall`, which takes at most 40 updates, each ID once: when
        a scan lists more, choose up to 40 to approve. A search just after boot can take minutes. Its
-       `updateAgent` restart flag is null over SSH, because Windows refuses
-       that COM object to a remote session; the two registry flags still
-       apply.
+       `updateAgent` flag can be null when Windows refuses the COM object
+       over SSH. The scan and install records use `restartPending: null`
+       when a signal is unknown and none is positive. A positive signal wins.
+       Only known clear signals give false. An unknown agent signal stops
+       `updatesInstall`, `restartHost` and `waitHost` with `restart-signal-unknown`.
+       If the signal becomes unknown after installation, the method writes
+       the result before it stops.
     2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it
        is given, as SYSTEM in a one-time scheduled task, and accepts the
        license terms of those updates only. The task's script is
@@ -982,11 +993,15 @@ typeCaveats:
     ran after the restart from the boot time it recorded. These records
     decide it, and each one missing or unreadable counts against clean: the
     install record, the final scan, every restart record and every
-    successful wait's record. The first scan only fills the "before" part
-    of the report. The report lists each
+    successful wait's record. Without a readable install record, its outcome
+    lists are null. The first scan supplies the before list and, when present,
+    must match the target of paired host steps. The report lists each
     reason. When the approved updates are installed but other updates are
     still pending, it says so and is not clean. The update agent's restart
-    signal is unknown over SSH; the report shows a line when it is. Host text
+    signal can be unknown over SSH. An unknown final signal prevents a clean verdict.
+    For split definitions the report requires matching host and port digests
+    before it credits restart or wait records. Older records without proof
+    of a match cannot establish a clean split run with host steps. Host text
     in its Markdown is escaped.
 
     **What the report stores.** Swamp keeps the report's Markdown and JSON
@@ -998,6 +1013,6 @@ typeCaveats:
 
     **With the split types**, run `updatesScan` and `updatesInstall` on the
     updates definition and `restartHost` and `waitHost` on the host definition of
-    the same host. The report pairs them when the run has exactly one host
-    definition that runs `restartHost` or `waitHost`. If two definitions run
+    the same host. Pairing requires matching target digests and exactly one
+    host definition that runs `restartHost` or `waitHost`. If two definitions run
     either method, the report cannot judge the run, even if one only waits.

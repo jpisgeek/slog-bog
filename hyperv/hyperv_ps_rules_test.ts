@@ -64,15 +64,6 @@ const ALLOW: [string, string][] = [
     "Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue",
     "best effort just before a throw that refuses the install; the finally block removes the folder again",
   ],
-  // guest first-boot setup (runs inside a fresh guest)
-  [
-    "Get-Service -Name sshd -ErrorAction SilentlyContinue",
-    "guest setup: an absent or unreadable service only installs OpenSSH",
-  ],
-  [
-    "Get-NetFirewallRule -Name 'Swamp-OpenSSH-Server' -ErrorAction SilentlyContinue",
-    "guest setup: an absent or unreadable rule only adds the rule",
-  ],
   // the stdin launcher
   [
     "$parsed.ContainsKey('data')",

@@ -205,7 +205,11 @@ function Get-DiskChain([string]$path) {
     # "no parent".
     if ($found.Count -ne 1 -or $null -eq $found[0].PSObject.Properties['ParentPath']) { throw 'disk chain unreadable' }
     $vhd = $found[0]
-    if ([string]::IsNullOrEmpty([string]$vhd.ParentPath)) { break }
+    if ($vhd.ParentPath -isnot [string]) { throw 'disk chain unreadable' }
+    if ([string]::IsNullOrEmpty([string]$vhd.ParentPath)) {
+      if (-not (Test-TextIn $vhd.VhdType.ToString() @('Fixed', 'Dynamic'))) { throw 'disk chain unreadable' }
+      break
+    }
     $cur = [string]$vhd.ParentPath
   }
   ,$chain
@@ -234,13 +238,17 @@ function Test-Present([string]$path) {
  * the caller to skip, as it has no file.
  */
 export const VmDrivePaths = String.raw`
+function Get-DrivePath($drive) {
+  if ($drive.Path) { return $drive.Path }
+  if ($null -eq $drive.DiskNumber) { throw 'disk chain unreadable' }
+}
 function Get-VmDrivePaths($vm) {
   @(
     Get-VMHardDiskDrive -VM $vm -ErrorAction Stop
     foreach ($snapshot in @(Get-VMSnapshot -VM $vm -ErrorAction Stop)) {
       Get-VMHardDiskDrive -VMSnapshot $snapshot -ErrorAction Stop
     }
-  ) | ForEach-Object { $_.Path }
+  ) | ForEach-Object { Get-DrivePath $_ }
 }
 `;
 
@@ -258,7 +266,10 @@ function Find-AttachedDisk([string]$path) {
       if (-not $drivePath) { continue }
       foreach ($link in (Get-DiskChain $drivePath)) {
         # Identities are fixed hex text: an ordinal compare.
-        if (Test-SameText $link.id $target) { return $vm.Name }
+        if (Test-SameText $link.id $target) {
+          if (-not $vm.Name) { throw 'disk chain unreadable' }
+          return $vm.Name
+        }
       }
     }
   }

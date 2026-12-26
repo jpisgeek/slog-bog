@@ -12,6 +12,8 @@ import {
   PsBootOrder,
   PsHostState,
   RESTART_GATE,
+  TargetDigest,
+  targetDigest,
   UPDATE_FUNCTIONS,
 } from "./_lib/host_state.ts";
 import {
@@ -74,7 +76,7 @@ export const PsVmHostRow = z.object({
   LogicalProcessorCount: z.number().int().positive().max(4096),
   MemoryCapacity: Measure(1, 1.2e15),
   VirtualMachinePath: RemoteText(4096).min(1),
-  FreeMemoryBytes: Measure(0, 1.2e15),
+  FreeMemoryBytes: Measure(0, 1.2e15).nullable(),
   // Null when VirtualMachinePath is not on a drive letter (a UNC path).
   VmVolumeFreeBytes: Measure(0, 1.2e17).nullable(),
 }).strict();
@@ -241,19 +243,23 @@ $vmHost = Get-VMHost
 # holds VirtualMachinePath: Get-Volume -FilePath follows a volume mounted in
 # a folder, which the drive root does not. Local drive-letter paths only: a
 # UNC path has no local volume to read, so it reports null, not a guess.
-$freeKiB = [uint64](Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory
+$freeBytes = $null
+try {
+  $freeKiB = (Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory
+  if ($freeKiB -is [uint64]) { $freeBytes = $freeKiB * 1024 }
+} catch { $freeBytes = $null }
 $vmFree = $null
 if ([regex]::IsMatch([string]$vmHost.VirtualMachinePath, '^[A-Za-z]:\\\\')) {
   $vmVolume = @(Get-Volume -FilePath ([string]$vmHost.VirtualMachinePath))
   if ($vmVolume.Count -ne 1) { throw 'expected exactly one volume for the VM path' }
   # [uint64]$null is 0: a missing reading must fail, not read as a full volume.
-  if ($null -eq $vmVolume[0].SizeRemaining) { throw 'VM volume free space unreadable' }
+  if ($vmVolume[0].SizeRemaining -isnot [uint64]) { throw 'VM volume free space unreadable' }
   $vmFree = [uint64]$vmVolume[0].SizeRemaining
 }
 $h = [pscustomobject]@{
   Name=$vmHost.Name; LogicalProcessorCount=$vmHost.LogicalProcessorCount
   MemoryCapacity=$vmHost.MemoryCapacity; VirtualMachinePath=$vmHost.VirtualMachinePath
-  FreeMemoryBytes=$freeKiB * 1024; VmVolumeFreeBytes=$vmFree
+  FreeMemoryBytes=$freeBytes; VmVolumeFreeBytes=$vmFree
 }
 # State is an enum and serialises as its NUMBER, not its name -- a VM that is
 # off arrives as 3. Resolve it PowerShell-side with ToString() rather than
@@ -265,7 +271,7 @@ $vms = @(foreach ($vm in @(Get-VM)) {
   $boot = if ($vm.Generation -eq 2) { (Get-VMFirmware -VM $vm).SecureBoot.ToString() } else { $null }
   # The files the drives are attached to now. A pass-through disk has no
   # path and is left out; on a checkpointed VM these are the .avhdx files.
-  $disks = @(foreach ($drive in @(Get-VMHardDiskDrive -VM $vm)) { if ($drive.Path) { [string]$drive.Path } })
+  $disks = @(foreach ($drive in @(Get-VMHardDiskDrive -VM $vm)) { if ($drive.Path) { [string]$drive.Path } elseif ($null -eq $drive.DiskNumber) { throw 'disk chain unreadable' } })
   [pscustomobject]@{
     Name=$vm.Name; Id=$vm.Id.ToString(); DiskPaths=$disks
     Adapters=@(foreach ($nic in @(Get-VMNetworkAdapter -VM $vm)) {
@@ -274,7 +280,7 @@ $vms = @(foreach ($vm in @(Get-VM)) {
         MacAddressSpoofing=$nic.MacAddressSpoofing.ToString()
         VlanMode=$vlan.OperationMode.ToString(); AccessVlanId=$vlan.AccessVlanId
         MacAddress=$nic.MacAddress; SwitchName=$nic.SwitchName
-        IPAddresses=@(foreach ($ip in $nic.IPAddresses) { [string]$ip })
+        IPAddresses=if ($null -eq $nic.IPAddresses) { $null } else { ,@(foreach ($ip in $nic.IPAddresses) { [string]$ip }) }
       }
     })
     Status=$vm.Status; Generation=$vm.Generation
@@ -300,6 +306,11 @@ $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
   // envelope above requires `vms` and `switches` to be PRESENT, so a response
   // that omits them fails instead of reading as "zero found".
   const hostRec = top.host;
+  if (hostRec.FreeMemoryBytes === null) {
+    ctx.logger.warning(
+      "discover: FreePhysicalMemory missing, unreadable or invalid",
+    );
+  }
   const vms = top.vms;
   const switches = top.switches;
   // Before the first write: a sweep never keeps one of two same-named
@@ -397,7 +408,7 @@ $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
   return handles;
 }
 
-// Load Hyper-V with a required read. Only an absent export skips a query.
+// Load Hyper-V with a required read. A missing export cannot prove an empty inventory.
 // Pass VM objects so names never become wildcard selectors.
 export const GPU_STATE_PS = `
 $ErrorActionPreference='Stop'
@@ -405,18 +416,22 @@ $ProgressPreference='SilentlyContinue'
 ${PsText}
 $vms = @(Get-VM)
 $commands = @(Get-Command -Module Hyper-V -Name 'Get-*' | Select-Object -ExpandProperty Name)
-function HasCommand($name) {
+function Assert-Command($name) {
   foreach ($command in $commands) {
-    if (Test-SameName $command $name) { return $true }
+    if (Test-SameName $command $name) { return }
   }
-  return $false
+  throw 'Cannot inspect Hyper-V commands'
 }
-if (-not (HasCommand 'Get-VM')) { throw 'Cannot inspect Hyper-V commands' }
+Assert-Command 'Get-VM'
+Assert-Command 'Get-VMHostPartitionableGpu'
+Assert-Command 'Get-VMHostAssignableDevice'
+Assert-Command 'Get-VMGpuPartitionAdapter'
+Assert-Command 'Get-VMAssignableDevice'
 function Total($value) {
   if ($null -ne $value) { [string]$value }
 }
 [pscustomobject]@{
-  partitionable = @(if (HasCommand 'Get-VMHostPartitionableGpu') {
+  partitionable = @(
     foreach ($gpu in @(Get-VMHostPartitionableGpu)) {
       [pscustomobject]@{
         Name=$gpu.Name
@@ -428,20 +443,20 @@ function Total($value) {
         TotalCompute=(Total $gpu.TotalCompute)
       }
     }
-  })
-  hostDevices = @(if (HasCommand 'Get-VMHostAssignableDevice') {
+  )
+  hostDevices = @(
     Get-VMHostAssignableDevice | Select-Object InstanceId,LocationPath
-  })
-  adapters = @(if (HasCommand 'Get-VMGpuPartitionAdapter') {
+  )
+  adapters = @(
     foreach ($vm in $vms) {
       Get-VMGpuPartitionAdapter -VM $vm | Select-Object VMName,Id,InstancePath
     }
-  })
-  vmDevices = @(if (HasCommand 'Get-VMAssignableDevice') {
+  )
+  vmDevices = @(
     foreach ($vm in $vms) {
       Get-VMAssignableDevice -VM $vm | Select-Object VMName,InstanceId,LocationPath
     }
-  })
+  )
 } | ConvertTo-Json -Depth 5 -Compress
 `.trim();
 
@@ -508,6 +523,7 @@ $restartGate = Enter-RestartGate
 if (Test-HostWorkRunning) { throw "hyperv-updates:vm-work-running" }
 # A restart already requested in this boot: refuse, and leave its marker.
 if (Test-Present ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
+if ($null -eq (Get-HostState).restartPending.updateAgent) { throw "hyperv-updates:restart-signal-unknown" }
 $order = Get-BootOrder
 if ($order.error) { throw "hyperv-updates:boot-order-unreadable" }
 if (-not (Test-SameText ([string]$order.firmwareType) $Data.firmwareType) -or
@@ -542,7 +558,9 @@ try {
     if (-not (Test-SameText $state 'Off') -and -not (Test-SameText $state 'Saved')) { throw "hyperv-updates:vm-stop-failed" }
   }
   if (@(Get-UpdateTasks | Where-Object { Test-TaskActive $_ }).Count -gt 0) { throw "hyperv-updates:install-running" }
-  $before = (Get-HostState).lastBootTime
+  $current = Get-HostState
+  if ($null -eq $current.restartPending.updateAgent) { throw "hyperv-updates:restart-signal-unknown" }
+  $before = $current.lastBootTime
   # The lock ends with this session, before Windows shuts down; the volatile
   # marker keeps installs out until the next boot removes it.
   $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
@@ -610,6 +628,7 @@ export const RestartReply = z.discriminatedUnion("restartIssued", [
  * other VMs named in shutdownVms may be off too.
  */
 export const HostRestartSchema = z.object({
+  targetDigest: TargetDigest,
   requestedAt: z.string(),
   restartIssued: z.boolean(),
   vmStateKnown: z.boolean(),
@@ -661,6 +680,9 @@ export function restartRefusal(
   if (pre.installRunning) return "an install task still runs";
   if (pre.host.restartPending.restartRequested) {
     return "a restart was already requested in this boot";
+  }
+  if (pre.host.restartPending.updateAgent === null) {
+    return "restart-signal-unknown";
   }
   const known = new Set(pre.vms.map((v) => foldName(v.name)));
   const missing = shutdownVms.filter((n) => !known.has(foldName(n)));
@@ -746,6 +768,7 @@ export async function restartHost(
     );
     checkStoppedVms(reply.vmsStopped, args.shutdownVms);
     record = HostRestartSchema.parse({
+      targetDigest: await targetDigest(g),
       requestedAt: new Date().toISOString(),
       restartIssued: reply.restartIssued,
       vmStateKnown: reply.restartIssued ? true : reply.vmStateKnown,
@@ -889,12 +912,16 @@ export async function waitForStableBoot(
     let o: BootObservation;
     try {
       const s = await poll();
+      const pending = anyRestartPending(s.restartPending);
+      if (pending === null || s.restartPending.updateAgent === null) {
+        throw new Error("waitHost: restart-signal-unknown");
+      }
       last = s;
       o = {
         at: now(),
         ok: true,
         bootTime: s.lastBootTime,
-        restartPending: anyRestartPending(s.restartPending),
+        restartPending: pending,
       };
     } catch (e) {
       if (!(e instanceof PollTransportError)) throw e;
@@ -925,6 +952,7 @@ export async function waitForStableBoot(
 
 /** The stored hostBoot record. */
 export const HostBootSchema = z.object({
+  targetDigest: TargetDigest,
   checkedAt: z.string(),
   sinceBootTime: z.string(),
   lastBootTime: z.string(),
@@ -983,6 +1011,7 @@ export async function waitHost(
     (ms) => waitClock.sleep(ms, ctx.signal),
   );
   const record = HostBootSchema.parse({
+    targetDigest: await targetDigest(g),
     checkedAt: new Date().toISOString(),
     sinceBootTime: args.sinceBootTime,
     lastBootTime: last.lastBootTime,
@@ -1020,8 +1049,7 @@ export const HOST_METHODS = {
   gpuState: {
     description:
       "Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU devices. " +
-      "A missing Hyper-V command leaves its list empty, as does a query with no results. " +
-      "A command that fails stops the read. Capacity totals are decimal strings or null when unavailable.",
+      "A missing or failed Hyper-V command stops the read. Capacity totals are decimal strings or null when unavailable.",
     arguments: DiscoverArgsSchema,
     execute: logged("gpuState", gpuState),
   },

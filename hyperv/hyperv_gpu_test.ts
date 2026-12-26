@@ -67,6 +67,10 @@ Deno.test("gpuState checks exports and stops on read failures without mutation",
   assertFalse(
     /-ErrorAction\s+(Ignore|SilentlyContinue)|\bcatch\b/i.test(GPU_STATE_PS),
   );
+  assertMatch(
+    GPU_STATE_PS,
+    /function Assert-Command[\s\S]*?throw 'Cannot inspect Hyper-V commands'\n}/,
+  );
   assertMatch(GPU_STATE_PS, /\$ErrorActionPreference='Stop'/);
   for (
     const name of [
@@ -76,6 +80,7 @@ Deno.test("gpuState checks exports and stops on read failures without mutation",
       "Get-VMAssignableDevice",
     ]
   ) {
+    assertEquals(GPU_STATE_PS.includes(`Assert-Command '${name}'`), true);
     assertEquals(GPU_STATE_PS.split(name).length, 3);
   }
   assertFalse(

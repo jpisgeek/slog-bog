@@ -323,6 +323,9 @@ export async function runPowerShell(
   // streams settle. Waiting for stderr to end cannot work when the process is
   // still producing: stderr does not reach EOF until the child exits, and the
   // child is exactly what is not exiting.
+  if (signal.aborted) {
+    throw new Error("cancelled before starting ssh");
+  }
   const child = cmd.spawn();
   let killed = false;
   const kill = () => {
@@ -522,6 +525,9 @@ export const FIXED_REFUSALS = [
   "case sensitivity unreadable",
   "copied system disk has a parent disk",
   "copy mode needs a base image without a parent disk",
+  "disk attachment unreadable",
+  "disk number unreadable",
+  "OS partition has no drive letter",
   "disk chain is cyclic",
   "disk chain too deep",
   "disk chain unreadable",
@@ -545,6 +551,7 @@ export const FIXED_REFUSALS = [
   "expected one service and one VM configuration",
   "file identity unreadable",
   "image is attached",
+  "nested virtualization unreadable",
   "nested virtualization read-back differs",
   "new VM has checkpoints",
   "path is under a case-sensitive folder",
@@ -669,6 +676,7 @@ export const UPDATE_REFUSALS = [
   "vm-stop-failed",
   "restart-refused",
   "restart-requested",
+  "restart-signal-unknown",
   "update-field-missing",
   "restart-running",
   "vm-work-running",

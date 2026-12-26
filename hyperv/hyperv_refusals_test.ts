@@ -27,6 +27,7 @@ const INTERNAL = [
   "fwbootmgr",
   "identity",
   "result",
+  "eula",
   "revision",
   "search",
   "stage",

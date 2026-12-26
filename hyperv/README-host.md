@@ -46,9 +46,8 @@ boot time for stableSec, and reports no pending restart. Safe to run again.
 #### `gpuState`
 
 Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU
-devices. A missing Hyper-V command leaves its list empty, as does a query with
-no results. A command that fails stops the read. Capacity totals are decimal
-strings or null when unavailable.
+devices. A missing or failed Hyper-V command stops the read. Capacity totals are
+decimal strings or null when unavailable.
 
 No arguments.
 
@@ -64,13 +63,16 @@ No arguments.
 | resource      | lifetime | fields                                                                                                                                                                                                                                                                                                                                         | description                                                                                     |
 | ------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `gpu`         | infinite | `partitionable`, `hostDevices`, `adapters`, `vmDevices`                                                                                                                                                                                                                                                                                        | Host GPU partitions, VM adapters and assignable devices.                                        |
-| `hostRestart` | infinite | `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                                                                                                                    | A requested host restart: boot time before, boot order verdict, VMs stopped.                    |
-| `hostBoot`    | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                                                                                                                                              | Proof of a stable boot after a restart, from waitHost.                                          |
+| `hostRestart` | infinite | `targetDigest`, `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                                                                                                    | A requested host restart: boot time before, boot order verdict, VMs stopped.                    |
+| `hostBoot`    | infinite | `targetDigest`, `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                                                                                                                              | Proof of a stable boot after a restart, from waitHost.                                          |
 | `vmHost`      | infinite | `name`, `logicalProcessorCount`, `memoryCapacityBytes`, `freeMemoryBytes`, `virtualMachinePath`, `vmVolumeFreeBytes`, `vmCount`, `switchCount`                                                                                                                                                                                                 | The Hyper-V host itself: capacity and where it keeps VMs.                                       |
 | `vmSwitch`    | infinite | `name`, `switchType`                                                                                                                                                                                                                                                                                                                           | One record per virtual switch, with its type resolved from the numeric form PowerShell returns. |
 | `vm`          | infinite | `name`, `id`, `diskPaths`, `adapters`, `state`, `cpuCount`, `status`, `generation`, `memoryAssignedBytes`, `uptimeSeconds`, `startupBytes`, `automaticStopAction`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`, `addressSource`, `secureBoot`, `secureBootTemplate`, `nestedVirtualization`, `automaticCheckpoints`, `seedPath` | One record per virtual machine. Summary only -- no device contents, no console credentials.     |
 
 ## Notes
+
+`restartHost` and `waitHost` stop with `restart-signal-unknown` if the update
+agent cannot give its restart status. This can happen over SSH.
 
 **restartHost and other instances.** `restartHost` takes a host-wide gate and
 refuses (`vm-work-running`), with nothing changed, while VM or image work from
@@ -92,5 +94,5 @@ and the access VLAN ID (`vlanId`, otherwise null). VLAN settings are read-only.
 
 **discover** also records each VM's `id` and `diskPaths` (the files its drives
 are attached to now; on a checkpointed VM these are the `.avhdx` files), and the
-host's `freeMemoryBytes` and `vmVolumeFreeBytes` (null when the VM path is not
-on a local drive letter).
+host's `freeMemoryBytes` (null if Windows gives no valid reading) and
+`vmVolumeFreeBytes` (null when the VM path is not on a local drive letter).

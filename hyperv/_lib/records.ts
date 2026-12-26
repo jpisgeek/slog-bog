@@ -33,7 +33,7 @@ export const VmHostSchema = z.object({
   logicalProcessorCount: z.number().int(),
   memoryCapacityBytes: z.number(),
   // From discover since 2026.12.26.2; older records lack them.
-  freeMemoryBytes: z.number().optional(),
+  freeMemoryBytes: z.number().nullable().optional(),
   virtualMachinePath: z.string(),
   vmVolumeFreeBytes: z.number().nullable().optional(),
   vmCount: z.number().int(),

@@ -85,12 +85,13 @@ async function readRecord<T>(
         handle.name,
         handle.version,
       );
-    } catch (e) {
+    } catch {
       // A cancel stays a cancel; any other read failure is an unreadable
       // record, which judgeClean names as a reason.
-      if (ctx.signal?.aborted) throw e;
+      ctx.signal?.throwIfAborted();
       return null;
     }
+    ctx.signal?.throwIfAborted();
     if (!bytes) return null;
     try {
       value = JSON.parse(new TextDecoder().decode(bytes));
@@ -145,6 +146,7 @@ export type RunFacts = {
    * none of their restart and wait steps can be tied to this host.
    */
   hostsAmbiguous?: boolean;
+  targetUnverified?: boolean;
   /**
    * Restart records (every restart step) and wait records (every successful
    * wait step) that were missing or unreadable. The verdict reads the last
@@ -161,11 +163,12 @@ export type CleanInput = RunFacts & {
   boot: Boot | null;
 };
 
-/** Any restart signal of a scan; the agent's null (unknown) is not one. */
-function restartSignalled(a: Scan): boolean {
+// Check the detail too. Older scans could store false for an unknown signal.
+function restartState(a: Scan): boolean | null {
   const d = a.restartPendingDetail;
-  return a.restartPending || d.componentServicing || d.windowsUpdate ||
-    d.updateAgent === true || d.restartRequested;
+  return a.restartPending === true || d.componentServicing || d.windowsUpdate ||
+    d.updateAgent === true || d.restartRequested ||
+    (a.restartPending === null ? null : d.updateAgent);
 }
 
 /** A fresh scan lists every pending update once in each of its lists. */
@@ -187,7 +190,11 @@ export function scanOnlyResult(scan: Scan | null): string {
   const n = scan.updates.length;
   return [
     `scan only: ${n === 0 ? "no" : n} update${n === 1 ? "" : "s"} pending`,
-    ...(restartSignalled(scan) ? ["a restart is pending"] : []),
+    ...(restartState(scan)
+      ? ["a restart is pending"]
+      : restartState(scan) === null
+      ? ["restart status is unknown"]
+      : []),
     ...(scan.leftovers.length ? ["an install task or folder is left"] : []),
   ].join(", ");
 }
@@ -198,9 +205,7 @@ export function scanOnlyResult(scan: Scan | null): string {
  * and nothing else wrong with the install; a final scan after every change,
  * read, with no pending update, no restart signal set and no leftover; and,
  * when a restart ran or was needed, a restart and a wait that succeeded and
- * were read. Anything missing or unreadable counts against clean. The update
- * agent's restart signal is null over SSH (documented); an unknown value is
- * not a reason, but the report shows it.
+ * were read. Anything missing or unreadable counts against clean.
  */
 export function judgeClean(
   i: CleanInput,
@@ -208,6 +213,11 @@ export function judgeClean(
   const why: string[] = [];
   if (i.installs === 0) why.push("no install ran");
   if (i.installs > 1) why.push("more than one install ran on this host");
+  if (i.targetUnverified) {
+    why.push(
+      "The report cannot verify the same host and port for the updates and host steps.",
+    );
+  }
   if (i.hostsAmbiguous) {
     why.push(
       "More than one host definition ran restartHost or waitHost. The report cannot judge this run.",
@@ -241,6 +251,9 @@ export function judgeClean(
     if (inst.unknown.length) {
       why.push("an approved update's result is unknown (it may be installed)");
     }
+    if (inst.restartPending === null) {
+      why.push("the install restart status is unknown");
+    }
     if (inst.rebootRequired === null) {
       why.push("the install's restart need was not read");
     }
@@ -257,7 +270,10 @@ export function judgeClean(
     if (a.pendingCount !== a.updates.length || a.approvable.length) {
       why.push("the final scan record disagrees with itself");
     }
-    if (restartSignalled(a)) why.push("a restart is pending");
+    if (
+      restartState(a) === null || a.restartPendingDetail.updateAgent === null
+    ) why.push("restart status is unknown");
+    if (restartState(a)) why.push("a restart is pending");
     if (a.leftovers.length) why.push("an install task or folder is left");
   }
   if (i.unreadableRecords > 0) {
@@ -296,7 +312,10 @@ export function judgeClean(
     why.push("the wait did not follow the restart from its boot time");
   }
   if (!restarted && i.waitRan) why.push("a wait ran without a restart");
-  if (inst?.rebootRequired && !(restarted && waitedForIt)) {
+  if (
+    (inst?.rebootRequired || inst?.restartPending) &&
+    !(restarted && waitedForIt)
+  ) {
     why.push("the install needs a restart and none completed");
   }
   return { clean: why.length === 0, reasons: why };
@@ -355,12 +374,12 @@ export function summarise(
         pending: shown.updates.map(label),
       }
       : null,
-    installed: (install?.installed ?? []).map(label),
-    installedWithErrors: (install?.installedWithErrors ?? []).map(label),
-    failed: (install?.failed ?? []).map(label),
-    notOffered: (install?.notOffered ?? []).map(label),
-    unchecked: (install?.unchecked ?? []).map(label),
-    unknown: (install?.unknown ?? []).map(label),
+    installed: install?.installed.map(label) ?? null,
+    installedWithErrors: install?.installedWithErrors.map(label) ?? null,
+    failed: install?.failed.map(label) ?? null,
+    notOffered: install?.notOffered.map(label) ?? null,
+    unchecked: install?.unchecked.map(label) ?? null,
+    unknown: install?.unknown.map(label) ?? null,
     installError: install?.error ?? null,
     restart: restart
       ? {
@@ -376,11 +395,14 @@ export function summarise(
     after: after
       ? {
         osBuild: after.osBuild,
-        restartPending: after.restartPending,
+        restartPending: restartState(after),
         updateAgentUnknown: after.restartPendingDetail.updateAgent === null,
-        leftApproved: leftApproved.map(label),
-        otherPending: after.updates.filter((u) => !approvedKeys.has(key(u)))
-          .map(label),
+        leftApproved: install ? leftApproved.map(label) : null,
+        otherPending: install
+          ? after.updates.filter((u) => !approvedKeys.has(key(u)))
+            .map(label)
+          : null,
+        pending: after.updates.map(label),
       }
       : null,
     scanOnly,
@@ -392,18 +414,19 @@ export function summarise(
     // The workflow's own assert decides; this repeats it for the reader.
     clean: verdict.clean,
     reasons: verdict.reasons,
-    approvedAllInstalled,
+    approvedAllInstalled: install ? approvedAllInstalled : null,
   };
 }
 
 const AGENT_UNKNOWN = "The update agent's restart signal is unknown: " +
-  "Windows does not give it to a remote session. The scan's record holds " +
+  "Windows may deny it to a remote session. The scan's record holds " +
   "the other restart signals (restartPendingDetail).\n";
 
 function lines(
   title: string,
-  rows: { kbs: string[]; title: string | null; updateId: string }[],
+  rows: { kbs: string[]; title: string | null; updateId: string }[] | null,
 ) {
+  if (rows === null) return `**${title}:** unknown\n`;
   if (rows.length === 0) return `**${title}:** none\n`;
   return `**${title}:**\n\n` +
     rows.map((r) =>
@@ -476,14 +499,24 @@ export function render(s: ReturnType<typeof summarise>): string {
   if (s.after) {
     out.push(
       `After: build ${mdText(s.after.osBuild)}, restart pending: ` +
-        `${s.after.restartPending ? "yes" : "no"}.\n`,
+        `${
+          s.after.restartPending === null
+            ? "unknown"
+            : s.after.restartPending
+            ? "yes"
+            : "no"
+        }.\n`,
     );
     if (s.after.updateAgentUnknown) out.push(AGENT_UNKNOWN);
-    out.push(lines("Approved and still pending", s.after.leftApproved));
-    out.push(lines("Other pending", s.after.otherPending));
+    if (s.after.leftApproved === null) {
+      out.push(lines("Pending", s.after.pending));
+    } else {
+      out.push(lines("Approved and still pending", s.after.leftApproved));
+      out.push(lines("Other pending", s.after.otherPending));
+    }
     if (
-      s.approvedAllInstalled && s.after.leftApproved.length === 0 &&
-      s.after.otherPending.length
+      s.approvedAllInstalled && s.after.leftApproved?.length === 0 &&
+      s.after.otherPending?.length
     ) {
       out.push(
         "The approved updates are installed. Other updates are still " +
@@ -521,7 +554,7 @@ export const report = {
     const anchor = ours.find((s) => s.methodName === "updatesInstall") ??
       ours.find((s) => s.methodName === "updatesScan");
     // With the split types, the restart and wait steps of the one host
-    // instance in the run belong to this host too. Two host instances in one
+    // instance are candidates until their targets match. Two instances in one
     // run cannot be told apart: neither is taken, and the run is not judged.
     const hostIds = [
       ...new Set(
@@ -614,14 +647,27 @@ export const report = {
     }
     facts.unreadableRecords = [...restarts, ...boots].filter((r) => r === null)
       .length;
+    // The step handles have fixed names and no connection arguments.
+    // Compare the targets captured at execution, including the final scan.
+    if (split && hostIds.length === 1) {
+      const target = (install ?? before)?.targetDigest;
+      const records: ({ targetDigest?: string } | null)[] = [
+        ...restarts,
+        ...boots,
+      ];
+      if (after) records.push(after);
+      if (before) records.push(before);
+      facts.targetUnverified = !target ||
+        records.some((r) => r?.targetDigest !== target);
+    }
     const restart = restarts.at(-1) ?? null;
     const boot = boots.at(-1) ?? null;
     const summary = summarise(
       before,
       install,
       after,
-      restart,
-      boot,
+      facts.targetUnverified ? null : restart,
+      facts.targetUnverified ? null : boot,
       facts,
       scanOnly,
     );
@@ -637,7 +683,7 @@ export const report = {
       json: {
         workflowRunId: ctx.workflowRunId,
         workflowStatus: ctx.workflowStatus,
-        ambiguous: installs > 1 || hostsAmbiguous,
+        ambiguous: installs > 1 || hostsAmbiguous || !!facts.targetUnverified,
         ...summary,
       },
     };

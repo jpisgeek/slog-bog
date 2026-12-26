@@ -306,7 +306,7 @@ export function renderSetupComplete(
   const signal = nonce === undefined
     ? ""
     : `$kvp = 'HKLM:\\SOFTWARE\\Microsoft\\Virtual Machine\\Guest'
-if (-not (Test-Path -LiteralPath $kvp)) { New-Item -Path $kvp | Out-Null }
+if (-not (Test-Present $kvp)) { New-Item -Path $kvp | Out-Null }
 Set-ItemProperty -LiteralPath $kvp -Name '${KVP_NONCE_NAME}' -Value '${nonce}'
 `;
   const done = nonce === undefined
@@ -315,7 +315,7 @@ Set-ItemProperty -LiteralPath $kvp -Name '${KVP_NONCE_NAME}' -Value '${nonce}'
 `;
   const ssh = enableSsh
     ? `$branch = 'preinstalled'
-if (-not (Get-Service -Name sshd -ErrorAction SilentlyContinue)) {
+if (-not (Get-Service -ErrorAction Stop | Where-Object { [string]::Equals($_.Name, 'sshd', [StringComparison]::OrdinalIgnoreCase) })) {
   Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' | Out-Null
   $branch = 'installed'
 }
@@ -366,7 +366,7 @@ $known = @(
   '       AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys'
 )
 # The whole file is replaced (removed, then written), and so is its access list.
-if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config -Force }
+if (Test-Present $config) { Remove-Item -LiteralPath $config -Force }
 [IO.File]::WriteAllText($config, ($known -join "\`r\`n") + "\`r\`n", $utf8)
 Set-AdminOnlyAcl $config
 # No other sshd_config source may apply: the service must start sshd.exe
@@ -377,7 +377,7 @@ if ($null -eq $service) { throw 'sshd service missing' }
 if (-not [string]::Equals(([string]$service.PathName).Trim().Trim('"'), $sshd, [StringComparison]::OrdinalIgnoreCase)) {
   throw 'sshd service has arguments or another binary'
 }
-if (-not (Get-NetFirewallRule -Name 'Swamp-OpenSSH-Server' -ErrorAction SilentlyContinue)) {
+if (-not (Get-NetFirewallRule -ErrorAction Stop | Where-Object { [string]::Equals($_.Name, 'Swamp-OpenSSH-Server', [StringComparison]::OrdinalIgnoreCase) })) {
   New-NetFirewallRule -Name 'Swamp-OpenSSH-Server' -DisplayName 'OpenSSH Server' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22 | Out-Null
 }
 # Check the file, restart (a running sshd keeps its old settings until then),
@@ -404,7 +404,7 @@ foreach ($want in @('passwordauthentication no', 'kbdinteractiveauthentication n
 `
     : "";
   return `$ErrorActionPreference = 'Stop'
-${signal}${ssh}Remove-Item -LiteralPath (Join-Path $env:WINDIR 'Panther\\unattend.xml') -Force
+${PathPresence}${signal}${ssh}Remove-Item -LiteralPath (Join-Path $env:WINDIR 'Panther\\unattend.xml') -Force
 ${done}Remove-Item -LiteralPath $PSCommandPath -Force
 `;
 }
@@ -453,16 +453,21 @@ try {
   $folderCreated = $true
   if (Test-SameText $Data.diskMode 'differencing') {
     New-VHD -Path $diskPath -ParentPath $Data.baseImage -Differencing | Out-Null
+    $created = $true
     $parentPath = (Get-VHD -Path $diskPath).ParentPath
+    if (-not $parentPath) { throw 'disk chain unreadable' }
   } else {
     Copy-Item -LiteralPath $Data.baseImage -Destination $diskPath
+    $created = $true
+    $copyParent = (Get-VHD -Path $diskPath).ParentPath
+    if ($copyParent -isnot [string] -or $copyParent) { throw 'copied system disk has a parent disk' }
   }
-  $created = $true
   if ($null -ne $Data.unattend) {
     $mounted = Mount-VHD -Path $diskPath -PassThru
     try {
+      if ($null -eq $mounted.DiskNumber) { throw 'disk number unreadable' }
       $windows = @(Get-Partition -DiskNumber $mounted.DiskNumber | Where-Object {
-        $_.DriveLetter -and (Test-Path -LiteralPath ($_.DriveLetter + ':\Windows\System32\config\SYSTEM'))
+        $_.DriveLetter -and (Test-Present ($_.DriveLetter + ':\Windows\System32\config\SYSTEM'))
       })
       if ($windows.Count -ne 1) { throw 'expected exactly one Windows partition' }
       $win = $windows[0].DriveLetter + ':\Windows'
@@ -928,7 +933,8 @@ if (-not (Test-Present $Data.baseImage)) { throw 'base image is missing' }
 if (Test-Present $folder) { throw 'VM folder already exists' }
 # A copy of a differencing disk still needs its parent, so delete would
 # refuse its disks (base-disk-in-chain). Copy mode takes a standalone disk only.
-if ((Test-SameText $Data.diskMode 'copy') -and (Get-VHD -Path $Data.baseImage).ParentPath) {
+$baseParent = (Get-VHD -Path $Data.baseImage).ParentPath
+if ((Test-SameText $Data.diskMode 'copy') -and ($baseParent -isnot [string] -or $baseParent)) {
   throw 'copy mode needs a base image without a parent disk'
 }
 $diskPath = Join-Path $folder 'system.vhdx'
@@ -948,14 +954,17 @@ try {
   if (Test-SameText $Data.diskMode 'differencing') {
     New-VHD -Path $diskPath -ParentPath $Data.baseImage -Differencing | Out-Null
     $parentPath = (Get-VHD -Path $diskPath).ParentPath
+    if (-not $parentPath) { throw 'disk chain unreadable' }
   } else {
     Copy-Item -LiteralPath $Data.baseImage -Destination $diskPath
-    if ((Get-VHD -Path $diskPath).ParentPath) { throw 'copied system disk has a parent disk' }
+    $copyParent = (Get-VHD -Path $diskPath).ParentPath
+    if ($copyParent -isnot [string] -or $copyParent) { throw 'copied system disk has a parent disk' }
   }
   $seedCreated = $true
   New-VHD -Path $seedPath -SizeBytes 256MB -Dynamic | Out-Null
   $mounted = Mount-VHD -Path $seedPath -NoDriveLetter -PassThru
   $seedMounted = $true
+  if ($null -eq $mounted.DiskNumber) { throw 'disk number unreadable' }
   Initialize-Disk -Number $mounted.DiskNumber -PartitionStyle MBR
   $partition = New-Partition -DiskNumber $mounted.DiskNumber -UseMaximumSize -AssignDriveLetter
   Format-Volume -Partition $partition -FileSystem FAT32 -NewFileSystemLabel 'CIDATA' -Confirm:$false -Force | Out-Null
@@ -989,10 +998,12 @@ try {
   $secureBoot = $firmware.SecureBoot.ToString()
   $wantBoot = if (Test-SameText $Data.secureBoot 'off') { 'Off' } else { 'On' }
   if (-not (Test-SameName $secureBoot $wantBoot)) { throw 'Secure Boot read-back differs' }
-  $nested = [bool](Get-VMProcessor -VM $vm).ExposeVirtualizationExtensions
+  $nested = (Get-VMProcessor -VM $vm).ExposeVirtualizationExtensions
+  if ($nested -isnot [bool]) { throw 'nested virtualization unreadable' }
   if ($nested -xor [bool]$Data.nestedVirtualization) { throw 'nested virtualization read-back differs' }
-  if ((Get-VMMemory -VM $vm).DynamicMemoryEnabled) { throw 'dynamic memory read-back differs' }
-  if ($vm.AutomaticCheckpointsEnabled) { throw 'automatic checkpoints read-back differs' }
+  $dynamic = (Get-VMMemory -VM $vm).DynamicMemoryEnabled
+  if ($dynamic -isnot [bool] -or $dynamic) { throw 'dynamic memory read-back differs' }
+  if ($vm.AutomaticCheckpointsEnabled -isnot [bool] -or $vm.AutomaticCheckpointsEnabled) { throw 'automatic checkpoints read-back differs' }
   if (@(Get-VMSnapshot -VM $vm).Count -ne 0) { throw 'new VM has checkpoints' }
   $template = $null
   if (Test-SameText $wantBoot 'On') {

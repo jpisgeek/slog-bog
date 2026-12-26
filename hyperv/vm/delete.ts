@@ -177,7 +177,7 @@ function Test-OwnParent([string]$child, [string]$parent) {
   return (Test-SameText (Get-DiskIdentity $childDir) (Get-DiskIdentity $parentDir))
 }
 $disks = @()
-foreach ($attached in @(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop | Select-Object -ExpandProperty Path)) {
+foreach ($attached in @(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop | ForEach-Object { Get-DrivePath $_ })) {
   if (-not $attached) { continue }
   $chain = Get-DeleteChain $attached
   # Every own disk: not under a case-sensitive folder (one rule for paths).
@@ -356,7 +356,13 @@ for ($i = 0; $i -lt $disks.Count; $i++) {
 # so a file that appears meanwhile stops it. Past the point of no return:
 # nothing here throws; the outcome is reported.
 $folder = 'absent'
-try { $folderThere = Test-Path -LiteralPath $vmFolder -PathType Container } catch { $folderThere = $false; $folder = 'remove-failed' }
+try {
+  $folderThere = Test-Present $vmFolder
+  if ($folderThere -and -not (Get-Item -LiteralPath $vmFolder -Force -ErrorAction Stop).PSIsContainer) {
+    $folderThere = $false
+    $folder = 'remove-failed'
+  }
+} catch { $folderThere = $false; $folder = 'remove-failed' }
 if ($folderThere) {
   try {
     $full = [System.IO.Path]::GetFullPath($vmFolder).TrimEnd('\\')

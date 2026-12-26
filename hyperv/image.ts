@@ -98,9 +98,12 @@ $path = $Data.path
 if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'disk is missing' }
 Assert-CaseInsensitivePath $path
 $disk = Get-VHD -Path $path
+if ($disk.Attached -isnot [bool] -or $disk.ParentPath -isnot [string] -or $null -eq $disk.VhdType) { throw 'disk chain unreadable' }
 if ($disk.Attached -or (Find-AttachedDisk $path)) { throw 'disk is attached' }
 if ($disk.VhdType -ne 'Differencing' -and -not $Data.allowBaseDisk) { throw 'base disk refused' }
-if ((Get-VHD -Path $path).Attached -or (Find-AttachedDisk $path)) { throw 'disk is attached' }
+$attached = (Get-VHD -Path $path).Attached
+if ($attached -isnot [bool]) { throw 'disk attachment unreadable' }
+if ($attached -or (Find-AttachedDisk $path)) { throw 'disk is attached' }
 Remove-Item -LiteralPath $path
 if (Test-Present $path) { throw 'disk remains present' }
 @{ path = $path; vhdType = $disk.VhdType.ToString(); parentPath = $(if ($disk.ParentPath) { [string]$disk.ParentPath } else { $null }) } |
@@ -171,7 +174,9 @@ if ($exists -and -not $Data.rebuild) {
 if ($exists) {
   $owner = Find-AttachedDisk $output
   if ($owner) { @{ owner = $owner } | ConvertTo-Json -Compress; return }
-  if ((Get-VHD -Path $output).Attached) { throw 'image is attached' }
+  $attached = (Get-VHD -Path $output).Attached
+  if ($attached -isnot [bool]) { throw 'disk attachment unreadable' }
+  if ($attached) { throw 'image is attached' }
 }
 $mountedIso = $false
 $mountedVhd = $false
@@ -181,6 +186,7 @@ $stage = 'mount-iso'
 try {
   try {
     $image = Get-DiskImage -ImagePath $iso.FullName
+    if ($image.Attached -isnot [bool]) { throw 'disk attachment unreadable' }
     if (-not $image.Attached) {
       $image = Mount-DiskImage -ImagePath $iso.FullName -PassThru
       $mountedIso = $true
@@ -189,7 +195,7 @@ try {
     $volume = $image | Get-Volume
     if (-not $volume.DriveLetter) { throw 'ISO has no drive letter' }
     $source = Join-Path ($volume.DriveLetter + ':\') 'sources\install.wim'
-    if (-not (Test-Path -LiteralPath $source)) {
+    if (-not (Test-Present $source)) {
       $source = Join-Path ($volume.DriveLetter + ':\') 'sources\install.esd'
     }
     $stage = 'select-edition'
@@ -204,7 +210,9 @@ try {
     $folder = Split-Path -Parent $output
     [void][IO.Directory]::CreateDirectory($folder)
     if ($exists) {
-      if ((Find-AttachedDisk $output) -or (Get-VHD -Path $output).Attached) { throw 'image is attached' }
+      $attached = (Get-VHD -Path $output).Attached
+      if ($attached -isnot [bool]) { throw 'disk attachment unreadable' }
+      if ((Find-AttachedDisk $output) -or $attached) { throw 'image is attached' }
       Remove-Item -LiteralPath $output
     }
     $stage = 'create-vhd'
@@ -214,6 +222,7 @@ try {
     $vhd = Mount-VHD -Path $output -PassThru
     $mountedVhd = $true
     $number = $vhd.DiskNumber
+    if ($null -eq $number) { throw 'disk number unreadable' }
     $stage = 'partition-vhd'
     Initialize-Disk -Number $number -PartitionStyle GPT
     $efi = New-Partition -DiskNumber $number -Size 260MB -AssignDriveLetter -GptType '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
@@ -227,6 +236,7 @@ try {
     New-Partition -DiskNumber $number -Size 16MB -GptType '{e3c9e316-0b5c-4db8-817d-f92df00215ae}' | Out-Null
     $os = New-Partition -DiskNumber $number -UseMaximumSize -AssignDriveLetter -GptType '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
     $os | Format-Volume -FileSystem NTFS -Confirm:$false | Out-Null
+    if (-not [regex]::IsMatch([string]$os.DriveLetter, '^[A-Z]$')) { throw 'OS partition has no drive letter' }
     $root = $os.DriveLetter + ':\'
     $stage = 'apply-image'
     Expand-WindowsImage -ImagePath $source -Index $entry.ImageIndex -ApplyPath $root | Out-Null
@@ -391,6 +401,16 @@ if ($Data.finishing -and $gone -and (Test-Present $dest)) {
 `,
 );
 
+function checkUpload(signal: AbortSignal) {
+  if (signal.aborted) {
+    throw new Error(
+      signal.reason instanceof DOMException &&
+        signal.reason.name === "TimeoutError"
+        ? "upload timed out"
+        : "upload cancelled",
+    );
+  }
+}
 async function localImage(path: string, signal: AbortSignal) {
   try {
     const info = await Deno.lstat(path);
@@ -412,11 +432,8 @@ async function localImage(path: string, signal: AbortSignal) {
     }
     return { sizeBytes, sha256: hash.digest("hex") };
   } catch {
-    throw new Error(
-      signal.aborted
-        ? "upload cancelled"
-        : "local image unreadable or not a regular file",
-    );
+    checkUpload(signal);
+    throw new Error("local image unreadable or not a regular file");
   }
 }
 
@@ -442,11 +459,17 @@ export async function uploadImage(
     script: string,
     fields: Record<string, unknown>,
     cancel = signal,
-  ) =>
-    oneEnvelope(
-      await runPowerShell(g, "", cancel, { script, data: fields }),
-      "uploadImage",
-    );
+  ) => {
+    try {
+      return oneEnvelope(
+        await runPowerShell(g, "", cancel, { script, data: fields }),
+        "uploadImage",
+      );
+    } catch (error) {
+      checkUpload(cancel);
+      throw error;
+    }
+  };
   const { fileId } = parseRow(
     z.object({ fileId: z.string().regex(/^[A-F0-9]{48}$/) }).strict(),
     await call(ReserveUpload, data),
@@ -467,9 +490,9 @@ export async function uploadImage(
       }).spawn();
       success = (await child.status).success;
     } catch {
-      throw new Error("upload scp failed");
+      success = false;
     }
-    if (signal.aborted) throw new Error("upload cancelled or timed out");
+    checkUpload(signal);
     if (!success) throw new Error("upload scp failed");
     finishing = true;
     parseRow(

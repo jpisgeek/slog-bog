@@ -48,10 +48,10 @@ false reports a removal that failed.
 
 ## Data written
 
-| resource        | lifetime | fields                                                                                                                                                                                                                                  | description                                                        |
-| --------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `updateScan`    | infinite | `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                                                  | Pending software updates and host restart facts, from updatesScan. |
-| `updateInstall` | infinite | `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `unchecked`, `unknown`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete` | Each approved update's outcome, from updatesInstall.               |
+| resource        | lifetime | fields                                                                                                                                                                                                                                                  | description                                                        |
+| --------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `updateScan`    | infinite | `targetDigest`, `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                                                  | Pending software updates and host restart facts, from updatesScan. |
+| `updateInstall` | infinite | `targetDigest`, `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `unchecked`, `unknown`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete` | Each approved update's outcome, from updatesInstall.               |
 
 ## Notes
 
@@ -68,9 +68,13 @@ other update. Read `eulaAccepted` in the scan before you approve.
    the same moment, and `restartHost` checks that itself. Its `approvable` list
    is the input for `updatesInstall`, which takes at most 40 updates, each ID
    once: when a scan lists more, choose up to 40 to approve. A search just after
-   boot can take minutes. Its `updateAgent` restart flag is null over SSH,
-   because Windows refuses that COM object to a remote session; the two registry
-   flags still apply.
+   boot can take minutes. Its `updateAgent` flag can be null when Windows
+   refuses the COM object over SSH. The scan and install records use
+   `restartPending: null` when a signal is unknown and none is positive. A
+   positive signal wins. Only known clear signals give false. An unknown agent
+   signal stops `updatesInstall`, `restartHost` and `waitHost` with
+   `restart-signal-unknown`. If the signal becomes unknown after installation,
+   the method writes the result before it stops.
 2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it is
    given, as SYSTEM in a one-time scheduled task, and accepts the license terms
    of those updates only. The task's script is in its own arguments, so SYSTEM
@@ -124,11 +128,15 @@ when a restart ran or the install needed one, both the restart and the wait
 succeeded, and the wait ran after the restart from the boot time it recorded.
 These records decide it, and each one missing or unreadable counts against
 clean: the install record, the final scan, every restart record and every
-successful wait's record. The first scan only fills the "before" part of the
-report. The report lists each reason. When the approved updates are installed
-but other updates are still pending, it says so and is not clean. The update
-agent's restart signal is unknown over SSH; the report shows a line when it is.
-Host text in its Markdown is escaped.
+successful wait's record. Without a readable install record, its outcome lists
+are null. The first scan supplies the before list and, when present, must match
+the target of paired host steps. The report lists each reason. When the approved
+updates are installed but other updates are still pending, it says so and is not
+clean. The update agent's restart signal can be unknown over SSH. An unknown
+final signal prevents a clean verdict. For split definitions the report requires
+matching host and port digests before it credits restart or wait records. Older
+records without proof of a match cannot establish a clean split run with host
+steps. Host text in its Markdown is escaped.
 
 **What the report stores.** Swamp keeps the report's Markdown and JSON with the
 workflow run, in the repository's Swamp datastore, where `swamp report get`
@@ -138,6 +146,6 @@ holding host inventory, like the resources this model writes.
 
 **With the split types**, run `updatesScan` and `updatesInstall` on the updates
 definition and `restartHost` and `waitHost` on the host definition of the same
-host. The report pairs them when the run has exactly one host definition that
-runs `restartHost` or `waitHost`. If two definitions run either method, the
+host. Pairing requires matching target digests and exactly one host definition
+that runs `restartHost` or `waitHost`. If two definitions run either method, the
 report cannot judge the run, even if one only waits.

@@ -1661,3 +1661,14 @@ Deno.test("delete reports a folder it could not remove without failing", async (
     "did not match the expected shape",
   );
 });
+
+Deno.test("discover keeps the inventory when free memory is unavailable", async () => {
+  const c = ALT("discover");
+  const reply = structuredClone(c.replies[0]) as {
+    host: { FreeMemoryBytes: number | null };
+  };
+  reply.host.FreeMemoryBytes = null;
+  const { written } = await run(c, [reply]);
+  assertEquals((written[0] as Json).freeMemoryBytes, null);
+  assert(written.length > 1);
+});

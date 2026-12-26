@@ -1,7 +1,9 @@
+import { targetDigest } from "./_lib/host_state.ts";
 import {
   assert,
   assertEquals,
   assertFalse,
+  assertRejects,
   assertStringIncludes,
 } from "jsr:@std/assert@1";
 import {
@@ -33,7 +35,7 @@ const scan = (updates: ReturnType<typeof upd>[], build: string) => ({
   restartPendingDetail: {
     componentServicing: false,
     windowsUpdate: false,
-    updateAgent: null,
+    updateAgent: false,
     restartRequested: false,
   },
   pendingCount: updates.length,
@@ -484,7 +486,7 @@ const GOOD_AFTER = {
   restartPendingDetail: {
     componentServicing: false,
     windowsUpdate: false,
-    updateAgent: null,
+    updateAgent: false,
     restartRequested: false,
   },
 } as CleanInput["after"] & object;
@@ -554,7 +556,7 @@ Deno.test("clean: only the full good state is clean, every other input is not", 
   assertEquals(judgeClean(NO_RESTART), { clean: true, reasons: [] });
   assertEquals(judgeClean(WITH_RESTART), { clean: true, reasons: [] });
   // Fields that do not decide clean: changing them keeps it clean. The
-  // update agent signal is unknown over SSH (documented) in both good states.
+  // update agent signal is known in both good states.
   const neutral: [string, CleanInput][] = [
     ["scannedAt", aft(NO_RESTART, { scannedAt: "2030-01-01T00:00:00Z" })],
     ["osBuild", aft(NO_RESTART, { osBuild: "1.1" })],
@@ -568,7 +570,6 @@ Deno.test("clean: only the full good state is clean, every other input is not", 
     ["updateAgent false", detail({ updateAgent: false })],
     ["install osBuild", inst(NO_RESTART, { osBuild: "9.9" })],
     ["install cleaned", inst(NO_RESTART, { cleaned: ["old"] })],
-    ["install restartPending", inst(NO_RESTART, { restartPending: true })],
     ["install items", inst(NO_RESTART, { items: [] })],
   ];
   for (const [name, input] of neutral) {
@@ -608,6 +609,8 @@ Deno.test("clean: only the full good state is clean, every other input is not", 
     ["not offered, also installed", inst(NO_RESTART, { notOffered: [REF] })],
     ["install error", inst(NO_RESTART, { error: "install-failed" })],
     ["cleanup incomplete", inst(NO_RESTART, { cleanupComplete: false })],
+    ["install restartPending", inst(NO_RESTART, { restartPending: true })],
+    ["install restart unknown", inst(NO_RESTART, { restartPending: null })],
     ["reboot required, no restart", inst(NO_RESTART, { rebootRequired: true })],
     ["final scan missing", { ...NO_RESTART, after: null }],
     [
@@ -631,6 +634,7 @@ Deno.test("clean: only the full good state is clean, every other input is not", 
     ["restartPending", aft(NO_RESTART, { restartPending: true })],
     ["componentServicing", detail({ componentServicing: true })],
     ["windowsUpdate", detail({ windowsUpdate: true })],
+    ["legacy unknown", detail({ updateAgent: null })],
     ["updateAgent true", detail({ updateAgent: true })],
     ["restartRequested", detail({ restartRequested: true })],
     [
@@ -707,8 +711,16 @@ Deno.test("approved updates installed with another update still pending: not cle
 Deno.test("an unknown update agent restart signal is shown in the report", async () => {
   const out = await run([
     step("updatesInstall", "updateInstall", ONE),
-    step("updatesScan", "updateScan", scan([], "26100.1")),
+    step("updatesScan", "updateScan", {
+      ...scan([], "26100.1"),
+      restartPending: null,
+      restartPendingDetail: {
+        ...GOOD_AFTER.restartPendingDetail,
+        updateAgent: null,
+      },
+    }),
   ]);
+  assertEquals(out.json.clean, false);
   assertStringIncludes(out.markdown, "restart signal is unknown");
   // deno-lint-ignore no-explicit-any
   assertEquals((out.json as any).after.updateAgentUnknown, true);
@@ -761,7 +773,13 @@ Deno.test("a wait that ran before the restart does not make the run clean", asyn
 
 Deno.test("a scan-only report shows an unknown update agent signal", async () => {
   const out = await run([
-    step("updatesScan", "updateScan", scan([upd(A, 1, "KB1")], "26100.1")),
+    step("updatesScan", "updateScan", {
+      ...scan([upd(A, 1, "KB1")], "26100.1"),
+      restartPendingDetail: {
+        ...GOOD_AFTER.restartPendingDetail,
+        updateAgent: null,
+      },
+    }),
   ]);
   assertStringIncludes(out.markdown, "restart signal is unknown");
 });
@@ -950,6 +968,25 @@ Deno.test("a record that cannot be read from the store counts against clean", as
   const j = out.json as any;
   assertEquals(j.clean, false);
   assert(j.reasons.includes("the install record is missing or unreadable"));
+  const controller = new AbortController();
+  await assertRejects(
+    () =>
+      report.execute({
+        workflowName: "w",
+        workflowRunId: "r",
+        workflowStatus: "succeeded",
+        signal: controller.signal,
+        stepExecutions: [handleOnly],
+        dataRepository: {
+          getContent: () => {
+            controller.abort(new Error("report cancelled"));
+            return Promise.reject(new Error("store down"));
+          },
+        },
+      }),
+    Error,
+    "report cancelled",
+  );
 });
 
 Deno.test("an install record whose lists disagree with its items is unreadable, never clean", async () => {
@@ -1064,6 +1101,7 @@ Deno.test("skipped steps did not run: a scan stays scan-only, a skipped needed r
         failed: [],
         notOffered: [],
         rebootRequired,
+        restartPending: rebootRequired,
       }),
       skipped("restartHost"),
       skipped("waitHost"),
@@ -1116,6 +1154,10 @@ const as = (
   modelId: string,
 ) => ({
   ...s,
+  dataHandles: s.dataHandles.map((h) => ({
+    ...h,
+    attributes: { ...h.attributes, targetDigest: "a".repeat(64) },
+  })),
   modelType,
   modelId,
 });
@@ -1137,6 +1179,20 @@ Deno.test("split types: the host instance's restart and wait count for the updat
   const j = (await run(run1)).json as any;
   assertEquals(j.clean, true);
   assertEquals(j.ambiguous, false);
+  for (const index of [0, 1, 2, 3]) {
+    for (const target of ["b".repeat(64), undefined]) {
+      const changed = structuredClone(run1);
+      Object.assign(changed[index].dataHandles[0].attributes, {
+        targetDigest: target,
+      });
+      const mismatch = await run(changed);
+      assertEquals(mismatch.json.clean, false);
+      assertStringIncludes(
+        mismatch.markdown,
+        "cannot verify the same host and port",
+      );
+    }
+  }
   // Without the host steps, the needed restart is missing: not clean.
   // deno-lint-ignore no-explicit-any
   const k = (await run([run1[0], run1[3]])).json as any;
@@ -1202,4 +1258,24 @@ Deno.test("split types: an ambiguous run is never clean, also without a needed r
       "More than one host definition ran restartHost or waitHost. The report cannot judge this run.",
     ),
   );
+});
+
+Deno.test("the target digest distinguishes both hosts and ports", async () => {
+  const target = { host: "a.example", port: 22 };
+  const value = await targetDigest(target);
+  assertEquals(
+    value === await targetDigest({ ...target, host: "b.example" }),
+    false,
+  );
+  assertEquals(value === await targetDigest({ ...target, port: 2222 }), false);
+});
+
+Deno.test("an unreadable install is not a list of zero failures", async () => {
+  const out = await run([
+    step("updatesInstall", "updateInstall", {}),
+    step("updatesScan", "updateScan", scan([], "26100.2")),
+  ]);
+  assertEquals(out.json.failed, null);
+  assertEquals(out.json.approvedAllInstalled, null);
+  assertStringIncludes(out.markdown, "**Failed:** unknown");
 });

@@ -103,9 +103,19 @@ async function exercise(
     spawn() {
       calls.push(this.cmd);
       const reply = replies.shift();
-      if (this.cmd === "scp" && reply === "cancel") controller.abort();
+      if (reply === reserved && replies[0] === "after reservation") {
+        replies.shift();
+        controller.abort();
+      }
+      if (
+        this.cmd === "scp" &&
+        (reply === "cancel" || reply === "cancel during transfer")
+      ) controller.abort();
       if (reply === "timeout") {
         deadline.abort(new DOMException("timeout", "TimeoutError"));
+      }
+      if (this.cmd === "scp" && (reply === "cancel" || reply === "timeout")) {
+        throw new Error("PRIVATE");
       }
       if (calls.length === 4) assert(!this.options.signal?.aborted);
       const success = typeof reply === "object";
@@ -231,11 +241,24 @@ for (
   });
 }
 Deno.test("scp failure and cancellation report the cleanup result", async () => {
+  const cancelled = await exercise([reserved, "after reservation", {
+    gone: true,
+    inPlace: false,
+  }], "upload cancelled; partial gone");
+  assertEquals(cancelled.calls, ["ssh", "ssh"]);
   await exercise(
     [reserved, "failed", { gone: false, inPlace: false }],
     "scp failed",
     "abc",
     false,
+  );
+  await exercise(
+    [reserved, "timeout", { gone: true, inPlace: false }],
+    "upload timed out",
+  );
+  await exercise(
+    [reserved, "cancel during transfer", { gone: true, inPlace: false }],
+    "upload cancelled",
   );
   await exercise(
     [reserved, "cancel", { gone: true, inPlace: false }],

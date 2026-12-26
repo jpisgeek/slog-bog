@@ -344,8 +344,7 @@ export const model = {
     gpuState: {
       description:
         "Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU devices. " +
-        "A missing Hyper-V command leaves its list empty, as does a query with no results. " +
-        "A command that fails stops the read. Capacity totals are decimal strings or null when unavailable.",
+        "A missing or failed Hyper-V command stops the read. Capacity totals are decimal strings or null when unavailable.",
       arguments: DiscoverArgsSchema,
       execute: logged("gpuState", gpuState),
     },

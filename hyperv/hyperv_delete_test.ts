@@ -24,6 +24,7 @@ import {
   renderDeleteScript,
   runPowerShell,
   sshArgs,
+  VmDrivePaths,
 } from "./hyperv.ts";
 import { readHypervSource } from "./test_source.ts";
 import { unwrapHostWork } from "./_lib/host_state.ts";
@@ -128,7 +129,7 @@ Deno.test("every throw in the delete script is a known verdict", () => {
   // Outside the helpers, only Get-DiskIdentity calls Get-FileIdentity, and
   // Get-DiskChain is reached only through Get-DeleteChain, which maps its
   // fixed errors (Get-FileIdentity's included) to verdicts.
-  const helpers = [FileIdentity, DiskChain, FolderCase, CasePath];
+  const helpers = [VmDrivePaths, FileIdentity, DiskChain, FolderCase, CasePath];
   const strip = (t: string) =>
     helpers.reduce((acc, h) => acc.replace(h.trim(), ""), t);
   const outside = strip(withDisks);
@@ -354,7 +355,15 @@ Deno.test("one chain walk: ends only on no parent, refuses cycles, keeps the dep
   assert(!DiskChain.includes("$next -eq $cur"));
   assertStringIncludes(
     DiskChain,
-    "if ([string]::IsNullOrEmpty([string]$vhd.ParentPath)) { break }",
+    "if ($vhd.ParentPath -isnot [string]) { throw 'disk chain unreadable' }",
+  );
+  assertStringIncludes(
+    VmDrivePaths,
+    "if ($null -eq $drive.DiskNumber) { throw 'disk chain unreadable' }",
+  );
+  assertStringIncludes(
+    DiskChain,
+    "Test-TextIn $vhd.VhdType.ToString() @('Fixed', 'Dynamic')",
   );
   assertStringIncludes(
     DiskChain,
@@ -454,6 +463,7 @@ Deno.test("delete removes the VM's own folder only when it holds no file", () =>
       tidy,
       "for ($cur = $full; $cur; $cur = [System.IO.Path]::GetDirectoryName($cur)) {",
     );
+    assertStringIncludes(tidy, "$folderThere = Test-Present $vmFolder");
     const linkedAt = tidy.indexOf("$linked = $true");
     const enumAt = tidy.indexOf("Get-ChildItem -LiteralPath $full -Recurse");
     assert(linkedAt > 0 && enumAt > 0, "both lines exist");

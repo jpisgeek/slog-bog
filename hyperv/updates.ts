@@ -10,6 +10,8 @@ import {
   MAX_TASK_COMMAND,
   PsBootOrder,
   PsHostState,
+  TargetDigest,
+  targetDigest,
   UPDATE_FUNCTIONS,
   UPDATE_TASK_PREFIX,
   WORK_FOLDER_SIDS,
@@ -187,10 +189,11 @@ export function shapeScanRecord(
 
 /** The stored updateScan record. */
 export const UpdateScanSchema = z.object({
+  targetDigest: TargetDigest,
   scannedAt: z.string(),
   osBuild: z.string(),
   lastBootTime: z.string(),
-  restartPending: z.boolean(),
+  restartPending: z.boolean().nullable(),
   restartPendingDetail: PsHostState.shape.restartPending,
   pendingCount: z.number().int(),
   updates: z.array(
@@ -231,7 +234,10 @@ export async function updatesScan(
     "updatesScan reply",
   );
   const record = UpdateScanSchema.parse(
-    shapeScanRecord(scan, new Date().toISOString()),
+    {
+      ...shapeScanRecord(scan, new Date().toISOString()),
+      targetDigest: await targetDigest(g),
+    },
   );
   ctx.logger.info("updatesScan: {count} pending update(s)", {
     count: record.pendingCount,
@@ -363,6 +369,7 @@ try {
     # Selected (not installed) BEFORE the calls that can throw: a failure in
     # AcceptEula or Add leaves a consistent record, never a half-read item.
     $item.outcome = 'selected'
+    if ($u.EulaAccepted -isnot [bool]) { throw 'eula' }
     if (-not $u.EulaAccepted) { $u.AcceptEula() }
     [void]$selected.Add($u)
   }
@@ -399,7 +406,7 @@ try {
   }
 } catch {
   $reply.error = 'install-failed'
-  $reply.hresult = [int]$_.Exception.HResult
+  if ($null -ne $_.Exception.HResult) { $reply.hresult = [int]$_.Exception.HResult }
   if ($installStarted) {
     foreach ($entry in @($items.Values)) {
       if (Test-SameText $entry.outcome 'selected') { $entry.outcome = 'unknown'; $entry.rebootRequired = $null }
@@ -457,6 +464,7 @@ function Remove-WorkFolder([string]$path) {
 $installLock = Enter-InstallLock
 try {
 if (Test-Present ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
+if ($null -eq (Get-HostState).restartPending.updateAgent) { throw "hyperv-updates:restart-signal-unknown" }
 # 1. Leftovers from an earlier run: refuse while one runs, else remove them.
 $cleaned = @()
 $leftTasks = Get-UpdateTasks
@@ -505,11 +513,11 @@ try {
   $registered = $true
   Start-ScheduledTask -TaskName $Data.taskName -TaskPath '\'
   while ($true) {
-    if (Test-Path -LiteralPath $resultPath) { $resultJson = [IO.File]::ReadAllText($resultPath); break }
+    if (Test-Present $resultPath) { $resultJson = [IO.File]::ReadAllText($resultPath); break }
     $active = Test-TaskActive (Get-ScheduledTask -TaskName $Data.taskName -TaskPath '\' -ErrorAction Stop)
     if (-not $active -and $timer.Elapsed.TotalSeconds -gt 30) {
       Start-Sleep -Seconds 2
-      if (Test-Path -LiteralPath $resultPath) { continue }
+      if (Test-Present $resultPath) { continue }
       throw "hyperv-updates:task-no-result"
     }
     if ($timer.Elapsed.TotalSeconds -ge $Data.waitSec) {
@@ -752,6 +760,7 @@ export const INSTALL_REFUSED_BEFORE_TASK = [
   "work-folder-exists",
   "work-folder-acl",
   "restart-requested",
+  "restart-signal-unknown",
 ] as const;
 
 /**
@@ -785,6 +794,7 @@ function afterTask<T>(f: () => T): T {
 
 /** The stored updateInstall record. */
 export const UpdateInstallSchema = z.object({
+  targetDigest: TargetDigest,
   installedAt: z.string(),
   approved: z.array(UpdateRef),
   items: z.array(InstallItem),
@@ -797,7 +807,7 @@ export const UpdateInstallSchema = z.object({
   error: z.literal("install-failed").nullable(),
   hresult: z.number().int().nullable(),
   rebootRequired: z.boolean().nullable(),
-  restartPending: z.boolean(),
+  restartPending: z.boolean().nullable(),
   osBuild: z.string(),
   lastBootTime: z.string(),
   cleaned: z.array(RemoteText(120)),
@@ -863,6 +873,7 @@ export async function updatesInstall(
   );
   const summary = summariseInstall(result.items);
   const record = UpdateInstallSchema.parse({
+    targetDigest: await targetDigest(g),
     installedAt: new Date().toISOString(),
     approved: args.updates,
     items: result.items,
@@ -910,6 +921,9 @@ export async function updatesInstall(
       "updatesInstall: the install failed on the host; the record lists " +
         "each update's outcome. " + SCAN_AGAIN,
     );
+  }
+  if (reply.host.restartPending.updateAgent === null) {
+    throw new Error("updatesInstall: restart-signal-unknown. " + SCAN_AGAIN);
   }
   ctx.logger.info(
     "updatesInstall: {installed} installed, {withErrors} with errors, {failed} failed, {notOffered} not offered",

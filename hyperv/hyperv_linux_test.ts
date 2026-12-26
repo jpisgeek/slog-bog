@@ -291,6 +291,8 @@ Deno.test("nested virtualization, static memory and no checkpoints are set and r
     const check of [
       "throw 'Secure Boot read-back differs'",
       "throw 'nested virtualization read-back differs'",
+      "$dynamic -isnot [bool]",
+      "$vm.AutomaticCheckpointsEnabled -isnot [bool]",
       "throw 'dynamic memory read-back differs'",
       "throw 'automatic checkpoints read-back differs'",
       "throw 'new VM has checkpoints'",
@@ -331,12 +333,12 @@ Deno.test("a failure removes the VM, both disks and an empty folder, never the b
 Deno.test("copy mode refuses a differencing base image before anything is made", () => {
   const { script } = provisionLinuxRequest(ARGS, NONCE);
   const guard =
-    "if ((Test-SameText $Data.diskMode 'copy') -and (Get-VHD -Path $Data.baseImage).ParentPath) {";
+    "if ((Test-SameText $Data.diskMode 'copy') -and ($baseParent -isnot [string] -or $baseParent)) {";
   assertStringIncludes(script, guard);
   assert(script.indexOf(guard) < script.indexOf("New-Item -Path $folder"));
   assertStringIncludes(
     script,
-    "if ((Get-VHD -Path $diskPath).ParentPath) { throw 'copied system disk has a parent disk' }",
+    "if ($copyParent -isnot [string] -or $copyParent) { throw 'copied system disk has a parent disk' }",
   );
 });
 
@@ -500,13 +502,14 @@ Deno.test("discover reads the new fields read-only, in the same round trip", asy
   for (
     const part of [
       "(Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory",
-      "FreeMemoryBytes=$freeKiB * 1024",
+      "if ($freeKiB -is [uint64]) { $freeBytes = $freeKiB * 1024 }",
+      "FreeMemoryBytes=$freeBytes",
       "@(Get-Volume -FilePath ([string]$vmHost.VirtualMachinePath))",
       "if ($vmVolume.Count -ne 1) { throw 'expected exactly one volume for the VM path' }",
-      "if ($null -eq $vmVolume[0].SizeRemaining) { throw 'VM volume free space unreadable' }\n  $vmFree = [uint64]$vmVolume[0].SizeRemaining",
+      "if ($vmVolume[0].SizeRemaining -isnot [uint64]) { throw 'VM volume free space unreadable' }\n  $vmFree = [uint64]$vmVolume[0].SizeRemaining",
       "[regex]::IsMatch([string]$vmHost.VirtualMachinePath, '^[A-Za-z]:\\\\\\\\')",
       "Id=$vm.Id.ToString(); DiskPaths=$disks",
-      "foreach ($drive in @(Get-VMHardDiskDrive -VM $vm)) { if ($drive.Path) { [string]$drive.Path } }",
+      "foreach ($drive in @(Get-VMHardDiskDrive -VM $vm)) { if ($drive.Path) { [string]$drive.Path } elseif ($null -eq $drive.DiskNumber) { throw 'disk chain unreadable' } }",
     ]
   ) assertStringIncludes(script, part);
   // The drive root misses a volume mounted in a folder below it.

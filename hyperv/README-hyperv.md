@@ -212,9 +212,8 @@ Remove one unattached disk after exact confirmation.
 #### `gpuState`
 
 Read GPU-P and DDA state in one host snapshot. DDA lists include non-GPU
-devices. A missing Hyper-V command leaves its list empty, as does a query with
-no results. A command that fails stops the read. Capacity totals are decimal
-strings or null when unavailable.
+devices. A missing or failed Hyper-V command stops the read. Capacity totals are
+decimal strings or null when unavailable.
 
 No arguments.
 
@@ -377,10 +376,10 @@ be used again.
 | resource           | lifetime | fields                                                                                                                                                                                                                                                                                                                                         | description                                                                                               |
 | ------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `gpu`              | infinite | `partitionable`, `hostDevices`, `adapters`, `vmDevices`                                                                                                                                                                                                                                                                                        | Host GPU partitions, VM adapters and assignable devices.                                                  |
-| `updateScan`       | infinite | `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                                                                                                                                                         | Pending software updates and host restart facts, from updatesScan.                                        |
-| `updateInstall`    | infinite | `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `unchecked`, `unknown`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete`                                                                                                        | Each approved update's outcome, from updatesInstall.                                                      |
-| `hostRestart`      | infinite | `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                                                                                                                    | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
-| `hostBoot`         | infinite | `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                                                                                                                                              | Proof of a stable boot after a restart, from waitHost.                                                    |
+| `updateScan`       | infinite | `targetDigest`, `scannedAt`, `osBuild`, `lastBootTime`, `restartPending`, `restartPendingDetail`, `pendingCount`, `updates`, `approvable`, `leftovers`, `restartCheck`                                                                                                                                                                         | Pending software updates and host restart facts, from updatesScan.                                        |
+| `updateInstall`    | infinite | `targetDigest`, `installedAt`, `approved`, `items`, `installed`, `installedWithErrors`, `failed`, `notOffered`, `unchecked`, `unknown`, `error`, `hresult`, `rebootRequired`, `restartPending`, `osBuild`, `lastBootTime`, `cleaned`, `cleanupComplete`                                                                                        | Each approved update's outcome, from updatesInstall.                                                      |
+| `hostRestart`      | infinite | `targetDigest`, `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                                                                                                    | A requested host restart: boot time before, boot order verdict, VMs stopped.                              |
+| `hostBoot`         | infinite | `targetDigest`, `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                                                                                                                              | Proof of a stable boot after a restart, from waitHost.                                                    |
 | `image`            | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`                                                                                                                                                                                                                      | Windows golden image metadata.                                                                            |
 | `upload`           | infinite | `destPath`, `sizeBytes`, `sha256`, `elapsedMs`, `uploadedAt`                                                                                                                                                                                                                                                                                   | Verified VHDX upload.                                                                                     |
 | `dvdDrive`         | infinite | `vmName`, `isoPath`, `isoSha256`, `firstBoot`                                                                                                                                                                                                                                                                                                  | Verified DVD drive state after attaching or detaching an ISO.                                             |
@@ -428,11 +427,11 @@ SSH call.
 - **`discover` records what a caller checks before a delete.** Each VM record
   has `id` (the VM's GUID) and `diskPaths` (the files its drives are attached to
   now; a pass-through disk is left out, and on a checkpointed VM these are the
-  `.avhdx` files). The host record has `freeMemoryBytes` and
-  `vmVolumeFreeBytes`, the free space of the volume that holds
-  `virtualMachinePath`, also when that volume is mounted in a folder; it is null
-  when that path is not on a local drive letter. All are read in the same
-  read-only call.
+  `.avhdx` files). The host record has `freeMemoryBytes` (null if Windows gives
+  no valid reading) and `vmVolumeFreeBytes`, the free space of the volume that
+  holds `virtualMachinePath`, also when that volume is mounted in a folder; it
+  is null when that path is not on a local drive letter. All are read in the
+  same read-only call.
 - **Change an existing VM.** Stop the VM and repeat its exact name in
   `confirmName`. Use `setProcessor` for the CPU count or nested virtualization.
   To enable nesting, use static memory and remove all checkpoints first. The

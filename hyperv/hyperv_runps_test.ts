@@ -192,3 +192,13 @@ Deno.test("a broken stdin write with exit 0 is a cancel, a timeout or a write fa
       ),
   );
 });
+
+Deno.test("an already cancelled request stops before ssh", async () => {
+  await withFake(fakeSsh("stdout"), async () => {
+    await assertRejects(
+      () => runPowerShell(G, "", AbortSignal.abort(), REQUEST),
+      Error,
+      "cancelled before starting ssh",
+    );
+  });
+});

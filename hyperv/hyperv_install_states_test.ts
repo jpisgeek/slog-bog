@@ -19,7 +19,7 @@ const HOST = {
   restartPending: {
     componentServicing: false,
     windowsUpdate: false,
-    updateAgent: null,
+    updateAgent: false,
     restartRequested: false,
   },
 };

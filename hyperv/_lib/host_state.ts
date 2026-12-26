@@ -6,7 +6,7 @@ import { z } from "npm:zod@4";
 import { RealInstant } from "./parse.ts";
 import { PathPresence } from "./ps.ts";
 import { PsVmStateRow } from "./records.ts";
-import { foldName, PsText, RemoteText } from "./text.ts";
+import { foldName, PsText, RemoteText, sha256Hex } from "./text.ts";
 
 /** Task and work folder names start with this, so leftovers can be found. */
 export const UPDATE_TASK_PREFIX = "swamp-hyperv-updates-";
@@ -38,12 +38,19 @@ export const PsHostState = z.object({
   }).strict(),
 }).strict();
 
-/** True when any of the three restart signals is set. */
+// Stable across login names. A digest permits comparison without copying
+// connection arguments into records. Old records lack this field.
+export const TargetDigest = z.string().regex(/^[a-f0-9]{64}$/).optional();
+export function targetDigest(g: { host: string; port: number }) {
+  return sha256Hex(JSON.stringify([g.host, g.port]));
+}
+
+/** A positive signal takes precedence over an unknown one. */
 export function anyRestartPending(
   s: z.infer<typeof PsHostState>["restartPending"],
-): boolean {
-  return s.componentServicing || s.windowsUpdate || s.updateAgent === true ||
-    s.restartRequested;
+): boolean | null {
+  return s.componentServicing || s.windowsUpdate || s.restartRequested ||
+    s.updateAgent;
 }
 
 /**
@@ -263,7 +270,7 @@ export const HOST_WORK_SLOTS = 64;
  * taken only while another work still has the count open, so restartHost
  * refuses (the safe answer) until that work ends.
  */
-export const HOST_WORK = String.raw`
+export const HOST_WORK = PathPresence + String.raw`
 $hostWorkName = '` + HOST_WORK_NAME + String.raw`'
 $restartGateName = '` + RESTART_GATE_NAME + String.raw`'
 $restartMarkerKey = '` + RESTART_MARKER_KEY + String.raw`'
@@ -281,7 +288,7 @@ function Enter-HostWork {
     # The gate ends with restartHost's session, but Windows shuts down about
     # 20 seconds later: the volatile marker that restartHost sets before it
     # asks for the restart lasts until the reboot, so work refuses on it too.
-    if (Test-Path -LiteralPath ('HKLM:\' + $restartMarkerKey)) { throw "hyperv-host:restart-running" }
+    if (Test-Present ('HKLM:\' + $restartMarkerKey)) { throw "hyperv-host:restart-running" }
   } catch {
     if ($gateHeld) { try { $gate.ReleaseMutex() } catch { <# Windows frees the gate when this session ends #> } }
     if ($gate) { $gate.Dispose() }

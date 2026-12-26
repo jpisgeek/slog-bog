@@ -90,6 +90,7 @@ Deno.test("long VM and image work runs as host work; nothing else does", () => {
 Deno.test("withHostWork releases the slot in finally, around the whole script", () => {
   const wrapped = withHostWork("Write-Output 1");
   assert(wrapped.startsWith(HOST_WORK));
+  assertStringIncludes(HOST_WORK, "function Test-Present");
   assert(
     wrapped.endsWith(
       "$hostWork = Enter-HostWork\ntry {\nWrite-Output 1\n} finally { Exit-HostWork $hostWork }\n",
@@ -189,7 +190,7 @@ Deno.test("work refuses during the shutdown delay: the restart marker outlives t
   );
   const gate = enter.indexOf("$gateHeld = $gate.WaitOne(0)");
   const marker = enter.indexOf(
-    "if (Test-Path -LiteralPath ('HKLM:\\' + $restartMarkerKey)) { throw \"hyperv-host:restart-running\" }",
+    "if (Test-Present ('HKLM:\\' + $restartMarkerKey)) { throw \"hyperv-host:restart-running\" }",
   );
   assert(
     gate > 0 && marker > gate,
@@ -220,4 +221,34 @@ Deno.test("every failed entry gives the slot back, also when the gate throws", (
   assertStringIncludes(handler, "[void]$count.Release()");
   assertStringIncludes(handler, "$gate.ReleaseMutex()");
   assertStringIncludes(handler, "    throw\n  }");
+});
+
+Deno.test("image work requires attachment and mount facts before mutation", () => {
+  const disk = scripts("deleteDisk")[0];
+  const image = scripts("buildWindowsImage")[0];
+  for (
+    const [body, guard, action] of [
+      [disk, "$disk.Attached -isnot [bool]", "Remove-Item -LiteralPath $path"],
+      [disk, "$attached -isnot [bool]", "Remove-Item -LiteralPath $path"],
+      [image, "$image.Attached -isnot [bool]", "$image = Mount-DiskImage"],
+      [image, "$attached -isnot [bool]", "Remove-Item -LiteralPath $output"],
+      [image, "$null -eq $number", "Initialize-Disk -Number"],
+      [
+        scripts("provisionLinux")[0],
+        "$null -eq $mounted.DiskNumber",
+        "Initialize-Disk -Number",
+      ],
+      [
+        scripts("attachIso").join(" "),
+        "if ($null -eq $order[0])",
+        "$dvd = Add-VMDvdDrive",
+      ],
+    ]
+  ) {
+    assert(
+      body.indexOf(guard) >= 0 && body.indexOf(guard) < body.indexOf(action),
+      guard,
+    );
+  }
+  assertEquals(image.split("$attached -isnot [bool]").length, 3);
 });

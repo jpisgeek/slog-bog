@@ -1459,7 +1459,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
   // removing the VM's own folder when that holds no file.
   assertEquals(
     await sha256Hex(unwrapHostWork(script)),
-    "44073943164d25e5ab77e3032b9d1ac5d216e98f68fe694db507b7bd490ddc63",
+    "84a5484c3872f04395dbab44559f8e978b86de62c50ec901bf6bdb2ec61b012f",
   );
 });
 
@@ -1666,8 +1666,13 @@ Deno.test("Find-AttachedDisk compares file identities", async () => {
   assertStringIncludes(walk, "$target = Get-FileIdentity $path");
   assertStringIncludes(
     walk,
-    "if (Test-SameText $link.id $target) { return $vm.Name }",
+    "if (Test-SameText $link.id $target) {",
   );
+  assertStringIncludes(
+    walk,
+    "if (-not $vm.Name) { throw 'disk chain unreadable' }",
+  );
+  assertStringIncludes(walk, "return $vm.Name");
   assertFalse(walk.includes("GetFullPath($cur) -eq $target"));
   assertEquals(
     classifyRemote("file identity unreadable"),
