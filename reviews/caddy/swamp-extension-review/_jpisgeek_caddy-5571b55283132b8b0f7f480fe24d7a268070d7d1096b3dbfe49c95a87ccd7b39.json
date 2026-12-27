@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/caddy",
+  "version": "2026.12.27.1",
+  "reviewedAt": "2026-12-27T20:20:23Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "na",
+      "note": "Tests are outside the supplied published file set."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "issue",
+      "note": "caddy/caddy.ts:190 accepts unvalidated SSH resource args."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "issue",
+      "note": "caddy/caddy.ts:190 uses z.unknown() for SSH resource args."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "data-access",
+      "verdict": "issue",
+      "note": "caddy/caddy.ts:88 permits documented, explicit cleartext backend HTTP."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": ""
+    }
+  ]
+}
