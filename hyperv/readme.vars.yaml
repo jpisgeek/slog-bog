@@ -18,7 +18,9 @@ example: |
     port: 22
     sshTimeoutSec: 30
 caveats: |
-  **Renamed or changed arguments.** For `buildWindowsImage` with `rebuild: true`,
+  Design decision, 2026-12-27: This extension is for a Hyper-V host where everyone who can sign in or run programs is trusted by its operator. A host with untrusted local users is out of scope: `provisionWindows`, `provisionLinux` and `buildWindowsImage` mount setup disks with a drive letter, which folder permissions do not protect, and several methods check a path before they use it. As good practice, keep the Hyper-V VM path, the image and ISO folders, every parent disk and the folders above them closed to changes by ordinary users. `uploadImage` adds its own protection that does not depend on this: it receives the file in a folder that only SYSTEM and Administrators can open.
+
+  **Renamed or changed arguments.** Tools without administrator rights can no longer open an uploaded image. For `buildWindowsImage` with `rebuild: true`,
   add `confirmReplace` and copy `outputPath` exactly, including case.
   A mismatch or omission stops the build (`image-replace-confirmation-required`).
   The host builds a temporary VHDX beside the target. It replaces the old
@@ -161,8 +163,7 @@ security: |
   Design decision, 2026-12-26: `restartPending` is true when at least one
   readable restart signal is set. `restartSignalsUnread` lists unread signals.
   Only `updatesScan` can continue with an unreadable registry signal.
-  It records null for that signal, and null `restartPending` when no read signal
-  is set, and stops if all signals are unreadable.
+  It records null for that signal, and null `restartPending` when a registry signal is unread and no read signal is set, and stops if all signals are unreadable.
 
   **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
   identity ssh selects — an agent identity, or an identity file your own ssh
@@ -200,7 +201,7 @@ security: |
   host. With `secureBoot: off`, the firmware runs any boot loader on the
   disk; choose it only for an image you trust.
 
-  **Guest passwords.** `provisionWindows` never writes `adminPassword` into
+  **Guest passwords.** The `guestExec` password must have at least 14 characters. `provisionWindows` never writes `adminPassword` into
   a guest file. The one-time password it does write, in the answer file, is
   rotated away and proven rejected before the method succeeds; a run that
   fails before then removes the VM and its disk (see the accepted trade-off
@@ -434,7 +435,7 @@ typeCaveats:
     Only `updateAgent` may be unread over SSH during `updatesInstall`,
     `restartHost` or `waitHost`. An unreadable registry signal stops these
     methods with `restart-signal-unknown`. `updatesScan` records the signal
-    as null (and `restartPending` as null when no read signal is set) and
+    as null (and null `restartPending` when a registry signal is unread and no read signal is set) and
     stops only if no signal is readable.
 
     After a lost connection, these methods keep running on the host until they
@@ -453,7 +454,7 @@ typeCaveats:
 
     **Change notes (2026.12.26.3).**
 
-    **Renamed or changed arguments.** For `buildWindowsImage` with `rebuild: true`,
+    **Renamed or changed arguments.** Tools without administrator rights can no longer open an uploaded image. For `buildWindowsImage` with `rebuild: true`,
     add `confirmReplace` and copy `outputPath` exactly, including case.
     A mismatch or omission stops the build (`image-replace-confirmation-required`).
     The host builds a temporary VHDX beside the target. It replaces the old
@@ -766,6 +767,7 @@ typeCaveats:
       Deleting that file after first boot does not remove its bytes, so the
       password stayed recoverable from the disk. If you provisioned guests
       with an earlier version, change their administrator password.
+    - The `guestExec` password must have at least 14 characters.
     - **`guestExec` stores output only when `storeOutput` is set.** By default
       the `exec` record holds the exit status and truncation flag, and `exec`
       records are kept for seven days.
@@ -811,6 +813,8 @@ typeCaveats:
     - **`createVm` and `provisionWindows` can record a VM without a disk.**
       The `vm` record accepted a missing `diskPath` but not a null one.
   "@jpisgeek/hyperv/vm": |
+    The `guestExec` password must have at least 14 characters.
+
     After a lost connection, these methods keep running on the host until they
     end or reach their own timeout: updatesInstall, provisionWindows, waitReady,
     buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and
@@ -960,7 +964,7 @@ typeCaveats:
     Only `updateAgent` may be unread over SSH during `updatesInstall`,
     `restartHost` or `waitHost`. An unreadable registry signal stops these
     methods with `restart-signal-unknown`. `updatesScan` records the signal
-    as null (and `restartPending` as null when no read signal is set) and
+    as null (and null `restartPending` when a registry signal is unread and no read signal is set) and
     stops only if no signal is readable.
 
     **What `waitHost` can and cannot tell you.** `waitHost` says that the host
@@ -987,7 +991,7 @@ typeCaveats:
     `HKLM:\SOFTWARE\swamp-hyperv-uploads`. Its name is a random 32-digit hex ID.
     It contains only version 1, that ID and the host UTC time at reservation
     plus `timeoutSec` plus 120 seconds. Finish and failure cleanup remove
-    only that value after they confirm the partial is gone.
+    only that value after they confirm the staging folder is gone.
     `restartHost` checks before work and again under the restart gate.
     It reports one active ID with `upload-running:<id>`. Other uploads may also be active. It ignores expired
     values and lists their IDs in `expiredUploadMarkers` in the restart record.
@@ -1042,20 +1046,38 @@ typeCaveats:
     The path cannot pass through a mounted folder, junction or symbolic link
     (`upload-reparse-path`). The destination path cannot contain ampersands,
     semicolons, single quotes, dollar signs, backticks or percent signs.
-    Keep both folders stable during transfer. Check for a leftover `.partial`
-    after a lost connection, and check whether `destPath` already exists: a
-    finish that timed out can still complete on the host. A leftover
-    `.partial` blocks retries and `deleteDisk` cannot remove it. Confirm that the upload has stopped and the file belongs to it.
-    Delete the leftover file by hand on the host before retrying.
-    If the host cannot release the gate after reservation, both the partial file and its marker can remain.
-    Windows can accept deletion while another program holds the file open.
-    Wait for that handle to close before you retry.
+    Keep the destination folder stable. Use trusted images and media.
+
+    **Staging.** The host reserves `<drive>:\swamp-hyperv-upload-<markerId>\image.vhdx.partial`
+    on the destination drive. The root must belong to SYSTEM, Administrators
+    or TrustedInstaller and have a readable access list. Other accounts must
+    not have delete-child, change-permissions, take-ownership or full-control
+    rights on the root (`upload-root-unsafe`). The host refuses an existing
+    staging name, an unsafe staging access list or unexpected contents.
+    `upload-partial-exists` means the file name was taken during reservation.
+
+    The host checks identity, size and SHA-256 before it checks the destination
+    again and moves the file without copying or replacing another file.
+    The final check detects a visible reparse point or a different file identity.
+    It cannot prove the destination folder stayed unchanged.
+    An uploaded image keeps its own access list (SYSTEM and Administrators).
+    It does not take its folder's rights. Tools without administrator rights
+    can no longer open an uploaded image.
+
+    **Retries and cleanup.** A lost reply can leave a staging folder and marker.
+    Wait for the transfer to stop. Check whether `destPath` already exists.
+    A timed-out finish can still complete. A retry uses a new staging folder.
+    As Administrator, check the folder named in the error. Verify its owner
+    (Administrators or SYSTEM) and protected access list (only Administrators
+    and SYSTEM with full control). Stop if you find a link or unexpected content.
+    Delete only `image.vhdx.partial` if present. Delete the empty folder.
+    Confirm it is gone, then remove only the matching marker value as described below.
 
     **Upload markers.** Each reservation writes one string value under
     `HKLM:\SOFTWARE\swamp-hyperv-uploads`. Its name is a random 32-digit hex ID.
     It contains only version 1, that ID and the host UTC time at reservation
     plus `timeoutSec` plus 120 seconds. Finish and failure cleanup remove
-    only that value after they confirm the partial is gone.
+    only that value after they confirm the staging folder is gone.
     `restartHost` checks before work and again under the restart gate.
     It reports one active ID with `upload-running:<id>`. Other uploads may also be active. It ignores expired
     values and lists their IDs in `expiredUploadMarkers` in the restart record.

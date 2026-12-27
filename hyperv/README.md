@@ -44,9 +44,20 @@ globalArguments:
 
 ## Caveats
 
-**Renamed or changed arguments.** For `buildWindowsImage` with `rebuild: true`,
-add `confirmReplace` and copy `outputPath` exactly, including case. A mismatch
-or omission stops the build (`image-replace-confirmation-required`). The host
+Design decision, 2026-12-27: This extension is for a Hyper-V host where everyone
+who can sign in or run programs is trusted by its operator. A host with
+untrusted local users is out of scope: `provisionWindows`, `provisionLinux` and
+`buildWindowsImage` mount setup disks with a drive letter, which folder
+permissions do not protect, and several methods check a path before they use it.
+As good practice, keep the Hyper-V VM path, the image and ISO folders, every
+parent disk and the folders above them closed to changes by ordinary users.
+`uploadImage` adds its own protection that does not depend on this: it receives
+the file in a folder that only SYSTEM and Administrators can open.
+
+**Renamed or changed arguments.** Tools without administrator rights can no
+longer open an uploaded image. For `buildWindowsImage` with `rebuild: true`, add
+`confirmReplace` and copy `outputPath` exactly, including case. A mismatch or
+omission stops the build (`image-replace-confirmation-required`). The host
 builds a temporary VHDX beside the target. It replaces the old image only after
 dismount, size and validity checks and a fresh attachment check. Allow space for
 both files. A failure, timeout or cut session can leave a temporary
@@ -194,8 +205,8 @@ once; run discover first.
 Design decision, 2026-12-26: `restartPending` is true when at least one readable
 restart signal is set. `restartSignalsUnread` lists unread signals. Only
 `updatesScan` can continue with an unreadable registry signal. It records null
-for that signal, and null `restartPending` when no read signal is set, and stops
-if all signals are unreadable.
+for that signal, and null `restartPending` when a registry signal is unread and
+no read signal is set, and stops if all signals are unreadable.
 
 **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
 identity ssh selects — an agent identity, or an identity file your own ssh
@@ -232,13 +243,13 @@ and so can anyone who can read the VM's folder on the host. With
 `secureBoot: off`, the firmware runs any boot loader on the disk; choose it only
 for an image you trust.
 
-**Guest passwords.** `provisionWindows` never writes `adminPassword` into a
-guest file. The one-time password it does write, in the answer file, is rotated
-away and proven rejected before the method succeeds; a run that fails before
-then removes the VM and its disk (see the accepted trade-off below for when that
-cleanup fails). Both passwords, and `guestExec`'s `password`, travel only as
-request data on SSH stdin, never in script text, so script-block logging cannot
-capture them.
+**Guest passwords.** The `guestExec` password must have at least 14 characters.
+`provisionWindows` never writes `adminPassword` into a guest file. The one-time
+password it does write, in the answer file, is rotated away and proven rejected
+before the method succeeds; a run that fails before then removes the VM and its
+disk (see the accepted trade-off below for when that cleanup fails). Both
+passwords, and `guestExec`'s `password`, travel only as request data on SSH
+stdin, never in script text, so script-block logging cannot capture them.
 
 The wrapper keeps plaintext passwords out of cmdlet arguments and pipeline
 input. It passes a `PSCredential` to `-Credential` and a `SecureString` to

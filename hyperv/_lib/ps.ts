@@ -100,6 +100,7 @@ function Get-NativeFile {
       @('CreateFileW', [IntPtr], @([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr])),
       @('GetFileInformationByHandleEx', [bool], @([IntPtr], [int], [byte[]], [uint32])),
       @('SetFileInformationByHandle', [bool], @([IntPtr], [int], [byte[]], [uint32])),
+      @('MoveFileExW', [bool], @([string], [string], [uint32])),
       @('CloseHandle', [bool], @([IntPtr])))) {
     $m = $tb.DefineMethod($s[0], [Reflection.MethodAttributes]'Public, Static, PinvokeImpl', $s[1], [Type[]]$s[2])
     $m.SetCustomAttribute((New-Object Reflection.Emit.CustomAttributeBuilder($import.GetConstructor([Type[]]@([string])), [object[]]@('kernel32.dll'), $fields, [object[]]@($true, [Runtime.InteropServices.CharSet]::Unicode, $s[0]))))
@@ -242,6 +243,7 @@ function Test-Present([string]$path) {
  */
 export const DrivePath = String.raw`
 function Get-DrivePath($drive) {
+  if ($null -eq $drive -or $null -eq $drive.PSObject.Properties['Path']) { throw 'disk chain unreadable' }
   if ($null -eq $drive.Path) { return }
   if ($drive.Path -isnot [string]) { throw 'disk chain unreadable' }
   if ($drive.Path.Length -gt 0) { return $drive.Path }

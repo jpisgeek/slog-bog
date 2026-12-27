@@ -263,13 +263,13 @@ async function refuse(c: Case, marker: string, reason: string) {
         finish ? ["ssh", "scp", "ssh", "ssh"] : ["ssh", "scp", "ssh"],
       );
       const cleanup = scripts[calls.length - 1];
-      assert(cleanup.includes("Remove-Item -LiteralPath $partial"));
+      assert(cleanup.includes("[IO.File]::Delete($partial)"));
       assert(
         cleanup.startsWith(WORK_START),
       );
       if (finish) {
         assert(scripts[failure].startsWith(WORK_START));
-        assert(scripts[failure].includes("[IO.File]::Move($partial, $dest)"));
+        assert(scripts[failure].includes("MoveFileExW($partial, $dest, 0)"));
       }
     } else {
       assertEquals(

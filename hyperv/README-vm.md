@@ -285,6 +285,8 @@ be used again.
 
 ## Notes
 
+The `guestExec` password must have at least 14 characters.
+
 After a lost connection, these methods keep running on the host until they end
 or reach their own timeout: updatesInstall, provisionWindows, waitReady,
 buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and the

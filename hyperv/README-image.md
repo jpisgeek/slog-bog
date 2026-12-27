@@ -72,22 +72,40 @@ once. Run `discover` on `@jpisgeek/hyperv/host` first.
 8.7 or later with SFTP and an existing folder under VirtualMachinePath. The path
 cannot pass through a mounted folder, junction or symbolic link
 (`upload-reparse-path`). The destination path cannot contain ampersands,
-semicolons, single quotes, dollar signs, backticks or percent signs. Keep both
-folders stable during transfer. Check for a leftover `.partial` after a lost
-connection, and check whether `destPath` already exists: a finish that timed out
-can still complete on the host. A leftover `.partial` blocks retries and
-`deleteDisk` cannot remove it. Confirm that the upload has stopped and the file
-belongs to it. Delete the leftover file by hand on the host before retrying. If
-the host cannot release the gate after reservation, both the partial file and
-its marker can remain. Windows can accept deletion while another program holds
-the file open. Wait for that handle to close before you retry.
+semicolons, single quotes, dollar signs, backticks or percent signs. Keep the
+destination folder stable. Use trusted images and media.
+
+**Staging.** The host reserves
+`<drive>:\swamp-hyperv-upload-<markerId>\image.vhdx.partial` on the destination
+drive. The root must belong to SYSTEM, Administrators or TrustedInstaller and
+have a readable access list. Other accounts must not have delete-child,
+change-permissions, take-ownership or full-control rights on the root
+(`upload-root-unsafe`). The host refuses an existing staging name, an unsafe
+staging access list or unexpected contents. `upload-partial-exists` means the
+file name was taken during reservation.
+
+The host checks identity, size and SHA-256 before it checks the destination
+again and moves the file without copying or replacing another file. The final
+check detects a visible reparse point or a different file identity. It cannot
+prove the destination folder stayed unchanged. An uploaded image keeps its own
+access list (SYSTEM and Administrators). It does not take its folder's rights.
+Tools without administrator rights can no longer open an uploaded image.
+
+**Retries and cleanup.** A lost reply can leave a staging folder and marker.
+Wait for the transfer to stop. Check whether `destPath` already exists. A
+timed-out finish can still complete. A retry uses a new staging folder. As
+Administrator, check the folder named in the error. Verify its owner
+(Administrators or SYSTEM) and protected access list (only Administrators and
+SYSTEM with full control). Stop if you find a link or unexpected content. Delete
+only `image.vhdx.partial` if present. Delete the empty folder. Confirm it is
+gone, then remove only the matching marker value as described below.
 
 **Upload markers.** Each reservation writes one string value under
 `HKLM:\SOFTWARE\swamp-hyperv-uploads`. Its name is a random 32-digit hex ID. It
 contains only version 1, that ID and the host UTC time at reservation plus
 `timeoutSec` plus 120 seconds. Finish and failure cleanup remove only that value
-after they confirm the partial is gone. `restartHost` checks before work and
-again under the restart gate. It reports one active ID with
+after they confirm the staging folder is gone. `restartHost` checks before work
+and again under the restart gate. It reports one active ID with
 `upload-running:<id>`. Other uploads may also be active. It ignores expired
 values and lists their IDs in `expiredUploadMarkers` in the restart record. A
 readable stale marker can expire on its own. An unreadable or invalid marker

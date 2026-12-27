@@ -732,6 +732,10 @@ export const HOST_REFUSALS = [
 
 export const UPLOAD_REFUSALS = [
   "destination-exists",
+  "root-unsafe",
+  "staging-exists",
+  "staging-acl",
+  "staging-contents",
   "partial-exists",
   "partial-create-failed",
   "partial-can-remain-remove-by-hand",

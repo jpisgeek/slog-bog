@@ -404,9 +404,9 @@ be used again.
 
 Only `updateAgent` may be unread over SSH during `updatesInstall`, `restartHost`
 or `waitHost`. An unreadable registry signal stops these methods with
-`restart-signal-unknown`. `updatesScan` records the signal as null (and
-`restartPending` as null when no read signal is set) and stops only if no signal
-is readable.
+`restart-signal-unknown`. `updatesScan` records the signal as null (and null
+`restartPending` when a registry signal is unread and no read signal is set) and
+stops only if no signal is readable.
 
 After a lost connection, these methods keep running on the host until they end
 or reach their own timeout: updatesInstall, provisionWindows, waitReady,
@@ -424,9 +424,10 @@ schemas and descriptions.
 
 **Change notes (2026.12.26.3).**
 
-**Renamed or changed arguments.** For `buildWindowsImage` with `rebuild: true`,
-add `confirmReplace` and copy `outputPath` exactly, including case. A mismatch
-or omission stops the build (`image-replace-confirmation-required`). The host
+**Renamed or changed arguments.** Tools without administrator rights can no
+longer open an uploaded image. For `buildWindowsImage` with `rebuild: true`, add
+`confirmReplace` and copy `outputPath` exactly, including case. A mismatch or
+omission stops the build (`image-replace-confirmation-required`). The host
 builds a temporary VHDX beside the target. It replaces the old image only after
 dismount, size and validity checks and a fresh attachment check. Allow space for
 both files. A failure, timeout or cut session can leave a temporary
@@ -721,6 +722,7 @@ SSH call.
   boot does not remove its bytes, so the password stayed recoverable from the
   disk. If you provisioned guests with an earlier version, change their
   administrator password.
+- The `guestExec` password must have at least 14 characters.
 - **`guestExec` stores output only when `storeOutput` is set.** By default the
   `exec` record holds the exit status and truncation flag, and `exec` records
   are kept for seven days.

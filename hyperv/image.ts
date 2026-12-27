@@ -357,9 +357,8 @@ export const UploadSchema = z.object({
   uploadedAt: z.iso.datetime(),
 }).strict();
 
-const UploadFolder = FindAttachedDisk + String.raw`
+const UploadFolder = String.raw`
 $dest = [IO.Path]::GetFullPath($Data.destPath)
-$partial = $dest + '.partial'
 $dir = [IO.Path]::GetDirectoryName($dest)
 if (-not (Test-Present $dir)) { throw 'hyperv-upload:folder-missing' }
 if ((Get-Item -LiteralPath $dir -Force) -isnot [IO.DirectoryInfo]) { throw 'upload path is not a folder' }
@@ -391,14 +390,100 @@ if ($key) {
 }
 `;
 
-const ReserveUpload = UploadFolder + UploadChecks + String.raw`
-if (Test-Present $partial) { throw 'hyperv-upload:partial-exists' }
+const Staging = FindAttachedDisk + String.raw`
+$driveRoot = [IO.Path]::GetPathRoot($Data.destPath)
+$stage = $driveRoot + 'swamp-hyperv-upload-' + $Data.markerId
+$partial = $stage + '\image.vhdx.partial'
+$admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+$systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+$owners = @($admins.Value, $systemSid.Value)
+function Assert-UploadRoot($acl) {
+  $trusted = $owners + 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+  $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+  if (-not (Test-TextIn $raw.Owner.Value $trusted) -or $null -eq $raw.DiscretionaryAcl -or
+      -not ($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) {
+    throw 'hyperv-upload:root-unsafe'
+  }
+  foreach ($ace in $raw.DiscretionaryAcl) {
+    if ($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) { continue }
+    # FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER (also in FullControl), GENERIC_ALL.
+    if ($ace.AceQualifier.Equals([Security.AccessControl.AceQualifier]::AccessAllowed) -and -not (Test-TextIn $ace.SecurityIdentifier.Value $trusted) -and
+        ($ace.AccessMask -band 0x100C0040)) { throw 'hyperv-upload:root-unsafe' }
+  }
+}
+function New-UploadSecurity([bool]$folderAcl) {
+  if ($folderAcl) {
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+  } else {
+    $acl = [Security.AccessControl.FileSecurity]::new()
+    $inherit = [Security.AccessControl.InheritanceFlags]::None
+  }
+  $acl.SetOwner($admins)
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($sid in @($systemSid, $admins)) {
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', $inherit, 'None', 'Allow'))
+  }
+  return $acl
+}
+function Assert-StageAcl($acl) {
+  $sidType = [Security.Principal.SecurityIdentifier]
+  if (-not $acl.AreAccessRulesProtected -or -not (Test-TextIn ($acl.GetOwner($sidType).Value) $owners)) {
+    throw 'hyperv-upload:staging-acl'
+  }
+  $rules = @($acl.GetAccessRules($true, $true, $sidType))
+  if ($rules.Count -ne 2) { throw 'hyperv-upload:staging-acl' }
+  foreach ($sid in $owners) {
+    $rule = @($rules | Where-Object { Test-SameText $_.IdentityReference.Value $sid })
+    if ($rule.Count -ne 1 -or $rule[0].IsInherited -or -not $rule[0].AccessControlType.Equals([Security.AccessControl.AccessControlType]::Allow) -or
+        -not ([int]$rule[0].PropagationFlags).Equals(0) -or -not ([int]$rule[0].InheritanceFlags).Equals(3) -or
+        -not $rule[0].FileSystemRights.Equals([Security.AccessControl.FileSystemRights]::FullControl)) {
+      throw 'hyperv-upload:staging-acl'
+    }
+  }
+}
+function Get-StageFile($phase, $expectedId) {
+  try {
+    $directory = Get-Item -LiteralPath $stage -Force -ErrorAction Stop
+    if ($directory -isnot [IO.DirectoryInfo] -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'hyperv-upload:staging-acl' }
+    Assert-StageAcl ($directory.GetAccessControl())
+  } catch { throw 'hyperv-upload:staging-acl' }
+  $entries = $directory.GetFileSystemInfos()
+  if ($entries.Length.Equals(0) -and -not (Test-SameText $phase 'finish')) { return }
+  if ((Test-SameText $phase 'reserve') -or -not $entries.Length.Equals(1) -or $entries[0] -isnot [IO.FileInfo] -or
+      -not (Test-SameText $entries[0].Name 'image.vhdx.partial') -or
+      ($entries[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'hyperv-upload:staging-contents' }
+  if (-not $expectedId -or -not (Test-SameText (Get-FileIdentity $partial) $expectedId)) { throw 'hyperv-upload:partial-changed' }
+  return $entries[0]
+}
+function Remove-Stage($expectedId) {
+  if (Test-Present $stage) {
+    $entry = Get-StageFile 'cleanup' $expectedId
+    if ($entry) { [IO.File]::Delete($partial) }
+    [IO.Directory]::Delete($stage, $false)
+  }
+  if (Test-Present $stage) { throw 'hyperv-upload:staging-contents' }
+}
+`;
+
+const ReserveUpload = Staging + UploadFolder + UploadChecks + String.raw`
 $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($folder))
 if ($volume.AvailableFreeSpace -lt ([long]$Data.sizeBytes + 1GB)) { throw 'hyperv-upload:space' }
+try { Assert-UploadRoot ([IO.Directory]::GetAccessControl($driveRoot)) }
+catch { throw 'hyperv-upload:root-unsafe' }
+if (Test-Present $stage) { throw 'hyperv-upload:staging-exists' }
+$verified = $false
+$markerStarted = $false
+$fileId = $null
+try {
+[void][IO.Directory]::CreateDirectory($stage, (New-UploadSecurity $true))
+Get-StageFile 'reserve' $null
+$verified = $true
+$fileAcl = New-UploadSecurity $false
 # Windows PowerShell: disposition needs DELETE access, independent of sharing.
 $rights = [Security.AccessControl.FileSystemRights]'Read, Write, Delete'
 try {
-  $file = [IO.FileStream]::new($partial, [IO.FileMode]::CreateNew, $rights, [IO.FileShare]'Read, Delete', 4096, [IO.FileOptions]::None)
+  $file = [IO.FileStream]::new($partial, [IO.FileMode]::CreateNew, $rights, [IO.FileShare]'Read, Delete', 4096, [IO.FileOptions]::None, $fileAcl)
 }
 catch {
   # Win32 ERROR_FILE_EXISTS or ERROR_ALREADY_EXISTS.
@@ -424,64 +509,61 @@ try {
   try { $file.Dispose() }
   catch { throw 'hyperv-upload:partial-can-remain-remove-by-hand' }
 }
-try {
   $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\swamp-hyperv-uploads')
   try {
     $end = [DateTime]::UtcNow.AddSeconds([int]$Data.timeoutSec + 120).ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    $markerStarted = $true
     $key.SetValue($Data.markerId, ('1:' + $Data.markerId + ':' + $end), [Microsoft.Win32.RegistryValueKind]::String)
   } finally { $key.Dispose() }
+@{ fileId = $fileId } | ConvertTo-Json -Compress
 } catch {
-  $item = Get-Item -LiteralPath $partial -Force
-  if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
-      (Test-SameText (Get-FileIdentity $partial) $fileId)) { [IO.File]::Delete($partial) }
+  if ($verified) {
+    Remove-Stage $fileId
+    if ($markerStarted) {
+` + RemoveUploadMarker + String.raw`
+    }
+  }
   throw
 }
-@{ fileId = $fileId } | ConvertTo-Json -Compress
 `;
 
-const CheckPartial = String.raw`
-$item = Get-Item -LiteralPath $partial -Force
-if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-    -not (Test-SameText (Get-FileIdentity $partial) $Data.fileId)) { throw 'hyperv-upload:partial-changed' }
+const ConfirmDestination = String.raw`
+$target = Get-Item -LiteralPath $dest -Force -ErrorAction Stop
+if (($target.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    -not (Test-SameText (Get-FileIdentity $dest) $Data.fileId)) { throw 'hyperv-upload:partial-changed' }
 `;
 
-const FinishUpload = UploadFolder + UploadChecks + CheckPartial + String.raw`
+const FinishUpload = Staging + String.raw`
+$item = Get-StageFile 'finish' $Data.fileId
+if (-not $item.Length.Equals([long]$Data.sizeBytes)) { throw 'hyperv-upload:hash-mismatch' }
 $hash = Get-FileHash -LiteralPath $partial -Algorithm SHA256
-if (-not $item.Length.Equals([long]$Data.sizeBytes) -or -not (Test-SameName $hash.Hash $Data.sha256)) { throw 'hyperv-upload:hash-mismatch' }
-try { [IO.File]::Move($partial, $dest) }
-catch { throw 'hyperv-upload:rename-failed' }
+if (-not (Test-SameName $hash.Hash $Data.sha256)) { throw 'hyperv-upload:hash-mismatch' }
+` + UploadFolder + UploadChecks + String.raw`
+if (-not (Get-NativeFile)::MoveFileExW($partial, $dest, 0)) {
+  $win32Error = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+  throw "hyperv-upload:rename-failed ($win32Error)"
+}
+` + UploadFolder + ConfirmDestination + String.raw`
+Remove-Stage $null
 ` + RemoveUploadMarker + String.raw`
 @{ done = $true } | ConvertTo-Json -Compress
 `;
 
-const CleanUpload = String.raw`
+const CleanUpload = Staging + String.raw`
 $markerGone = $false
 $gone = $false
 $inPlace = $false
 try {
-` + UploadFolder + String.raw`
-try {
-  if (Test-Present $partial) {
-` + CheckPartial + String.raw`
-    Remove-Item -LiteralPath $partial -Force
-  }
-} catch {
-  # Finish can rename the partial between the existence check and removal.
-  if (-not $Data.finishing -or (Test-Present $partial)) { throw }
-}
-$gone = -not (Test-Present $partial)
-# A successful rename keeps the reserved file identity.
-if ($Data.finishing -and $gone -and (Test-Present $dest)) {
-  $target = Get-Item -LiteralPath $dest -Force
-  $inPlace = -not ($target.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
-    (Test-SameText (Get-FileIdentity $dest) $Data.fileId)
-}
-} catch { <# Report only confirmed results. #> }
-if ($gone) {
-  try {
+  Remove-Stage $Data.fileId
+  $gone = $true
 ` + RemoveUploadMarker + String.raw`
-    $markerGone = $true
-  } catch { <# Keep markerGone false. #> }
+  $markerGone = $true
+} catch { <# Report only confirmed results. #> }
+if ($Data.finishing -and $gone) {
+  try {
+` + UploadFolder + ConfirmDestination + String.raw`
+    $inPlace = $true
+  } catch { <# The destination may have moved during transfer. #> }
 }
 @{ markerGone = $markerGone; gone = $gone; inPlace = $inPlace } | ConvertTo-Json -Compress
 `;
@@ -541,6 +623,7 @@ export async function uploadImage(
   if (local.sha256 !== sha256) throw new Error("local image hash mismatch");
   checkUpload(signal);
   const markerId = crypto.randomUUID().replaceAll("-", "");
+  const stage = destPath.slice(0, 2) + "\\swamp-hyperv-upload-" + markerId;
   const data = { destPath, ...local, markerId, timeoutSec };
   const call = async (
     script: string,
@@ -568,11 +651,19 @@ export async function uploadImage(
       throw error;
     }
   };
-  const { fileId } = parseRow(
-    z.object({ fileId: z.string().regex(/^[A-F0-9]{48}$/) }).strict(),
-    await call(ReserveUpload, data),
-    "upload reservation",
-  );
+  let fileId: string;
+  try {
+    ({ fileId } = parseRow(
+      z.object({ fileId: z.string().regex(/^[A-F0-9]{48}$/) }).strict(),
+      await call(ReserveUpload, data),
+      "upload reservation",
+    ));
+  } catch (error) {
+    const reason = error instanceof Error
+      ? error.message
+      : "upload reservation failed";
+    throw new Error(reason + "; check staging " + stage);
+  }
   let finishing = false;
   try {
     let success = false;
@@ -580,7 +671,7 @@ export async function uploadImage(
       signal.throwIfAborted();
       // swamp-quality-ignore deno-command: scp transfers the image over SFTP with fixed options from scpArgs and no shell
       const child = new Deno.Command("scp", {
-        args: scpArgs(g, localPath, destPath),
+        args: scpArgs(g, localPath, stage + "\\image.vhdx"),
         signal,
         stdin: "null",
         stdout: "null",
@@ -624,7 +715,9 @@ export async function uploadImage(
       const destination = finishing && !cleanup?.inPlace
         ? "; destination not confirmed"
         : "";
-      throw new Error(`${reason}; partial ${partial}${destination}${marker}`);
+      throw new Error(
+        `${reason}; partial ${partial}${destination}${marker}; staging ${stage}`,
+      );
     }
   }
   const record = UploadSchema.parse({

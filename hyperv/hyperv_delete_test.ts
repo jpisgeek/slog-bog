@@ -366,6 +366,7 @@ Deno.test("empty slots emit no file for delete and deleteDisk, unreadable chains
     DrivePath,
     "if ($drive.Path.Length -gt 0) { return $drive.Path }",
   );
+  assertStringIncludes(DrivePath, "$drive.PSObject.Properties['Path']");
   assert(!DrivePath.includes("DiskNumber"));
   assertStringIncludes(
     FindAttachedDisk,
@@ -538,6 +539,8 @@ function Get-VM { [pscustomobject]@{ Id=2; Name='other' } }
 function Get-VMSnapshot {}
 function Get-VMHardDiskDrive { [pscustomobject]@{ Path=$slot; DiskNumber=$null } }
 $vm = [pscustomobject]@{ Id=1 }
+try { Get-DrivePath ([pscustomobject]@{}); throw 'accepted absent Path' }
+catch { if ($_.Exception.Message -ne 'disk chain unreadable') { throw } }
 foreach ($slot in @($null, '')) {
   $disks = @(Get-VMHardDiskDrive -VM (Get-VM) | ForEach-Object { Get-DrivePath $_ })
   if ($disks.Count -or (Get-OtherDiskSet).Count -or (Find-AttachedDisk 'target.vhdx')) { throw 'unexpected file' }

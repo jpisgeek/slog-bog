@@ -89,7 +89,13 @@ async function exercise(
   source = "abc",
   gone = true,
 ) {
-  const path = await Deno.makeTempFile({ suffix: ".vhdx" });
+  const tmp = await Deno.makeTempFile({
+    suffix: ".vhdx",
+    ...(Deno.build.os === "windows" ? { dir: Deno.cwd() + "/hyperv" } : {}),
+  });
+  const path = Deno.build.os === "windows"
+    ? tmp.slice(2).replaceAll("\\", "/")
+    : tmp;
   const real = Deno.Command;
   const timeout = AbortSignal.timeout;
   const deadline = new AbortController();
@@ -102,6 +108,14 @@ async function exercise(
     constructor(public cmd: string, public options: Deno.CommandOptions) {}
     spawn() {
       calls.push(this.cmd);
+      if (this.cmd === "scp") {
+        const id = JSON.parse(scripts[0]).data.markerId;
+        assertEquals(
+          this.options.args?.at(-1),
+          "admin@hv.example:C:/swamp-hyperv-upload-" + id +
+            "/image.vhdx.partial",
+        );
+      }
       const reply = replies.shift();
       if (reply === reserved && replies[0] === "after reservation") {
         replies.shift();
@@ -165,13 +179,19 @@ async function exercise(
     if (failure) {
       const error = await assertRejects(run, Error, failure);
       assert(!error.message.includes("PRIVATE"));
+      if (scripts.length) {
+        assertStringIncludes(
+          error.message,
+          "C:\\swamp-hyperv-upload-" + JSON.parse(scripts[0]).data.markerId,
+        );
+      }
       assertEquals(records, []);
       if (calls.includes("scp")) {
         assertStringIncludes(
           error.message,
           gone ? "partial gone" : "partial not confirmed gone",
         );
-        assertStringIncludes(scripts.at(-1)!, "Remove-Item -LiteralPath");
+        assertStringIncludes(scripts.at(-1)!, "[IO.File]::Delete($partial)");
       }
     } else {
       await run();
@@ -206,6 +226,10 @@ Deno.test("a bad hash or symlink stops before the first spawn", async () => {
 for (
   const reason of [
     "destination-exists",
+    "root-unsafe",
+    "staging-exists",
+    "staging-acl",
+    "staging-contents",
     "partial-exists",
     "partial-create-failed",
     "reparse-path",
@@ -228,10 +252,33 @@ Deno.test("upload checks both hashes and moves without overwrite", async () => {
     scripts[1],
     "Get-FileHash -LiteralPath $partial -Algorithm SHA256",
   );
-  assertStringIncludes(scripts[1], "[IO.File]::Move($partial, $dest)");
+  const finish = JSON.parse(scripts[1]).script as string;
+  const checks = [
+    "$item = Get-StageFile 'finish' $Data.fileId",
+    "$item.Length.Equals([long]$Data.sizeBytes)",
+    "Get-FileHash -LiteralPath $partial",
+    "Assert-CaseInsensitivePath $dir",
+    "if (Test-Present $dest)",
+    "if (-not (Get-NativeFile)::MoveFileExW($partial, $dest, 0))",
+    "[Runtime.InteropServices.Marshal]::GetLastWin32Error()",
+    'throw "hyperv-upload:rename-failed',
+    "Assert-CaseInsensitivePath $dir",
+    "Get-FileIdentity $dest",
+    "Remove-Stage $null",
+    "$key.DeleteValue",
+  ];
+  let offset = 0;
+  for (const check of checks) {
+    const at = finish.indexOf(check, offset);
+    assert(at >= offset, check);
+    offset = at + check.length;
+  }
 });
 for (
   const reason of [
+    "folder-missing",
+    "staging-contents",
+    "staging-acl",
     "hash-mismatch",
     "rename-failed",
     "destination-exists",
@@ -320,8 +367,8 @@ Deno.test("upload guidance covers Linux images and manual cleanup", async () => 
     (await Deno.readTextFile(new URL("README-image.md", import.meta.url)))
       .replace(/\s+/g, " ");
   assertStringIncludes(image, "upload-reparse-path");
-  assertStringIncludes(image, "blocks retries and `deleteDisk` cannot remove");
-  assertStringIncludes(image, "Delete the leftover file by hand on the host");
+  assertStringIncludes(image, "A retry uses a new staging folder");
+  assertStringIncludes(image, "Delete the empty folder");
 });
 
 Deno.test("the scp command has a documented quality exception", async () => {
@@ -345,7 +392,37 @@ Deno.test("two reservations use distinct markers and finish or clean only their 
   ) {
     assertEquals(result.calls, ["ssh", "scp", "ssh"]);
     const [reserve, end] = result.scripts.map((s) => JSON.parse(s));
-    assert(reserve.script.includes("$key.SetValue($Data.markerId"));
+    assertStringIncludes(
+      reserve.script,
+      String.raw`$stage = $driveRoot + 'swamp-hyperv-upload-' + $Data.markerId`,
+    );
+    assertStringIncludes(
+      reserve.script,
+      String.raw`$partial = $stage + '\image.vhdx.partial'`,
+    );
+    assert(!("stage" in reserve.data));
+    const order = [
+      "AvailableFreeSpace",
+      "Assert-UploadRoot ([IO.Directory]",
+      "if (Test-Present $stage) { throw",
+      "[IO.Directory]::CreateDirectory",
+      "Get-StageFile 'reserve'",
+      "$verified = $true",
+      "$fileAcl = New-UploadSecurity $false",
+      "[IO.FileOptions]::None, $fileAcl",
+      "$key.SetValue($Data.markerId",
+      "@{ fileId = $fileId } | ConvertTo-Json",
+      "if ($verified)",
+      "Remove-Stage $fileId",
+      "if ($markerStarted)",
+      "$key.DeleteValue",
+    ];
+    let index = -1;
+    for (const line of order) {
+      const next = reserve.script.indexOf(line, index + 1);
+      assert(next > index, line);
+      index = next;
+    }
     assert(
       reserve.script.includes(
         "[DateTime]::UtcNow.AddSeconds([int]$Data.timeoutSec + 120)",
@@ -358,13 +435,13 @@ Deno.test("two reservations use distinct markers and finish or clean only their 
       "$key.DeleteValue($Data.markerId, $false)",
     );
     if (end.script.includes("$markerGone = $false")) {
-      const gone = end.script.indexOf("$gone = -not (Test-Present $partial)");
-      const guard = end.script.indexOf("if ($gone)");
+      const gone = end.script.indexOf("Remove-Stage $Data.fileId");
+      const guard = end.script.indexOf("$gone = $true");
       assert(gone > 0 && guard > gone && remove > guard);
     }
     assert(
       remove > 0 &&
-        remove > end.script.indexOf("[IO.File]::Move($partial, $dest)"),
+        remove > end.script.indexOf("MoveFileExW($partial, $dest, 0)"),
     );
   }
   assertEquals(ids.size, 2);
@@ -395,7 +472,7 @@ Deno.test("reservation reads and discards only the creating handle before retry"
   assert(!/Remove-Item|::Delete|Get-FileIdentity /.test(reserve));
   assertStringIncludes(
     script.slice(marker),
-    "Test-SameText (Get-FileIdentity $partial) $fileId",
+    "Remove-Stage $fileId",
   );
   assertEquals((await exercise([reserved, {}, { done: true }])).calls, [
     "ssh",
@@ -405,6 +482,7 @@ Deno.test("reservation reads and discards only the creating handle before retry"
 });
 
 Deno.test("reservation reports unconfirmed removal and release without starting scp", async () => {
+  assertEquals((await exercise([{}], "upload reservation")).calls, ["ssh"]);
   for (
     const [reply, message] of [
       [
@@ -428,7 +506,7 @@ Deno.test({
     const script = JSON.parse(scripts[0]).script as string;
     const body = script.slice(
       script.indexOf("$handle = [IntPtr]::Zero\ntry {\n  $handle = $file"),
-      script.indexOf("try {\n  $key = ", script.indexOf("$rights =")),
+      script.indexOf("  $key = ", script.indexOf("$rights =")),
     );
     assertStringIncludes(body, "SetFileInformationByHandle");
     const test = `
@@ -479,31 +557,168 @@ if (-not $script:exists) { throw 'unexpected removal' }
   },
 });
 
+Deno.test("cleanup removes the marker before inspecting a renamed destination", async () => {
+  const { scripts } = await exercise([reserved, {}, "folder-missing", {
+    markerGone: true,
+    gone: true,
+    inPlace: false,
+  }], "upload-folder-missing; partial gone; destination not confirmed");
+  const cleanup = JSON.parse(scripts[2]).script as string;
+  const remove = cleanup.indexOf("Remove-Stage $Data.fileId");
+  const marker = cleanup.indexOf("$key.DeleteValue");
+  assert(remove > 0 && marker > remove && cleanup.indexOf("$dir =") > marker);
+  assertStringIncludes(cleanup, "[IO.Directory]::Delete($stage, $false)");
+  assert(!cleanup.includes("-Recurse"));
+});
+
 Deno.test({
   name:
-    "PowerShell: the reservation's rights and FileStream arguments are valid",
-  // This FileStream constructor is .NET Framework only (Windows PowerShell 5.1).
+    "Windows PowerShell: root and staging ACLs, reserve, finish and independent cleanup",
   ignore: Deno.build.os !== "windows",
   fn: async () => {
-    const { scripts } = await exercise([reserved, {}, { done: true }]);
-    const script = JSON.parse(scripts[0]).script as string;
-    const rights = script.slice(
-      script.indexOf("$rights ="),
-      script.indexOf("\n", script.indexOf("$rights =")),
+    const result = await exercise([reserved, {}, "folder-missing", {
+      markerGone: true,
+      gone: true,
+      inPlace: false,
+    }], "upload-folder-missing");
+    const [reserve, finish, cleanup] = result.scripts.map((value) =>
+      String(JSON.parse(value).script)
     );
-    // Run the real cast, then build the same FileStream on a temporary file.
-    const test = `
+    function part(script: string, start: string, end: string) {
+      const i = script.indexOf(start);
+      const j = script.indexOf(end, i);
+      assert(i >= 0 && j > i);
+      return script.slice(i, j);
+    }
+    // Use actual temp files. Substitute the ACL read-back after testing the
+    // descriptors, so this test needs no elevation, registry or Hyper-V.
+    const test = String.raw`
 $ErrorActionPreference = 'Stop'
-${rights}
-$partial = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString() + '.partial')
-$file = [IO.FileStream]::new($partial, [IO.FileMode]::CreateNew, $rights, [IO.FileShare]'Read, Delete', 4096, [IO.FileOptions]::None)
-$file.Dispose()
-[IO.File]::Delete($partial)
+${
+      part(
+        reserve.slice(reserve.lastIndexOf("function Test-Present")),
+        "function Test-Present",
+        "function Get-DrivePath",
+      )
+    }
+${part(reserve, "$admins =", "$dest =")}
+function Refuses($code, $body) {
+  try { & $body; throw "expected $code" }
+  catch { if ($_.Exception.Message -ne "hyperv-upload:$code") { throw } }
+}
+function Root($sddl) {
+  $raw = [Security.AccessControl.RawSecurityDescriptor]::new($sddl)
+  $raw | Add-Member ScriptMethod GetSecurityDescriptorBinaryForm {
+    $bytes = [byte[]]::new($this.BinaryLength)
+    $this.GetBinaryForm($bytes,0)
+    return ,$bytes
+  }
+  Assert-UploadRoot $raw
+}
+Root 'O:BAD:(A;;FA;;;BA)(A;;FA;;;SY)(A;;0x1200ad;;;BU)(A;OICIIO;GA;;;BU)'
+Refuses 'root-unsafe' { Root 'O:BUD:(A;;FR;;;BU)' }
+Refuses 'root-unsafe' { Root 'O:BA' }
+foreach ($mask in @('0x40','WD','WO','FA','GA')) {
+  Refuses 'root-unsafe' { Root "O:SYD:(A;;$mask;;;BU)" }
+}
+$acl = New-UploadSecurity $true
+Assert-StageAcl $acl
+$acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'))
+Refuses 'staging-acl' { Assert-StageAcl $acl }
+$acl.SetOwner($admins)
+$acl.SetAccessRuleProtection($false,$false)
+Refuses 'staging-acl' { Assert-StageAcl $acl }
+$fileAcl = New-UploadSecurity $false
+if (-not $fileAcl.AreAccessRulesProtected -or $fileAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $admins.Value) { throw 'file security' }
+$rules = @($fileAcl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+if ($rules.Count -ne 2) { throw 'file rule count' }
+foreach ($rule in $rules) {
+  if ($rule.IdentityReference.Value -notin $owners -or $rule.InheritanceFlags -ne 0 -or $rule.FileSystemRights -ne 'FullControl') { throw 'file rule' }
+}
+function Assert-StageAcl($acl) {}
+function Get-FileIdentity($path) { if ($path -eq $dest) { return 'different' }; return 'reserved' }
+class FakeMove {
+  static [bool] $ok
+  static [bool] MoveFileExW([string]$src,[string]$dst,[uint32]$flags) {
+    if ($flags) { throw 'unexpected flags' }
+    if ([FakeMove]::ok) { [IO.File]::Move($src,$dst) }
+    return [FakeMove]::ok
+  }
+}
+function Get-NativeFile { return [FakeMove] }
+function Get-VMHost { return @{VirtualMachinePath=$base} }
+function Get-VM {}
+function Assert-CaseInsensitivePath {}
+function Finish {
+${part(finish, "$item = Get-StageFile", "Remove-Stage $null")}
+}
+function Cleanup {
+${part(cleanup, "$markerGone = $false", "$key = [Microsoft.Win32.Registry]")}
+  $script:marker = $false
+${part(cleanup, "  $markerGone = $true", "$hostWorkDone = $true")}
+}
+$base = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$stage = Join-Path $base 'stage'
+$partial = Join-Path $stage 'image.vhdx.partial'
+$dest = Join-Path $base 'image.vhdx'
+$Data = @{destPath=$dest;fileId='reserved';sizeBytes=3;sha256='${args.sha256}';finishing=$true}
+[void][IO.Directory]::CreateDirectory($base)
+try {
+  Remove-Stage 'reserved'
+  [void][IO.Directory]::CreateDirectory($stage)
+  Refuses 'staging-exists' {
+${part(reserve, "if (Test-Present $stage) { throw", "$verified = $false")}
+  }
+  Get-StageFile 'reserve' $null
+  Refuses 'staging-contents' { Finish }
+  Remove-Stage 'reserved'
+  [void][IO.Directory]::CreateDirectory($stage)
+  # Use the real constructor with the caller's owner in this unelevated fixture.
+  $fileAcl = [Security.AccessControl.FileSecurity]::new()
+  $fileAcl.SetOwner([Security.Principal.WindowsIdentity]::GetCurrent().User)
+  $fileAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User,'FullControl','Allow'))
+${part(reserve, "$rights =", "$handle = [IntPtr]::Zero")}
+  $file.Dispose()
+  Refuses 'hash-mismatch' { Finish }
+  [IO.File]::WriteAllText($partial,'bad')
+  Refuses 'hash-mismatch' { Finish }
+  [IO.File]::WriteAllText($partial,'abc')
+  Refuses 'staging-contents' { Get-StageFile 'reserve' $null }
+  Refuses 'partial-changed' { Remove-Stage 'wrong' }
+  $extra = Join-Path $stage 'unexpected'
+  [void][IO.Directory]::CreateDirectory($extra)
+  Refuses 'staging-contents' { Finish }
+  Refuses 'staging-contents' { Remove-Stage 'reserved' }
+  [IO.Directory]::Delete($extra)
+  $Data.fileId = 'wrong'
+  Refuses 'partial-changed' { Finish }
+  $Data.fileId = 'reserved'
+  Refuses 'rename-failed' { Finish }
+  [FakeMove]::ok = $true
+  Refuses 'partial-changed' { Finish }
+  [IO.File]::Move($dest,$partial)
+  $old = Join-Path $base 'old'
+  [void][IO.Directory]::CreateDirectory($old)
+  $Data.destPath = Join-Path $old 'image.vhdx'
+  [IO.Directory]::Move($old,(Join-Path $base 'new'))
+  foreach ($attempt in 1,2) {
+    $script:marker = $true
+    $reply = Cleanup | ConvertFrom-Json
+    if ($script:marker -or -not $reply.markerGone -or -not $reply.gone -or $reply.inPlace -or (Test-Present $stage)) { throw 'cleanup failed' }
+  }
+} finally {
+  [IO.File]::Delete($partial)
+  [IO.File]::Delete($dest)
+  foreach ($name in @('stage\unexpected','stage','old','new')) {
+    $path = Join-Path $base $name
+    if ([IO.Directory]::Exists($path)) { [IO.Directory]::Delete($path) }
+  }
+  [IO.Directory]::Delete($base)
+}
 `;
-    const result = await new Deno.Command(
-      Deno.build.os === "windows" ? "powershell.exe" : "pwsh",
-      { args: ["-NoProfile", "-NonInteractive", "-Command", test] },
-    ).output();
-    assert(result.success, new TextDecoder().decode(result.stderr));
+    const run = await new Deno.Command("powershell.exe", {
+      args: ["-NoProfile", "-NonInteractive", "-Command", test],
+    }).output();
+    assert(run.success, new TextDecoder().decode(run.stderr));
   },
 });
