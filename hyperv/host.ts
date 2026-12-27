@@ -103,7 +103,7 @@ export const PsVmRow = z.object({
       VlanMode: z.string().min(1).max(64),
       AccessVlanId: z.number().int().min(0).max(4094).nullable(),
       SwitchName: z.union([SafeName, z.literal("")]).nullable(),
-      IPAddresses: z.array(RemoteText(256)),
+      IPAddresses: z.array(RemoteText(256)).nullable(),
     }).strict(),
   ).max(128),
   DiskPaths: z.array(RemoteText(4096).min(1)).max(256),
@@ -375,9 +375,9 @@ $sw = @(Get-VMSwitch | Select-Object Name,SwitchType)
             vlanId: nic.VlanMode === "Access" && nic.AccessVlanId
               ? nic.AccessVlanId
               : null,
-            ipv4: nic.IPAddresses.filter((ip) =>
+            ipv4: nic.IPAddresses?.filter((ip) =>
               ipv4.safeParse(ip).success && !ip.startsWith("169.254.")
-            ),
+            ) ?? null,
           })),
           // One odd VM must not hide the rest of the inventory, so a state
           // Hyper-V does not define is stored as "unrecognised-state".

@@ -827,7 +827,13 @@ Deno.test("a timestamp is one of two forms or it is rejected", () => {
     ParentSnapshotName: null,
   };
   // Both real forms pass.
-  for (const t of ["/Date(1234567890000)/", "2026-01-01T00:00:00Z"]) {
+  for (
+    const t of [
+      "2028-02-29T00:00:00Z",
+      "/Date(1234567890000)/",
+      "2026-01-01T00:00:00Z",
+    ]
+  ) {
     assertEquals(
       PsCheckpointRow.safeParse({ ...base, CreationTime: t }).success,
       true,
@@ -901,7 +907,14 @@ Deno.test("a pattern-shaped non-date is rejected, not stored as null", () => {
     ParentSnapshotName: null,
   };
   // Matches ISO_DATE and names no real instant. Shape is not enough.
-  for (const t of ["2026-13-45T99:99:99Z", "0000-00-00T00:00:00Z"]) {
+  for (
+    const t of [
+      "2026-02-30T00:00:00Z",
+      "2026-02-29T00:00:00Z",
+      "2026-13-45T99:99:99Z",
+      "0000-00-00T00:00:00Z",
+    ]
+  ) {
     assertEquals(
       PsCheckpointRow.safeParse({ ...base, CreationTime: t }).success,
       false,

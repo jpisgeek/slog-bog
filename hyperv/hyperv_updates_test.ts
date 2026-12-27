@@ -1867,3 +1867,24 @@ Deno.test("nonnegative overall and item HRESULTs confirm installation", async ()
     assertEquals(written.length, 1);
   }
 });
+
+Deno.test("overall success cannot hide a failed update", async () => {
+  for (const outcome of ["failed", "aborted", "installedWithErrors"] as const) {
+    const written: unknown[] = [];
+    const reply = DONE_REPLY({
+      overallCode: 2,
+      error: null,
+      hresult: null,
+      rebootRequired: false,
+      items: [item(ID_A, outcome)],
+    });
+    await assertRejects(
+      () => runInstall(reply, written),
+      Error,
+      "update-item-failed",
+    );
+    assertEquals((written[0] as { items: unknown[] }).items, [
+      item(ID_A, outcome),
+    ]);
+  }
+});

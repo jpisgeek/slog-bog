@@ -819,6 +819,15 @@ Deno.test("nested rows are closed: an unknown key at any depth is refused", asyn
   }
 });
 
+Deno.test("buildWindowsImage records unverified reuse", async () => {
+  const reuse = "reused, contents not verified";
+  const { written } = await run(ALT("buildWindowsImage"), [{
+    ...IMAGE,
+    reuse,
+  }]);
+  assertEquals(written[0], { ...IMAGE, reuse });
+});
+
 Deno.test("buildWindowsImage refuses a reply about another image", async () => {
   const c = ALT("buildWindowsImage");
   // The good reply is written.
@@ -1420,7 +1429,7 @@ Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv
   sent = [];
   const { written } = await run(
     c,
-    withAdapters([nic, blank, {
+    withAdapters([nic, blank, { ...blank, IPAddresses: null }, {
       ...blank,
       VlanMode: "Trunk",
       MacAddress: "000000000000",
@@ -1452,6 +1461,7 @@ Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv
       ipv4: ["192.0.2.1"],
     },
     empty,
+    { ...empty, ipv4: null },
     { ...empty, vlanMode: "Trunk" },
   ]);
   for (const count of [12, 68, 128]) {

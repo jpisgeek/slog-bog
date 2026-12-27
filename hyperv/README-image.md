@@ -19,8 +19,8 @@ Part of
 
 #### `buildWindowsImage`
 
-Build a generic Windows image from an exact ISO edition. For rebuild, set
-confirmReplace to outputPath exactly.
+Build a generic Windows image from an exact ISO edition. Reuse status: reused,
+contents not verified. For rebuild, set confirmReplace to outputPath exactly.
 
 | argument         | type    | required | default | description                                                      |
 | ---------------- | ------- | -------- | ------- | ---------------------------------------------------------------- |
@@ -54,11 +54,11 @@ Remove one unattached disk after exact confirmation.
 
 ## Data written
 
-| resource     | lifetime | fields                                                                                                                    | description                           |
-| ------------ | -------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| `image`      | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs` | Windows golden image metadata.        |
-| `upload`     | infinite | `destPath`, `sizeBytes`, `sha256`, `elapsedMs`, `uploadedAt`                                                              | Verified VHDX upload.                 |
-| `diskDelete` | infinite | `path`, `vhdType`, `parentPath`                                                                                           | Verified removal of one virtual disk. |
+| resource     | lifetime | fields                                                                                                                             | description                           |
+| ------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `image`      | infinite | `path`, `sizeGb`, `isoPath`, `isoLength`, `isoLastWriteTime`, `edition`, `editionIndex`, `buildNumber`, `buildDurationMs`, `reuse` | Windows golden image metadata.        |
+| `upload`     | infinite | `destPath`, `sizeBytes`, `sha256`, `elapsedMs`, `uploadedAt`                                                                       | Verified VHDX upload.                 |
+| `diskDelete` | infinite | `path`, `vhdType`, `parentPath`                                                                                                    | Verified removal of one virtual disk. |
 
 ## Notes
 
@@ -107,6 +107,9 @@ successful swap can leave the backup. Wait for the build to stop. Identify both
 files. If the target is missing (including after `win-image-restore-image`),
 restore the backup to its path. Verify the target before you dismount and remove
 any leftover temporary disk or delete a backup.
+
+Reuse trusts that nobody changed the file at `outputPath`, so use `rebuild` with
+`confirmReplace` when in doubt.
 
 **Host work.** The remote PowerShell steps of `uploadImage` each hold a slot.
 `buildWindowsImage` and `deleteDisk` hold a slot in a host-wide count while they

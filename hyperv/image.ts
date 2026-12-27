@@ -79,7 +79,10 @@ const ImageFields = {
   buildNumber: RemoteText(64),
   buildDurationMs: z.number().nonnegative(),
 };
-export const ImageSchema = z.object(ImageFields).strict();
+export const ImageSchema = z.object({
+  ...ImageFields,
+  reuse: z.literal("reused, contents not verified").optional(),
+}).strict();
 
 /** The three replies buildWindowsImage can send; parsed whole, then branched. */
 export const BuildImageResponse = z.union([
@@ -175,6 +178,7 @@ if ($exists -and -not $Data.rebuild) {
       $prior.isoLength -eq $iso.Length -and (Test-SameText $prior.isoLastWriteTime $stamp) -and
       (Test-SameText $prior.edition $Data.edition) -and $prior.sizeGb -eq $Data.sizeGb -and
       (Get-VHD -Path $output).Size -eq ($Data.sizeGb * 1GB)) {
+    $prior | Add-Member -NotePropertyName reuse -NotePropertyValue 'reused, contents not verified'
     $prior | ConvertTo-Json -Compress
     return
   }
@@ -610,7 +614,7 @@ export async function uploadImage(
 export const IMAGE_METHODS = {
   buildWindowsImage: {
     description:
-      "Build a generic Windows image from an exact ISO edition. For rebuild, set confirmReplace to outputPath exactly.",
+      "Build a generic Windows image from an exact ISO edition. Reuse status: reused, contents not verified. For rebuild, set confirmReplace to outputPath exactly.",
     arguments: BuildImageArgsSchema,
     execute: logged("buildWindowsImage", buildWindowsImage),
   },

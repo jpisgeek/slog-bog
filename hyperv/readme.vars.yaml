@@ -21,7 +21,7 @@ caveats: |
   **Renamed or changed arguments.** For `buildWindowsImage` with `rebuild: true`,
   add `confirmReplace` and copy `outputPath` exactly, including case.
   A mismatch or omission stops the build (`image-replace-confirmation-required`).
-  The host builds a temporary VHDX beside the target. It replaces the old
+  Reuse trusts that nobody changed the file at `outputPath`, so use `rebuild` with `confirmReplace` when in doubt.
   image only after dismount, size and validity checks and a fresh attachment check.
   Allow space for both files. A failure, timeout or cut session can leave
   a temporary `<guid>.vhdx` (possibly mounted) and a `<guid>.bak` beside the target.
@@ -29,6 +29,7 @@ caveats: |
   is missing, restore the backup to the target path. Keep the temporary disk
   until you verify the target. If necessary, dismount the temporary disk with
   `Dismount-VHD -Path`. Use `Remove-Item -LiteralPath` on each verified leftover.
+  Reuse trusts that nobody changed the file at `outputPath`, so use `rebuild` with `confirmReplace` when in doubt.
 
   The global arguments user and timeoutSec are now sshUser and sshTimeoutSec; Swamp moves stored values by itself (upgrade to 2026.12.26.3).
   The upgrade changes stored definitions only, so edit scripts that pass `--global-arg user=` or `--global-arg timeoutSec=` and expressions that read the old global names by hand.
@@ -175,7 +176,7 @@ security: |
   only a version, random ID and expiry. `restartHost` records expired upload IDs.
   Inventory and lifecycle records include capacity, state,
   checkpoint metadata, and virtual disk paths. `discover` stores adapter MAC
-  addresses and IPv4 addresses. `consoleThumbnail` stores a
+  addresses and IPv4 addresses (`null` if unavailable, `[]` if none). `consoleThumbnail` stores a
   picture of the VM console for seven days. It can show secrets on the screen.
 
   PowerShell Direct stores the
@@ -997,7 +998,7 @@ typeCaveats:
     than Hyper-V allows; a VM reported with more would fail the whole
     discovery.
     Each entry has a MAC address, switch name and the IPv4 addresses Hyper-V
-    reports, excluding link-local addresses. It also records `macAddressSpoofing`,
+    reports, excluding link-local addresses (`null` if unavailable, `[]` if none). It also records `macAddressSpoofing`,
     `vlanMode` and the access VLAN ID (`vlanId`, otherwise null).
     VLAN settings are read-only.
 
@@ -1053,6 +1054,8 @@ typeCaveats:
     (including after `win-image-restore-image`), restore the backup to its path.
     Verify the target before you dismount and remove any leftover temporary
     disk or delete a backup.
+
+    Reuse trusts that nobody changed the file at `outputPath`, so use `rebuild` with `confirmReplace` when in doubt.
 
     **Host work.** The remote PowerShell steps of `uploadImage` each hold a slot.
     `buildWindowsImage` and `deleteDisk` hold a slot in a

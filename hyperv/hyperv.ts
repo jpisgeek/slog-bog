@@ -281,7 +281,7 @@ export const model = {
     },
     buildWindowsImage: {
       description:
-        "Build a generic Windows image from an exact ISO edition. For rebuild, set confirmReplace to outputPath exactly.",
+        "Build a generic Windows image from an exact ISO edition. Reuse status: reused, contents not verified. For rebuild, set confirmReplace to outputPath exactly.",
       arguments: BuildImageArgsSchema,
       execute: logged("buildWindowsImage", buildWindowsImage),
     },

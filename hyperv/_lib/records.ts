@@ -59,7 +59,7 @@ export const VmSchema = z.object({
         "unrecognised",
       ]).optional(),
       vlanId: z.number().int().min(1).max(4094).nullable().optional(),
-      ipv4: z.array(z.ipv4()),
+      ipv4: z.array(z.ipv4()).nullable(),
     }).strict(),
   ).max(128).optional(),
   /** Resolved name, e.g. Running / Off / Paused -- never the raw enum number. */

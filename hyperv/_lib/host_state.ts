@@ -80,8 +80,10 @@ export function noneReadable(s: Signals) {
   return names.every((name) => s[name] === null);
 }
 export function restartFacts(s: Signals) {
+  return { restartPending: anyRestartPending(s), ...restartDetails(s) };
+}
+export function restartDetails(s: Signals) {
   return {
-    restartPending: !noneReadable(s) && anyRestartPending(s),
     restartPendingDetail: s,
     restartSignalsUnread: names.filter((name) => s[name] === null).map(
       (signal) => ({

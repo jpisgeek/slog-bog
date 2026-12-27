@@ -22,6 +22,7 @@ import {
   HOST_WORK_SLOTS,
   RESTART_GATE,
   RESTART_MARKER_KEY,
+  restartFacts,
   unwrapHostWork,
   UPDATE_FUNCTIONS,
   withHostWork,
@@ -267,6 +268,7 @@ Deno.test("a restart check requires one readable signal", () => {
     Error,
     "restart-signal-unknown",
   );
+  assertThrows(() => restartFacts(signals), Error, "restart-signal-unknown");
   assertEquals(anyRestartPending({ ...signals, windowsUpdate: false }), false);
   assertEquals(anyRestartPending({ ...signals, windowsUpdate: true }), true);
 });

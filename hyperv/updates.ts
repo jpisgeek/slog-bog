@@ -11,6 +11,7 @@ import {
   noneReadable,
   PsBootOrder,
   PsHostState,
+  restartDetails,
   restartFacts,
   RestartFields,
   TargetDigest,
@@ -900,7 +901,10 @@ export async function updatesInstall(
     (result.overallCode !== 2 || result.overallHresult == null ||
       result.overallHresult < 0);
   const summary = summariseInstall(result.items);
-  const facts = restartFacts(reply.host.restartPending);
+  const signals = reply.host.restartPending;
+  const facts = noneReadable(signals)
+    ? { ...restartDetails(signals), restartPending: false }
+    : restartFacts(signals);
   const record = UpdateInstallSchema.parse({
     targetDigest: await targetDigest(g),
     installedAt: new Date().toISOString(),
@@ -958,7 +962,10 @@ export async function updatesInstall(
         "each update's outcome. " + SCAN_AGAIN,
     );
   }
-  if (noneReadable(reply.host.restartPending)) {
+  if (summary.failed.length || summary.installedWithErrors.length) {
+    throw new Error("updatesInstall: update-item-failed. " + SCAN_AGAIN);
+  }
+  if (noneReadable(signals)) {
     throw new Error("updatesInstall: restart-signal-unknown. " + SCAN_AGAIN);
   }
   ctx.logger.info(

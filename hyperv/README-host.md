@@ -134,8 +134,9 @@ real host can verify the named semaphore and mutex.
 **Network adapters.** `discover` records up to 128 adapters per VM, more than
 Hyper-V allows; a VM reported with more would fail the whole discovery. Each
 entry has a MAC address, switch name and the IPv4 addresses Hyper-V reports,
-excluding link-local addresses. It also records `macAddressSpoofing`, `vlanMode`
-and the access VLAN ID (`vlanId`, otherwise null). VLAN settings are read-only.
+excluding link-local addresses (`null` if unavailable, `[]` if none). It also
+records `macAddressSpoofing`, `vlanMode` and the access VLAN ID (`vlanId`,
+otherwise null). VLAN settings are read-only.
 
 **discover** also records each VM's `id` and `diskPaths` (the files its drives
 are attached to now; on a checkpointed VM these are the `.avhdx` files), and the

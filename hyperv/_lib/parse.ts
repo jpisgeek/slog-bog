@@ -211,7 +211,7 @@ export function dotNetDate(v: unknown): string | null {
   // neither form before this is reached, so a null from here means the value
   // was structurally a date and still unrepresentable -- not that the host
   // sent something else entirely.
-  if (ISO_DATE.test(v)) {
+  if (isRealInstant(v)) {
     const d = new Date(v);
     if (!Number.isNaN(d.getTime())) return d.toISOString();
   }

@@ -224,9 +224,9 @@ export const INSTALL_STATES: Row[] = [
       rebootRequired: false,
       restartPending: false,
       error: null,
-      throws: false,
+      throws: true,
       clean: false,
-      text: "0 installed",
+      text: "update-item-failed",
     },
   },
   {
