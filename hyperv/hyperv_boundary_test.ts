@@ -1896,8 +1896,9 @@ Deno.test("SSH restart signals retain null and require a readable signal", async
         signal: "windowsUpdate",
         reason: "registry key unreadable",
       }]);
+      // Both records keep an unread registry signal unknown, never false.
+      assertEquals(saved.restartPending, null);
       if (method === "updatesInstall") {
-        assertEquals(saved.restartPending, null);
         signals[0].componentServicing = true;
         const pending: unknown[] = [];
         await assertRejects(

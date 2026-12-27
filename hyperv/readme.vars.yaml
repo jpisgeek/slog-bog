@@ -161,7 +161,8 @@ security: |
   Design decision, 2026-12-26: `restartPending` is true when at least one
   readable restart signal is set. `restartSignalsUnread` lists unread signals.
   Only `updatesScan` can continue with an unreadable registry signal.
-  It records null for that signal and stops if all signals are unreadable.
+  It records null for that signal, and null `restartPending` when no read signal
+  is set, and stops if all signals are unreadable.
 
   **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
   identity ssh selects — an agent identity, or an identity file your own ssh
@@ -433,7 +434,8 @@ typeCaveats:
     Only `updateAgent` may be unread over SSH during `updatesInstall`,
     `restartHost` or `waitHost`. An unreadable registry signal stops these
     methods with `restart-signal-unknown`. `updatesScan` records the signal
-    as null and stops only if no signal is readable.
+    as null (and `restartPending` as null when no read signal is set) and
+    stops only if no signal is readable.
 
     After a lost connection, these methods keep running on the host until they
     end or reach their own timeout: updatesInstall, provisionWindows, waitReady,
@@ -958,7 +960,8 @@ typeCaveats:
     Only `updateAgent` may be unread over SSH during `updatesInstall`,
     `restartHost` or `waitHost`. An unreadable registry signal stops these
     methods with `restart-signal-unknown`. `updatesScan` records the signal
-    as null and stops only if no signal is readable.
+    as null (and `restartPending` as null when no read signal is set) and
+    stops only if no signal is readable.
 
     **What `waitHost` can and cannot tell you.** `waitHost` says that the host
     booted after `sinceBootTime`, that the boot time stayed the same for

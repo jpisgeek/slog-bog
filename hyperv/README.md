@@ -194,7 +194,8 @@ once; run discover first.
 Design decision, 2026-12-26: `restartPending` is true when at least one readable
 restart signal is set. `restartSignalsUnread` lists unread signals. Only
 `updatesScan` can continue with an unreadable registry signal. It records null
-for that signal and stops if all signals are unreadable.
+for that signal, and null `restartPending` when no read signal is set, and stops
+if all signals are unreadable.
 
 **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
 identity ssh selects — an agent identity, or an identity file your own ssh

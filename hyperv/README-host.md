@@ -75,8 +75,9 @@ No arguments.
 
 Only `updateAgent` may be unread over SSH during `updatesInstall`, `restartHost`
 or `waitHost`. An unreadable registry signal stops these methods with
-`restart-signal-unknown`. `updatesScan` records the signal as null and stops
-only if no signal is readable.
+`restart-signal-unknown`. `updatesScan` records the signal as null (and
+`restartPending` as null when no read signal is set) and stops only if no signal
+is readable.
 
 **What `waitHost` can and cannot tell you.** `waitHost` says that the host
 booted after `sinceBootTime`, that the boot time stayed the same for

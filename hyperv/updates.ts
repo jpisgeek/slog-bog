@@ -3,6 +3,7 @@
  */
 import { z } from "npm:zod@4";
 import {
+  anyRestartPending,
   blockingVms,
   BootOrderVerdict,
   HistoricalRestartFields,
@@ -176,7 +177,13 @@ export function shapeScanRecord(
     scannedAt,
     osBuild: scan.host.osBuild,
     lastBootTime: scan.host.lastBootTime,
-    ...restartFacts(scan.host.restartPending),
+    ...restartDetails(scan.host.restartPending),
+    // An unread registry signal could change the answer: unknown, not false.
+    restartPending: anyRestartPending(scan.host.restartPending)
+      ? true
+      : registryUnread(scan.host.restartPending)
+      ? null
+      : false,
     pendingCount: updates.length,
     updates,
     approvable: updates.map((u) => ({
@@ -220,7 +227,10 @@ export const HistoricalUpdateScan = z.object({
     vmsNotOff: z.array(SafeName),
   }).strict(),
 }).strict();
-export const UpdateScanSchema = HistoricalUpdateScan.safeExtend(RestartFields);
+export const UpdateScanSchema = HistoricalUpdateScan.safeExtend({
+  ...RestartFields,
+  restartPending: RestartFields.restartPending.nullable(),
+});
 
 export async function updatesScan(
   input: z.infer<typeof UpdatesScanArgsSchema>,
