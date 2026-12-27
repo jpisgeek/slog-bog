@@ -113,9 +113,11 @@ definition is its own Swamp instance with its own lock, so a long
   the dangerous pair: long VM and image work (create, provision, delete,
   checkpoints, image build, disk delete, `resizeDisk`, `attachIso` and all
   remote steps of `uploadImage`) holds a slot in a host-wide count, and
-  `restartHost` refuses (`vm-work-running`) while a slot is taken. Work started
-  during a restart refuses with `host-restart-running`; more than 64 parallel
-  jobs refuse with `host-work-full`.
+  `restartHost` refuses (`vm-work-running`) while a slot is taken. During scp,
+  an unexpired upload marker blocks restart even between remote steps. See the
+  host page for recovery. Work started during a restart refuses with
+  `host-restart-running`; more than 64 parallel jobs refuse with
+  `host-work-full`.
 
 **Authentication is public-key only, and left to ssh.** Load an identity the
 target authorizes before running anything here — from an agent, or from your own
@@ -182,10 +184,13 @@ it is listed as an operator decision below rather than a guarantee. Use vault
 expressions for the Windows setup and PowerShell Direct passwords. These methods
 carry sensitive inputs over SSH stdin using a fixed launcher.
 
-**What is written.** Inventory and lifecycle records include capacity, state,
-checkpoint metadata, and virtual disk paths. `discover` stores adapter MAC
-addresses and IPv4 addresses. `consoleThumbnail` stores a picture of the VM
-console for seven days. It can show secrets on the screen.
+**What is written.** `uploadImage` records the destination path, byte count,
+SHA-256, elapsed time and upload time. Its temporary registry marker stores only
+a version, random ID and expiry. `restartHost` records expired upload IDs.
+Inventory and lifecycle records include capacity, state, checkpoint metadata,
+and virtual disk paths. `discover` stores adapter MAC addresses and IPv4
+addresses. `consoleThumbnail` stores a picture of the VM console for seven days.
+It can show secrets on the screen.
 
 PowerShell Direct stores the supplied script's exit status, and its bounded
 output only when `storeOutput` is set. Stored output can hold secrets or

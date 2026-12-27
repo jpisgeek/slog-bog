@@ -510,8 +510,37 @@ export const RestartPreflight = z.object({
   installRunning: z.boolean(),
 }).strict();
 
+const UploadMarkers = String.raw`
+function Get-ExpiredUploads {
+  $running = $null
+  try {
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\swamp-hyperv-uploads')
+    if (-not $key) {
+      if (Test-Present 'HKLM:\SOFTWARE\swamp-hyperv-uploads') { throw 'hyperv-upload:marker-unreadable' }
+      return
+    }
+    try {
+      foreach ($id in $key.GetValueNames()) {
+        if (-not [regex]::IsMatch($id, '\A[0-9a-f]{32}\z')) { throw 'hyperv-upload:marker-unreadable' }
+        $value = $key.GetValue($id, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($value -isnot [string] -or -not $key.GetValueKind($id).Equals([Microsoft.Win32.RegistryValueKind]::String)) { throw 'hyperv-upload:marker-unreadable' }
+        $prefix = '1:' + $id + ':'
+        if (-not $value.StartsWith($prefix, [StringComparison]::Ordinal)) { throw 'hyperv-upload:marker-unreadable' }
+        $end = [DateTime]::ParseExact($value.Substring($prefix.Length), 'o', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+        if (-not $end.Kind.Equals([DateTimeKind]::Utc)) { throw 'hyperv-upload:marker-unreadable' }
+        if ($end -gt [DateTime]::UtcNow) { $running = $id } else { $id }
+      }
+    } finally { $key.Dispose() }
+  } catch { throw 'hyperv-upload:marker-unreadable' }
+  if ($running) { throw ('hyperv-upload:running:' + $running) }
+}
+`;
+const ExpiredUploads = z.array(z.string().length(32).regex(/^[a-f0-9]+$/));
+
 /** Read-only script for the restartHost preflight. */
-export const RestartPreflightScript = UPDATE_FUNCTIONS + String.raw`
+export const RestartPreflightScript = UPDATE_FUNCTIONS + UploadMarkers +
+  String.raw`
+$null = @(Get-ExpiredUploads)
 [ordered]@{
   host = Get-HostState
   bootOrder = Get-BootOrder
@@ -528,13 +557,15 @@ export const RestartPreflightScript = UPDATE_FUNCTIONS + String.raw`
  * after it has started to stop VMs does not throw: it replies with the
  * failure and the VMs that are now off, so the record can name them.
  */
-export const RestartScript = UPDATE_FUNCTIONS + RESTART_GATE + String.raw`
+export const RestartScript = UPDATE_FUNCTIONS + UploadMarkers + RESTART_GATE +
+  String.raw`
 # Hold the install lock until the restart is requested: no install starts.
 $installLock = Enter-InstallLock
 # Hold the restart gate too, so no VM or image work starts, and refuse while
 # one runs (a disk copy or a delete must not meet a restart).
 $restartGate = Enter-RestartGate
 if (Test-HostWorkRunning) { throw "hyperv-updates:vm-work-running" }
+$expiredUploads = @(Get-ExpiredUploads)
 # A restart already requested in this boot: refuse, and leave its marker.
 Assert-RestartSignal (Get-HostState)
 if (Test-Present ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
@@ -609,6 +640,7 @@ try {
   $reply = [ordered]@{ restartIssued = $false; failure = $failure; vmsStopped = @($off); vmStateKnown = $stateKnown; markerRemains = $markerRemains }
 }
 if ($null -eq $reply) { $reply = [ordered]@{ restartIssued = $true; lastBootTime = $before; vmsStopped = $stopped } }
+$reply.expiredUploadMarkers = $expiredUploads
 $reply | ConvertTo-Json -Compress
 `;
 
@@ -616,11 +648,13 @@ $reply | ConvertTo-Json -Compress
 export const RestartReply = z.discriminatedUnion("restartIssued", [
   z.object({
     restartIssued: z.literal(true),
+    expiredUploadMarkers: ExpiredUploads.optional(),
     lastBootTime: RealInstant,
     vmsStopped: z.array(SafeName).max(32),
   }).strict(),
   z.object({
     restartIssued: z.literal(false),
+    expiredUploadMarkers: ExpiredUploads.optional(),
     // Must be present and a string. A known refusal is kept; any other
     // present string (a new marker) becomes "unclassified", so the record
     // is still written. A missing or non-string failure is refused.
@@ -646,6 +680,7 @@ export const HistoricalHostRestart = z.object({
   ...HistoricalRestartFields,
   requestedAt: z.string(),
   restartIssued: z.boolean(),
+  expiredUploadMarkers: ExpiredUploads.optional(),
   vmStateKnown: z.boolean(),
   // True only after a failure whose restart marker could not be removed:
   // installs then refuse (restart-requested) until the next boot.
@@ -790,6 +825,7 @@ export async function restartHost(
       ...restartFacts(pre.host.restartPending),
       requestedAt: new Date().toISOString(),
       restartIssued: reply.restartIssued,
+      expiredUploadMarkers: reply.expiredUploadMarkers ?? [],
       vmStateKnown: reply.restartIssued ? true : reply.vmStateKnown,
       markerRemains: reply.restartIssued ? false : reply.markerRemains,
       failure: reply.restartIssued ? null : reply.failure,

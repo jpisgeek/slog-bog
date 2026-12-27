@@ -1,4 +1,3 @@
-import { fakeHolder } from "./test_source.ts";
 import {
   assert,
   assertEquals,
@@ -99,31 +98,9 @@ async function exercise(
   const records: unknown[] = [];
   const controller = new AbortController();
   const silent = () => {};
-  let held = false, closed = false;
-  const disconnect = Promise.withResolvers<
-    { success: boolean; code: number }
-  >();
   class FakeCommand {
     constructor(public cmd: string, public options: Deno.CommandOptions) {}
     spawn() {
-      if (this.cmd === "ssh" && !closed && !held) {
-        assertEquals(calls, []);
-        held = true;
-        const code = typeof replies[0] === "number"
-          ? Number(replies.shift())
-          : 1;
-        const holder = fakeHolder(code, () => {
-          held = false;
-          closed = true;
-        });
-        return {
-          ...holder,
-          stderr: new Blob([code === 0 ? String(replies.shift()) : ""])
-            .stream(),
-          status: Promise.race([holder.status, disconnect.promise]),
-        };
-      }
-      assert(held);
       calls.push(this.cmd);
       const reply = replies.shift();
       if (reply === reserved && replies[0] === "after reservation") {
@@ -134,19 +111,6 @@ async function exercise(
         this.cmd === "scp" &&
         (reply === "cancel" || reply === "cancel during transfer")
       ) controller.abort();
-      if (reply === "holder lost") {
-        const signal = this.options.signal!;
-        disconnect.resolve({ success: false, code: 1 });
-        return {
-          status: new Promise((resolve) =>
-            signal.addEventListener(
-              "abort",
-              () => resolve({ success: false }),
-              { once: true },
-            )
-          ),
-        };
-      }
       if (reply === "timeout") {
         deadline.abort(new DOMException("timeout", "TimeoutError"));
       }
@@ -202,9 +166,7 @@ async function exercise(
           error.message,
           gone ? "partial gone" : "partial not confirmed gone",
         );
-        if (failure !== "upload holder lost") {
-          assertStringIncludes(scripts.at(-1)!, "Remove-Item -LiteralPath");
-        }
+        assertStringIncludes(scripts.at(-1)!, "Remove-Item -LiteralPath");
       }
     } else {
       await run();
@@ -219,7 +181,7 @@ async function exercise(
       });
     }
     assertEquals(replies, []);
-    if (calls.length || failure?.startsWith("host-")) assert(closed);
+
     return { calls, scripts };
   } finally {
     AbortSignal.timeout = timeout;
@@ -349,27 +311,36 @@ Deno.test("the scp command has a documented quality exception", async () => {
       .test(source),
   );
 });
-Deno.test("holder refuses before reservation or scp", async () => {
+
+Deno.test("two reservations use distinct markers and finish or clean only their own", async () => {
+  const ids = new Set<string>();
   for (
-    const [message, code] of [
-      ["Permission denied", "permission-denied"],
-      ["Host key verification failed", "host-key-refused"],
-      ["Connection refused", "connection-failed"],
-      ["unknown", "upload holder failed"],
+    const result of [
+      await exercise([reserved, {}, { done: true }]),
+      await exercise(
+        [reserved, "failed", { gone: true, inPlace: false }],
+        "scp failed",
+      ),
     ]
   ) {
-    assertEquals((await exercise([0, message], code)).calls, []);
+    assertEquals(result.calls, ["ssh", "scp", "ssh"]);
+    const [reserve, end] = result.scripts.map((s) => JSON.parse(s));
+    assert(reserve.script.includes("$key.SetValue($Data.markerId"));
+    assert(
+      reserve.script.includes(
+        "[DateTime]::UtcNow.AddSeconds([int]$Data.timeoutSec + 120)",
+      ),
+    );
+    assertEquals(reserve.data.timeoutSec, 1800);
+    assertEquals(end.data.markerId, reserve.data.markerId);
+    ids.add(end.data.markerId);
+    const remove = end.script.indexOf(
+      "$key.DeleteValue($Data.markerId, $false)",
+    );
+    assert(
+      remove > 0 &&
+        remove > end.script.indexOf("[IO.File]::Move($partial, $dest)"),
+    );
   }
-  assertEquals((await exercise([2], "host-work-full")).calls, []);
-  assertEquals((await exercise([3], "host-restart-running")).calls, []);
-});
-
-Deno.test("loss of the holder aborts scp and prevents unguarded remote work", async () => {
-  const result = await exercise(
-    [reserved, "holder lost"],
-    "upload holder lost",
-    "abc",
-    false,
-  );
-  assertEquals(result.calls, ["ssh", "scp"]);
+  assertEquals(ids.size, 2);
 });

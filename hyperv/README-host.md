@@ -64,7 +64,7 @@ No arguments.
 | resource      | lifetime | fields                                                                                                                                                                                                                                                                                                                                         | description                                                                                     |
 | ------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `gpu`         | infinite | `partitionable`, `hostDevices`, `adapters`, `vmDevices`                                                                                                                                                                                                                                                                                        | Host GPU partitions, VM adapters and assignable devices.                                        |
-| `hostRestart` | infinite | `targetDigest`, `restartPending`, `restartPendingDetail`, `restartSignalsUnread`, `requestedAt`, `restartIssued`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                                                  | A requested host restart: boot time before, boot order verdict, VMs stopped.                    |
+| `hostRestart` | infinite | `targetDigest`, `restartPending`, `restartPendingDetail`, `restartSignalsUnread`, `requestedAt`, `restartIssued`, `expiredUploadMarkers`, `vmStateKnown`, `markerRemains`, `failure`, `lastBootTimeBefore`, `bootOrder`, `vmsStopped`                                                                                                          | A requested host restart: boot time before, boot order verdict, VMs stopped.                    |
 | `hostBoot`    | infinite | `targetDigest`, `restartPending`, `restartPendingDetail`, `restartSignalsUnread`, `checkedAt`, `sinceBootTime`, `lastBootTime`, `bootsSeen`, `osBuild`, `stableSec`                                                                                                                                                                            | Proof of a stable boot after a restart, from waitHost.                                          |
 | `vmHost`      | infinite | `name`, `logicalProcessorCount`, `memoryCapacityBytes`, `freeMemoryBytes`, `virtualMachinePath`, `vmVolumeFreeBytes`, `vmCount`, `switchCount`                                                                                                                                                                                                 | The Hyper-V host itself: capacity and where it keeps VMs.                                       |
 | `vmSwitch`    | infinite | `name`, `switchType`                                                                                                                                                                                                                                                                                                                           | One record per virtual switch, with its type resolved from the numeric form PowerShell returns. |
@@ -79,6 +79,25 @@ only if they cannot read any signal.
 Each `gpuState` list is null if this Windows version lacks its command. An empty
 list means the command is available and there are no entries. If a command
 fails, the read stops with `gpu-read-failed`.
+
+**Upload markers.** Each reservation writes one string value under
+`HKLM:\SOFTWARE\swamp-hyperv-uploads`. Its name is a random 32-digit hex ID. It
+contains only version 1, that ID and the host UTC time at reservation plus
+`timeoutSec` plus 120 seconds. Finish and failure cleanup remove only that
+value. A lost session can leave it behind. `restartHost` checks before work and
+again under the restart gate. It refuses with `upload-running:<id>` until
+expiry. It ignores expired values and lists their IDs in `expiredUploadMarkers`
+in the restart record. A readable stale marker can expire on its own. An
+unreadable or invalid marker blocks restart with `upload-marker-unreadable`
+regardless of age. **Remove a value only after you confirm no upload runs.**
+Inspect the key in Registry Editor. Delete only the stale or unreadable value by
+name. Keep the key and all other values. In elevated PowerShell, use its exact
+value name in place of `<id>`.
+
+```powershell
+$key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\swamp-hyperv-uploads', $true)
+try { $key.DeleteValue('<id>') } finally { $key.Dispose() }
+```
 
 **restartHost and other instances.** `restartHost` takes a host-wide gate and
 refuses (`vm-work-running`), with nothing changed, while VM or image work from

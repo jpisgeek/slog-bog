@@ -17,13 +17,10 @@ import {
 } from "./_lib/text.ts";
 import type { Ctx } from "./_lib/transport.ts";
 import {
-  classifyRemote,
-  encodeCommand,
   GlobalArgsSchema,
   runPowerShell,
   scpArgs,
   SSH_ARGUMENTS_UPGRADE,
-  sshArgs,
 } from "./_lib/transport.ts";
 import { hostAnswersChecks, logged } from "./_lib/records.ts";
 import { withHostWork } from "./_lib/host_state.ts";
@@ -282,14 +279,14 @@ try {
     [IO.File]::Move($temp, $output)
   }
   $complete = $true
-  if ($backup -and [IO.File]::Exists($output)) { [IO.File]::Delete($backup) }
+  if ($backup -and [IO.File]::Exists($output)) { try { [IO.File]::Delete($backup) } catch { <# keep the backup #> } }
 } catch {
   if ($backup -and -not [IO.File]::Exists($output) -and [IO.File]::Exists($backup)) {
-    [IO.File]::Move($backup, $output)
+    try { [IO.File]::Move($backup, $output) } catch { throw 'win-image-stage:restore-image' }
   }
   throw ('win-image-stage:' + $stage)
 } finally {
-  if ($created -and -not $complete -and [IO.File]::Exists($output)) { [IO.File]::Delete($temp) }
+  if ($created -and -not $complete -and ($null -eq $backup -or [IO.File]::Exists($output))) { [IO.File]::Delete($temp) }
 }
 $record | ConvertTo-Json -Compress
 `,
@@ -371,6 +368,13 @@ foreach ($vm in @(Get-VM -ErrorAction Stop)) {
 }
 `;
 
+const RemoveUploadMarker = String.raw`
+$key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\swamp-hyperv-uploads', $true)
+if ($key) {
+  try { $key.DeleteValue($Data.markerId, $false) } finally { $key.Dispose() }
+}
+`;
+
 const ReserveUpload = UploadFolder + UploadChecks + String.raw`
 if (Test-Present $partial) { throw 'hyperv-upload:partial-exists' }
 $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($folder))
@@ -383,7 +387,20 @@ catch {
   throw 'hyperv-upload:partial-create-failed'
 }
 $file.Dispose()
-@{ fileId = Get-FileIdentity $partial } | ConvertTo-Json -Compress
+$fileId = Get-FileIdentity $partial
+try {
+  $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\swamp-hyperv-uploads')
+  try {
+    $end = [DateTime]::UtcNow.AddSeconds([int]$Data.timeoutSec + 120).ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    $key.SetValue($Data.markerId, ('1:' + $Data.markerId + ':' + $end), [Microsoft.Win32.RegistryValueKind]::String)
+  } finally { $key.Dispose() }
+} catch {
+  $item = Get-Item -LiteralPath $partial -Force
+  if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+      (Test-SameText (Get-FileIdentity $partial) $fileId)) { [IO.File]::Delete($partial) }
+  throw
+}
+@{ fileId = $fileId } | ConvertTo-Json -Compress
 `;
 
 const CheckPartial = String.raw`
@@ -397,10 +414,11 @@ $hash = Get-FileHash -LiteralPath $partial -Algorithm SHA256
 if (-not $item.Length.Equals([long]$Data.sizeBytes) -or -not (Test-SameName $hash.Hash $Data.sha256)) { throw 'hyperv-upload:hash-mismatch' }
 try { [IO.File]::Move($partial, $dest) }
 catch { throw 'hyperv-upload:rename-failed' }
+` + RemoveUploadMarker + String.raw`
 @{ done = $true } | ConvertTo-Json -Compress
 `;
 
-const CleanUpload = UploadFolder + String.raw`
+const CleanUpload = RemoveUploadMarker + UploadFolder + String.raw`
 try {
   if (Test-Present $partial) {
 ` + CheckPartial + String.raw`
@@ -423,7 +441,6 @@ if ($Data.finishing -and $gone -and (Test-Present $dest)) {
 
 function checkUpload(signal: AbortSignal) {
   if (signal.aborted) {
-    if (signal.reason === "holder") throw new Error("upload holder lost");
     throw new Error(
       signal.reason instanceof DOMException &&
         signal.reason.name === "TimeoutError"
@@ -458,90 +475,6 @@ async function localImage(path: string, signal: AbortSignal) {
   }
 }
 
-// A normal disconnect gives ReadToEnd EOF and runs Exit-HostWork. If
-// Windows kills PowerShell first, the slot stays taken until the last
-// handle closes. Other work then ends before restartHost can proceed.
-export const HoldUpload = `$ErrorActionPreference = 'Stop'
-$out = [Console]::OpenStandardOutput()
-try {
-` + withHostWork(`$out.WriteByte(1)
-$out.Flush()
-$null = [Console]::In.ReadToEnd()`) + `
-} catch {
-  if ($_.Exception.Message.Equals('hyperv-host:work-full')) { $out.WriteByte(2) }
-  elseif ($_.Exception.Message.Equals('hyperv-host:restart-running')) { $out.WriteByte(3) }
-  exit 1
-}`;
-
-async function withUploadSlot(
-  g: z.infer<typeof GlobalArgsSchema>,
-  cancel: AbortSignal,
-  transfer: (signal: AbortSignal, lost: AbortSignal) => Promise<void>,
-) {
-  checkUpload(cancel);
-  const lost = new AbortController();
-  const signal = AbortSignal.any([cancel, lost.signal]);
-  // swamp-quality-ignore deno-command: fixed encoded holder over the same pinned SSH connection options
-  const child = new Deno.Command("ssh", {
-    args: sshArgs(g, encodeCommand(HoldUpload)),
-    stdin: "piped",
-    stdout: "piped",
-    stderr: "piped",
-  }).spawn();
-  // Drain stderr throughout the transfer. Keep only a bounded prefix for classification.
-  let diagnostic = "";
-  const drained = child.stderr.pipeThrough(new TextDecoderStream()).pipeTo(
-    new WritableStream<string>({
-      write(chunk) {
-        diagnostic += chunk.slice(0, 8192 - diagnostic.length);
-      },
-    }),
-  ).catch(() => {});
-  const ended = child.status.then(() => lost.abort("holder"));
-  const reader = child.stdout.getReader();
-  const stopWaiting = () => {
-    void reader.cancel().catch(() => {});
-  };
-  cancel.addEventListener("abort", stopWaiting, { once: true });
-  try {
-    const { value } = await reader.read().catch(() => ({ value: undefined }));
-    cancel.removeEventListener("abort", stopWaiting);
-    checkUpload(cancel);
-    if (value?.length === 1 && value[0] === 2) {
-      throw new Error("host-work-full");
-    }
-    if (value?.length === 1 && value[0] === 3) {
-      throw new Error("host-restart-running");
-    }
-    if (value?.length === 1 && value[0] === 1 && !lost.signal.aborted) {
-      await transfer(signal, lost.signal);
-      checkUpload(lost.signal);
-      return;
-    }
-  } finally {
-    cancel.removeEventListener("abort", stopWaiting);
-    const timer = setTimeout(() => {
-      try {
-        child.kill();
-      } catch { /* already ended */ }
-    }, 5000);
-    try {
-      await child.stdin.close().catch(() => {});
-      await ended;
-      await reader.cancel().catch(() => {});
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  await drained;
-  const code = classifyRemote(diagnostic);
-  throw new Error(
-    code === "unclassified" || code === "no-stderr"
-      ? "upload holder failed"
-      : code,
-  );
-}
-
 export async function uploadImage(
   input: z.infer<typeof UploadImageArgsSchema>,
   ctx: Ctx,
@@ -559,77 +492,80 @@ export async function uploadImage(
   ]);
   const local = await localImage(localPath, signal);
   if (local.sha256 !== sha256) throw new Error("local image hash mismatch");
-  const data = { destPath, ...local };
-  await withUploadSlot(g, signal, async (active, lost) => {
-    const call = async (
-      script: string,
-      fields: Record<string, unknown>,
-      cancel = active,
-    ) => {
-      try {
-        return oneEnvelope(
-          await runPowerShell(g, "", cancel, { script, data: fields }),
-          "uploadImage",
-        );
-      } catch (error) {
-        checkUpload(cancel);
-        throw error;
-      }
-    };
-    const { fileId } = parseRow(
-      z.object({ fileId: z.string().regex(/^[A-F0-9]{48}$/) }).strict(),
-      await call(ReserveUpload, data),
-      "upload reservation",
-    );
-    let finishing = false;
+  checkUpload(signal);
+  const markerId = crypto.randomUUID().replaceAll("-", "");
+  const data = { destPath, ...local, markerId, timeoutSec };
+  const call = async (
+    script: string,
+    fields: Record<string, unknown>,
+    cancel = signal,
+  ) => {
     try {
-      let success = false;
-      try {
-        active.throwIfAborted();
-        // swamp-quality-ignore deno-command: scp transfers the image over SFTP with fixed options from scpArgs and no shell
-        const child = new Deno.Command("scp", {
-          args: scpArgs(g, localPath, destPath),
-          signal: active,
-          stdin: "null",
-          stdout: "null",
-          stderr: "null",
-        }).spawn();
-        success = (await child.status).success;
-      } catch {
-        success = false;
-      }
-      checkUpload(active);
-      if (!success) throw new Error("upload scp failed");
-      finishing = true;
-      parseRow(
-        z.object({ done: z.literal(true) }).strict(),
-        await call(FinishUpload, { ...data, fileId }),
-        "upload result",
+      return oneEnvelope(
+        await runPowerShell(g, "", cancel, {
+          script: withHostWork(script),
+          data: fields,
+        }),
+        "uploadImage",
       );
     } catch (error) {
-      let cleanup;
-      try {
-        checkUpload(lost);
-        cleanup = parseRow(
-          z.object({ gone: z.boolean(), inPlace: z.boolean() }).strict(),
-          await call(
-            CleanUpload,
-            { destPath, fileId, finishing },
-            AbortSignal.any([lost, AbortSignal.timeout(30000)]),
-          ),
-          "upload cleanup",
-        );
-      } catch { /* A failed cleanup check cannot confirm removal. */ }
-      if (!finishing || !cleanup?.gone || !cleanup.inPlace) {
-        const reason = error instanceof Error ? error.message : "upload failed";
-        const partial = cleanup?.gone ? "gone" : "not confirmed gone";
-        const destination = finishing ? "; destination not confirmed" : "";
-        throw new Error(`${reason}; partial ${partial}${destination}`);
-      }
+      checkUpload(cancel);
+      throw error;
     }
-  });
+  };
+  const { fileId } = parseRow(
+    z.object({ fileId: z.string().regex(/^[A-F0-9]{48}$/) }).strict(),
+    await call(ReserveUpload, data),
+    "upload reservation",
+  );
+  let finishing = false;
+  try {
+    let success = false;
+    try {
+      signal.throwIfAborted();
+      // swamp-quality-ignore deno-command: scp transfers the image over SFTP with fixed options from scpArgs and no shell
+      const child = new Deno.Command("scp", {
+        args: scpArgs(g, localPath, destPath),
+        signal,
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).spawn();
+      success = (await child.status).success;
+    } catch {
+      success = false;
+    }
+    checkUpload(signal);
+    if (!success) throw new Error("upload scp failed");
+    finishing = true;
+    parseRow(
+      z.object({ done: z.literal(true) }).strict(),
+      await call(FinishUpload, { ...data, fileId }),
+      "upload result",
+    );
+  } catch (error) {
+    let cleanup;
+    try {
+      cleanup = parseRow(
+        z.object({ gone: z.boolean(), inPlace: z.boolean() }).strict(),
+        await call(
+          CleanUpload,
+          { destPath, fileId, finishing, markerId },
+          AbortSignal.timeout(30000),
+        ),
+        "upload cleanup",
+      );
+    } catch { /* A failed cleanup check cannot confirm removal. */ }
+    if (!finishing || !cleanup?.gone || !cleanup.inPlace) {
+      const reason = error instanceof Error ? error.message : "upload failed";
+      const partial = cleanup?.gone ? "gone" : "not confirmed gone";
+      const destination = finishing ? "; destination not confirmed" : "";
+      throw new Error(`${reason}; partial ${partial}${destination}`);
+    }
+  }
   const record = UploadSchema.parse({
-    ...data,
+    destPath,
+    ...local,
     elapsedMs: Math.round(performance.now() - start),
     uploadedAt: new Date().toISOString(),
   });

@@ -495,6 +495,7 @@ export const FIXED_REFUSALS = [
   "ISO is not a file",
   "disk is not a file",
   "image check failed",
+  "win-image-stage:restore-image",
   "upload path is not a folder",
   "ISO hash mismatch",
   "ISO outside VirtualMachinePath",
@@ -596,7 +597,7 @@ export function refusalCode(text: string): string {
  */
 export function classifyRemote(stderr: string): string {
   const stage = stderr.match(
-    /win-image-stage:(mount-iso|resolve-media|select-edition|prepare-output|create-vhd|mount-vhd|partition-vhd|apply-image|install-boot-files|record-image|verify-image|publish-image)\b/,
+    /win-image-stage:(mount-iso|resolve-media|select-edition|prepare-output|create-vhd|mount-vhd|partition-vhd|apply-image|install-boot-files|record-image|verify-image|publish-image|restore-image)\b/,
   );
   if (stage) return "win-image-" + stage[1];
   // Every refusal in the delete script names its guard with this marker, so
@@ -616,6 +617,11 @@ export function classifyRemote(stderr: string): string {
     new RegExp(`hyperv-host:(${HOST_REFUSALS.join("|")})\\b`),
   );
   if (work) return "host-" + work[1];
+  const running = stderr.match(/hyperv-upload:running:([a-f0-9]{32})\b/);
+  if (running) return "upload-running:" + running[1];
+  if (stderr.includes("hyperv-upload:marker-unreadable")) {
+    return "upload-marker-unreadable";
+  }
   const upload = stderr.match(
     new RegExp(String.raw`hyperv-upload:(${UPLOAD_REFUSALS.join("|")})\b`),
   );

@@ -1,4 +1,3 @@
-import { fakeHolder } from "./test_source.ts";
 /**
  * Exercise both sides of the restart guard through the real handlers.
  * hyperv_host_work_test.ts checks the guard bodies as text.
@@ -168,14 +167,10 @@ async function refuse(c: Case, marker: string, reason: string) {
   const before = c.before ?? [];
   const failure = before.length + (c.uploadStep ? 1 : 0);
   const finish = c.uploadStep === "FinishUpload";
-  let holder = false;
+
   class FakeCommand {
     constructor(private cmd: string) {}
     spawn() {
-      if (c.uploadStep && !holder) {
-        holder = true;
-        return fakeHolder();
-      }
       const index = calls.push(this.cmd) - 1;
       const failed = this.cmd === "scp"
         ? !finish
@@ -251,10 +246,10 @@ async function refuse(c: Case, marker: string, reason: string) {
       const cleanup = scripts[calls.length - 1];
       assert(cleanup.includes("Remove-Item -LiteralPath $partial"));
       assert(
-        !cleanup.startsWith(WORK_START),
+        cleanup.startsWith(WORK_START),
       );
       if (finish) {
-        assert(!scripts[failure].startsWith(WORK_START));
+        assert(scripts[failure].startsWith(WORK_START));
         assert(scripts[failure].includes("[IO.File]::Move($partial, $dest)"));
       }
     } else {
@@ -348,4 +343,37 @@ for (const c of work) {
         : "";
     assert(script.startsWith(prefix + WORK_START));
   });
+}
+
+for (const preflight of [true, false]) {
+  for (const code of ["running:" + "a".repeat(32), "marker-unreadable"]) {
+    Deno.test(
+      "restartHost refuses upload-" + code +
+        (preflight ? " in preflight" : " under gate"),
+      async () => {
+        const { script } = await refuse(
+          {
+            method: "restartHost",
+            args: { shutdownVms: [] },
+            before: preflight ? [] : [{
+              host: HOST_STATE("2026-12-23T10:00:00.0000000Z"),
+              bootOrder: BOOT_ORDER,
+              vms: [],
+              installRunning: false,
+            }],
+          },
+          "hyperv-upload:" + code,
+          "upload-" + code,
+        );
+        assert(script.includes("foreach ($id in $key.GetValueNames())"));
+        assert(script.includes("if ($end -gt [DateTime]::UtcNow)"));
+        const read = script.indexOf("@(Get-ExpiredUploads)");
+        assert(read > 0);
+        if (!preflight) {
+          assert(read > script.indexOf("if (Test-HostWorkRunning)"));
+          assert(read < script.indexOf("Stop-VM"));
+        }
+      },
+    );
+  }
 }

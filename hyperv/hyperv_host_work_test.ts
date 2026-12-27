@@ -74,13 +74,12 @@ Deno.test("long VM and image work runs as host work; nothing else does", () => {
       s.includes("$hostWork = Enter-HostWork")
     );
     if (name === "uploadImage") {
-      assertEquals(holding, [sent[0]]);
-      assertStringIncludes(sent[0], "[Console]::In.ReadToEnd()");
-      assertStringIncludes(sent[0], "finally { Exit-HostWork $hostWork }");
-      assert(GOLDEN[name].spawns[0].argv.at(-1).length < 8191);
-      assertEquals(GOLDEN[name].spawns[2].argv[0], "scp");
-      assertStringIncludes(sent[1], "AvailableFreeSpace");
-      assertStringIncludes(sent[3], "Get-FileHash");
+      assertEquals(holding, [sent[0], sent[2]]);
+      assertEquals(GOLDEN[name].spawns[1].argv[0], "scp");
+      assertStringIncludes(sent[0], "AvailableFreeSpace");
+      assertStringIncludes(sent[0], "$key.SetValue($Data.markerId");
+      assertStringIncludes(sent[2], "Get-FileHash");
+      assertStringIncludes(sent[2], "$key.DeleteValue($Data.markerId");
     } else if (WORK.includes(name)) {
       // Exactly the changing call holds a slot; reads before and after do not.
       assertEquals(holding.length, 1, `${name} holds no slot or several`);
@@ -286,12 +285,13 @@ Deno.test("image build checks the dismounted temporary disk before replacement",
       "$backup = Join-Path $folder ([Guid]::NewGuid().ToString('N') + '.bak')",
       "[IO.File]::Replace($temp, $output, $backup)",
       "$complete = $true",
-      "if ($backup -and [IO.File]::Exists($output)) { [IO.File]::Delete($backup) }",
+      "if ($backup -and [IO.File]::Exists($output)) { try { [IO.File]::Delete($backup) }",
       "} catch {",
       "if ($backup -and -not [IO.File]::Exists($output) -and [IO.File]::Exists($backup)) {",
       "[IO.File]::Move($backup, $output)",
+      "win-image-stage:restore-image",
       "} finally {",
-      "if ($created -and -not $complete -and [IO.File]::Exists($output)) { [IO.File]::Delete($temp) }",
+      "if ($created -and -not $complete -and ($null -eq $backup -or [IO.File]::Exists($output))) { [IO.File]::Delete($temp) }",
     ]
   ) {
     pos = script.indexOf(token, pos + 1);

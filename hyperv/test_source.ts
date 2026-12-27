@@ -33,19 +33,3 @@ export async function readHypervSource(): Promise<string> {
   );
   return parts.join("\n");
 }
-
-// The holder stays alive until the caller closes its input.
-export function fakeHolder(code = 1, closed = () => {}) {
-  const done = Promise.withResolvers<{ success: boolean; code: number }>();
-  return {
-    stderr: new Blob([]).stream(),
-    stdout: new Blob([new Uint8Array([code])]).stream(),
-    status: done.promise,
-    stdin: new WritableStream({
-      close() {
-        closed();
-        done.resolve({ success: code === 1, code: code === 1 ? 0 : 1 });
-      },
-    }),
-  };
-}
