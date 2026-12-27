@@ -166,3 +166,6 @@ and the SHA-256 digest of the source paths and text. The gate checks the pull
 again before each call. Updates with unchanged paths keep the previous prompt
 format. In every part, old-fault evidence must quote a full live code line,
 including its spaces. The reviewer still decides whether the fault got worse.
+The quote must contain a letter or digit and at least 12 characters after trimming outer whitespace.
+With a map, the cited line and the quote must belong to the same SAME range of a file in this part.
+In a moved file, SAME needs at least three consecutive lines, two with at least 12 characters after trimming outer whitespace.

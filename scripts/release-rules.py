@@ -339,17 +339,34 @@ def parse_findings(text):
 CODE = (".ts", ".tsx", ".js", ".mjs", ".py", ".sh", ".css", ".html")
 
 
-def old_faults(verdict, source=None):
+def same_range(location, evidence):
+    maps, live_lines = evidence
+    path, _, number = location.partition(":")
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", number):
+        return ()
+    # Accept the package path or its unambiguous package-relative form.
+    files = [f for f in maps if path in (f, f.split("/", 1)[-1])]
+    if len(files) != 1 or not files[0].endswith(CODE):
+        return ()
+    for kind, a, b, p, i, end, _ in maps[files[0]]:
+        if kind == "SAME" and a < int(number) <= b and p.endswith(CODE):
+            return live_lines[p][i:end]
+    return ()
+
+
+def old_faults(verdict, source=None, evidence=None):
     rows = [row for row in findings(verdict) if row[1] == "old-fault"]
     if rows and source is None:
         stop("the review used old-fault, but the full rule applies")
-    live = {line for path, text in (read_source(source).items() if rows else ())
+    live = {line for path, text in (read_source(source).items() if rows and evidence is None else ())
             if path.endswith(CODE) for line in text.split("\n")}
     for row in rows:
         if "MECHANICAL:" in " ".join(row):
             stop("a MECHANICAL failure always blocks, it cannot be an old fault: " + row[3])
         quotes = re.findall(r"`([^`]+)`", row[4])
-        if not any(len(q) >= 12 and q in live for q in quotes):
+        eligible = same_range(row[2], evidence) if evidence is not None else live
+        if not any(len(q.strip()) >= 12 and any(c.isalpha() or c.isdigit() for c in q)
+                   and q in eligible for q in quotes):
             stop("the evidence of an old-fault quotes no full line of the live code: " + row[3])
     return ["| " + " | ".join(row) + " |" for row in rows]
 

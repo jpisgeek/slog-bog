@@ -53,6 +53,9 @@ if [ "$1 $2" = "extension pull" ]; then
   [ "${STUB_PULL:-ok}" = wrong-version ] && v=2026.1.1.8
   printf 'name: "%s"\nversion: %s\n' "$n" "$v" > "$d/manifest.yaml"
   printf 'export const live = "code people have now";\n' > "$d/models/pubtest.ts"
+  if [ -n "${STUB_PART:-}" ]; then
+    printf 'export const adjacent = true;\n// end\n' >> "$d/models/pubtest.ts"
+  fi
   mkdir -p "$d/files"; printf '# Live README\n\nThe live README has this line.\n' > "$d/files/README.md"
   if [ "${STUB_PULL:-ok}" = near ]; then # the new files, with one line changed, and a second copy
     mkdir -p "$d/reports" "$d/files"; sed 's/Return ok/Return fine/' "$STUB_NEW"/pubtest.ts > "$d/models/pubtest.ts"
@@ -144,8 +147,8 @@ if part:
     mode = env("STUB_PART")
     if mode in ("moved", "false", "new", "worse", "leak") and part[1] == "2":
         assert "LIVE ORIGIN: pubtest/pubtest_test.ts" in prompt
-        assert "SAME 8-8 = live models/pubtest.ts 1-1" in prompt
-        assert "NEW 9-9" in prompt
+        assert "SAME 8-10 = live models/pubtest.ts 1-3" in prompt
+        assert "NEW 11-11" in prompt
         quote = 'export const live = "code people have now";'
         if mode == "false":
             quote = " " + quote
@@ -389,17 +392,69 @@ source = root / "live"
 (source / "models/a.ts").write_bytes(b"code\n")
 (root / "p/a.ts").write_bytes(b"code\n")
 plan = {"a": ["p/a.ts"], "cross": ["p/a.ts"]}
-raw = b"".join(prompts(b"H", "K", plan, root, {"p/a.ts": b"code\n"}, source, b"T", "D", set()))
+raw = b"".join(buf for buf, _ in prompts(b"H", "K", plan, root, {"p/a.ts": b"code\n"}, source, b"T", "D", set(), None))
 assert hashlib.sha256(raw).hexdigest() == "de2a44d0ade84db3b4649aa004979c1f4c0d81e64a9fe878522d1b73e6239c72"
 
-live = {"models/a.ts": "export const first = 1;\nold value\nexport const second = 2;\nexport const third = 3;\ndeleted"}
-data = {"p/a.ts": b"export const first = 1;\n", "p/b.ts": b"export const second = 2;\n",
-        "p/c.ts": b"export const third = 3;\n"}
-maps, deleted, copies = origins(live, data, {"models/a.ts": {"p/a.ts"}})
+from review_parts import rules
+first = "export const first = 1;"
+second = "export const second = 2;"
+third = "export const third = 3;"
+changed = "export const replaced = 4;"
+gone = "export const deleted = 5;"
+last = "export const last = 6;"
+moved = second + "\n" + third + "\n}\n"
+live = {"models/a.ts": f"{first}\n{changed}\n{last}\n{moved}{gone}\n"}
+data = {"p/a.ts": f"{first}\nreplacement\n{last}\n".encode(),
+        "p/b.ts": (moved + "addition\n").encode()}
+targets = {"models/a.ts": {"p/a.ts"}}
+maps, deleted, copies = origins(live, data, targets)
 blocks, cross = origin_blocks("K", live, data, maps, deleted, copies)
-assert all("SAME 1-1" in blocks[f] for f in data)
-assert "deleted" in cross and all("deleted" not in block for block in blocks.values())
-for files, gaps in [(data, deleted[:-1]), ({**data, "p/b.ts": b"export const second = 9;\n"}, deleted)]:
+assert "SAME 1-3" in blocks["p/b.ts"] and "NEW 4-4" in blocks["p/b.ts"]
+assert changed in blocks["p/a.ts"] and gone in cross
+for short in [second+"\n", second+"\n"+third+"\n", second+"\n}\n}\n"]:
+    before = {"models/a.ts": short}
+    after = {"p/b.ts": short.encode()}
+    result = origin_blocks("K", before, after, *origins(before, after, targets))
+    assert "NEW " in result[0]["p/b.ts"]
+# The target claims two lines, leaving a one-line fragment in the moved file.
+after = {"p/a.ts": (third+"\n}\nextra\nmore\n").encode(), "p/b.ts": moved.encode()}
+before = {"models/a.ts": moved+"extra\nmore\n"}
+assert "NEW 1-3" in origin_blocks("K", before, after, *origins(before, after, targets))[0]["p/b.ts"]
+
+def check_quote(location, quote, evidence, accepted=False):
+    verdict = root / "answer"
+    verdict.write_text(f"verdict: PASS\n## Findings\n| 1 | old-fault | {location} | fault | `{quote}` | fix |\n")
+    try:
+        rules["old_faults"](verdict, source, evidence)
+    except SystemExit as error:
+        assert not accepted and "quotes no full line" in str(error), error
+    else:
+        assert accepted, (location, quote)
+
+weak = ["          });", "            }", "      } catch {", "............"]
+(source / "models/a.ts").write_text("\n".join(weak))
+for q in weak:
+    check_quote("a.ts:1", q, None)
+(source / "models/a.ts").write_text(live["models/a.ts"])
+(source / "manifest.yaml").write_text("version: 1.0.0\n")
+pin = root / "live.sha256"
+pin.write_text("wrong")
+def mapped():
+    return next(prompts(b"H", "K", {"a": list(data)}, root, data, source, b"T", "D", set(), pin))
+try:
+    mapped()
+except SystemExit as error:
+    assert "live source changed" in str(error)
+else:
+    raise AssertionError("accepted wrong snapshot digest")
+pin.write_text(rules["source_digest"](rules["read_source"](source)))
+_, evidence = mapped()
+check_quote("p/b.ts:3", second, evidence, True)
+for location, quote in [("p/a.ts:1", changed), ("p/a.ts:1", gone), ("p/a.ts:1", second),
+                        ("p/a.ts:1", last), ("p/a.ts:2", first), ("p/b.ts:4", second)]:
+    check_quote(location, quote, evidence)
+check_quote("p/b.ts:1", second, ({"p/a.ts": evidence[0]["p/a.ts"]}, evidence[1]))
+for files, gaps in [(data, deleted[:-1]), ({**data, "p/b.ts": data["p/b.ts"].replace(b"2;", b"9;")}, deleted)]:
     try:
         origin_blocks("K", live, files, maps, gaps, copies)
     except SystemExit as error:
@@ -421,7 +476,7 @@ PY
 }
 for kind in moved false new worse leak; do
   parts_case "$kind"
-  printf 'export const live = "code people have now";\nexport const newlyWrong = true;\n' >> "$STUB_NEW/pubtest_test.ts"
+  printf 'export const live = "code people have now";\nexport const adjacent = true;\n// end\nexport const newlyWrong = true;\n' >> "$STUB_NEW/pubtest_test.ts"
   run_publish "" --review-only
   if [ "$kind" = moved ]; then
     check "a moved live line passes in another part" eval '[ "$rc" = 0 ] && has "old-fault" && [ "$(codex_calls)" = 3 ]'

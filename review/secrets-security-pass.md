@@ -204,13 +204,13 @@ these are true:
 - it is not in the fixed baseline above, which always blocks;
 - it does not leak a secret, in any form or to any place.
 
-A new or worse fault that stores or reports wrong data as true blocks.
-
 If one of these is false, or you are not sure, it is a **block**. In the
 `evidence` cell of an `old-fault` row, quote at least one full line of the live
 code in backticks, exactly as it is in the live file, with each space. A line of the
 README, the manifest or a data file is not code. The release script checks this. An
 `old-fault` does not fail the review. The operator tracks it as a task.
+
+A new or worse fault that stores or reports wrong data as true blocks.
 
 **block** is for a defect that meets the stop rule: the code does something
 its author did not intend, or would not defend if it were pointed at. Fixing

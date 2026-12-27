@@ -111,13 +111,20 @@ def origins(live, data, targets):
             if f not in targets[p] and Path(p).suffix != Path(f).suffix:
                 continue
             for i, j, n in difflib.SequenceMatcher(None, before, after).get_matching_blocks():
-                if n and (f in targets[p] or any(len(s.strip()) >= 12 for s in before[i:i+n])):
+                if n and (f in targets[p] or n >= 3):
                     candidates.append((-n, f not in targets[p], p, f, i, j))
-    for negative, _, p, f, i, j in sorted(candidates):
-        for k in range(-negative):
-            if i+k not in used[p] and j+k not in anchors[f]:
-                anchors[f][j+k] = (p, i+k)
-                used[p].add(i+k)
+    for negative, moved, p, f, i, j in sorted(candidates):
+        # Earlier matches can split a candidate. Check each free run.
+        start = 0
+        for k in range(-negative + 1):
+            if k < -negative and i+k not in used[p] and j+k not in anchors[f]:
+                continue
+            if not moved or (k-start >= 3 and
+                             sum(len(s.strip()) >= 12 for s in old[p][i+start:i+k]) >= 2):
+                for offset in range(start, k):
+                    anchors[f][j+offset] = (p, i+offset)
+                    used[p].add(i+offset)
+            start = k + 1
 
     # Pair replacement gaps between consecutive anchors in the same file.
     # Unanchored edges can only replace the corresponding path's free edge.
@@ -209,7 +216,7 @@ def origin_blocks(key, live, data, maps, deleted, copies):
     return blocks, f"=== {key} LIVE ORIGIN SUMMARY ===\n" + "".join(cross) + f"=== {key} END LIVE ORIGIN ===\n"
 
 
-def prompts(header, key, plan, root, data, source, tail, digest, binaries):
+def prompts(header, key, plan, root, data, source, tail, digest, binaries, live_digest):
     live = {}
     blocks = None
     if source:
@@ -217,9 +224,13 @@ def prompts(header, key, plan, root, data, source, tail, digest, binaries):
         for path in snapshot:
             live[path] = {f for f in data if f.split("/", 1)[-1] in (path, path.split("/", 1)[-1])}
         if any(f.endswith(rules["CODE"]) for f in set(data).difference(*live.values())):
-            blocks, summary = origin_blocks(key, snapshot, data, *origins(snapshot, data, live))
+            maps, deleted, copies = origins(snapshot, data, live)
+            blocks, summary = origin_blocks(key, snapshot, data, maps, deleted, copies)
             version = rules["manifest_field"](snapshot["manifest.yaml"], "version")
             fingerprint = rules["source_digest"](snapshot)
+            if fingerprint != live_digest.read_text():
+                stop("live source changed while building prompts")
+            live_lines = {p: text.split("\n") for p, text in snapshot.items()}
     for i, (label, names) in enumerate(plan.items(), 1):
         other = sorted((set(data) - set(names)) | (binaries if label != "cross" else set()))
         note = (f"Part {i} of {len(plan)}. This input is part {i} of {len(plan)} of one review "
@@ -266,7 +277,8 @@ def prompts(header, key, plan, root, data, source, tail, digest, binaries):
             buf += live_text(key, source, root, names, data, paths) + b"\n"
         if label == "cross":
             buf += tail
-        yield buf
+        evidence = ({f: maps[f] for f in names}, live_lines) if blocks is not None else None
+        yield buf, evidence
 
 
 def expected_files(manifest, graph):
@@ -366,9 +378,10 @@ def review(model, manifest, digest, rule, key, prompt, root, source, dest, work,
             tail += ("=== %s END %s ===\n\n" % (key, kind)).encode()
     work = Path(work)
     binaries = set(helper(manifest, "--list-binary").splitlines()) if graph["appDirs"] else set()
-    inputs = list(prompts(header, key, plan, root, data, source, tail, digest, binaries))
+    inputs = list(prompts(header, key, plan, root, data, source, tail, digest, binaries,
+                          work / "repo/live.sha256"))
     for i, (label, names) in enumerate(plan.items(), 1):
-        buf = inputs[i-1]
+        buf, _ = inputs[i-1]
         for f in names:
             block = ("=== %s FILE: %s ===\n" % (key, f)).encode() + data[f] + ("\n=== %s END FILE ===\n" % key).encode()
             if block not in buf:
@@ -390,13 +403,13 @@ def review(model, manifest, digest, rule, key, prompt, root, source, dest, work,
                                  "-s", "read-only", "--disable", "shell_tool", "--disable", "unified_exec",
                                  "--disable", "apps", "--disable", "plugins", "--disable", "remote_plugin",
                                  "--disable", "memories", "--cd", empty, "-o", out, "-"],
-                                input=inputs[i-1], stdout=subprocess.DEVNULL).returncode
+                                input=inputs[i-1][0], stdout=subprocess.DEVNULL).returncode
             raw = out.read_bytes() if out.is_file() else b""
             text = raw.decode(errors="replace")
             ok = not rc and text.encode() == raw and passed(text, digest, rule)
             if ok:
                 try:
-                    old.extend(rules["old_faults"](out, source or None))
+                    old.extend(rules["old_faults"](out, source or None, inputs[i-1][1]))
                 except SystemExit as error:
                     print(error, file=sys.stderr)
                     ok = False
