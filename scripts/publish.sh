@@ -13,7 +13,6 @@
 #   --skip-review   reuse an existing PASS verdict for the current hash; do
 #                   not call the model. Fails if none exists.
 #   --channel       registry prerelease channel (default: stable)
-#   --allow-untested  publish an extension that has no *_test.ts (discouraged)
 #
 # Environment:
 #   SLOG_BOG_DENYLIST   path to the private identifier denylist (outside the
@@ -25,7 +24,7 @@
 #
 # Gates, in order:
 #   1 swamp extension fmt --check
-#   2 deno fmt --check + deno test (sibling *_test.ts)
+#   2 public checks and app builds
 #   3 swamp extension quality
 #   4 gen-readme.ts --check           README equals the generated one
 #   5 scan-identifiers.sh, gitleaks   generic rules + private denylist; credentials
@@ -86,7 +85,7 @@ fi
 
 name="${1:-}"; shift || true
 [ -n "$name" ] || { sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2; }
-review_only=0; skip_review=0; channel=""; allow_untested=0
+review_only=0; skip_review=0; channel=""
 prepare=""; approved=""; digest=""; factory=0
 # Reserve status 4 for an uncertain upload, even when an earlier tool exits 4.
 cleanup() {
@@ -103,7 +102,6 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --review-only) review_only=1 ;;
     --skip-review) skip_review=1 ;;
-    --allow-untested) allow_untested=1 ;;
     --channel)
       [ "$#" -ge 2 ] || refuse 2 "missing channel"
       channel="${2:-stable}"
@@ -124,7 +122,7 @@ done
 if [ -n "$approved$digest$prepare" ]; then
   factory=1
   [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || refuse 2 "invalid extension name"
-  [ "$review_only$allow_untested" = 00 ] || refuse 2 "review-only and allow-untested cannot be used with approval files"
+  [ "$review_only" = 0 ] || refuse 2 "review-only cannot be used with approval files"
   if [ -n "$approved$digest" ]; then
     [ -n "$approved" ] && [ -n "$digest" ] && [ -z "$prepare" ] || refuse 2 "use --approved with --approved-sha256 and without --prepare"
     trap cleanup EXIT
@@ -155,9 +153,7 @@ apps_out="$(deno run -q --allow-read scripts/content-hash.ts "$manifest" --apps)
   { echo "cannot resolve the apps of $manifest" >&2; exit 1; }
 apps=()
 while IFS= read -r a; do [ -n "$a" ] && apps+=("$a"); done <<< "$apps_out"
-ignore=()
 if [ ${#apps[@]} -gt 0 ]; then
-  ignore=("--ignore=$(IFS=,; echo "${apps[*]}")")
   command -v bun >/dev/null || { echo "bun not found (an app needs it)" >&2; exit 1; }
 fi
 
@@ -175,19 +171,7 @@ fi
 step "1/8 swamp extension fmt --check"
 swamp extension fmt "$manifest" --check
 
-step "2/8 deno fmt + tests"
-deno fmt --check ${ignore[@]+"${ignore[@]}"} "$name/" scripts/
-if ls "$name"/*_test.ts >/dev/null 2>&1; then
-  # --allow-run is needed by the vault tests (they drive a fake pass-cli);
-  # --allow-write by the dashboard tests (they render to a temp file).
-  deno test --allow-read --allow-write --allow-env --allow-net --allow-run \
-    ${ignore[@]+"${ignore[@]}"} "$name/"
-else
-  echo "REFUSING: $name has no *_test.ts. Publishing untested code under your" >&2
-  echo "name is the one gap the security review cannot cover. Write tests, or" >&2
-  echo "pass --allow-untested to override deliberately." >&2
-  [ "${allow_untested:-0}" -eq 1 ] || exit 1
-fi
+step "2/8 public checks and app builds"
 for a in ${apps[@]+"${apps[@]}"}; do
   echo "-- app $a"
   # The committed dist/ is the reviewed payload (CI cannot rebuild it). Build
@@ -199,6 +183,11 @@ for a in ${apps[@]+"${apps[@]}"}; do
     swamp app build . --no-telemetry
     bun test
     bun x tsc --noEmit )
+done
+# App inventories need the rebuilt payload. Check dist against HEAD after
+# the shared tests so a test cannot change the payload undetected.
+scripts/public-checks.sh all --pending "$name"
+for a in ${apps[@]+"${apps[@]}"}; do
   deno run -q --allow-read --allow-run=git scripts/dist-matches-head.ts "$a" ||
     { echo "REFUSING: rebuilt $a/dist differs from the committed dist/." >&2; exit 1; }
 done
@@ -605,6 +594,8 @@ else
   exit 1
 fi
 [ "$review_only" -eq 1 ] && { echo "--review-only: stopping after the review."; exit 0; }
+
+scripts/public-checks.sh verdicts
 
 step "7/8 swamp extension push --dry-run (run 2, after the review)"
 dry_run adversarial-review-dimension-issue

@@ -275,6 +275,19 @@ base="$work/base"
 mkdir -p "$base/pubtest"
 cp -R "$root/scripts" "$root/review" "$root/templates" "$base/"
 printf '# fixture\n\n<!-- extensions:start -->\n<!-- extensions:end -->\n' > "$base/README.md"
+# Never recurse into this suite. Keep real fixture tests for mutation cases.
+cat > "$base/scripts/public-checks.sh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+echo "$*" >> "$STUB_STATE/public.log"
+if [ "$1" = verdicts ]; then
+  [ -f "$STUB_STATE/public.log" ] && [ "${STUB_PUBLIC_FAIL:-}" != verdicts ]
+  exit
+fi
+[ "$*" = "all --pending $3" ]
+[ "${STUB_PUBLIC_FAIL:-}" != all ]
+deno test --allow-read --allow-write --allow-env --allow-run --allow-net --ignore=pubapp/pubapp "$3/"
+STUB
 cp "$root/LICENSE" "$base/LICENSE"; cp "$root/LICENSE" "$base/pubtest/LICENSE"
 cat > "$base/pubtest/manifest.yaml" <<'EOF'
 manifestVersion: 1
@@ -379,7 +392,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_PART STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC STUB_MODELS STUB_WINDOW STUB_DAYBREAK
+  unset STUB_PUBLIC_FAIL STUB_PART STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC STUB_MODELS STUB_WINDOW STUB_DAYBREAK
   export STUB_NEW="$case_dir/pubtest"
   ext=pubtest
 }
@@ -518,6 +531,18 @@ for screen in removed reword duplicate issue; do
 done
 
 # --- cases -------------------------------------------------------------------
+new_case
+export STUB_PUBLIC_FAIL=all
+run_publish JP-GO
+check "public failure stops before review" \
+  eval '[ $rc -ne 0 ] && [ "$(cat "$STUB_STATE/public.log")" = "all --pending pubtest" ] && [ "$(codex_calls)" = 0 ] && ! pushed'
+
+new_case
+export STUB_PUBLIC_FAIL=verdicts
+run_publish JP-GO
+check "full verdict failure stops after review before second dry run" \
+  eval '[ $rc -ne 0 ] && [ "$(tail -1 "$STUB_STATE/public.log")" = verdicts ] && [ "$(codex_calls)" = 1 ] && [ "$(dry_runs)" = 1 ] && ! pushed'
+
 new_case
 run_publish JP-GO
 check "PASS reaches JP-GO and pushes interactively (no --yes, no --json)" \

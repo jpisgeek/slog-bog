@@ -12,87 +12,21 @@ jobs:
   gates:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0 # gitleaks scans history, not just the tip
 
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
-          deno-version: v2.x
+          deno-version: 2.9.10
 
       - name: gitleaks (credential patterns, full history)
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: scanner self-test
-        run: scripts/test-scan.sh
-
-      - name: identifier scan (generic rules; the private denylist runs locally only)
-        # review/ is excluded on purpose: the prompt names the patterns it hunts.
-        # An extension with apps is scanned as an explicit file list
-        # (app-inventory.sh): all its public text, tests and fixtures included.
-        run: |
-          dirs=""; files=()
-          for d in */; do
-            [ -f "$d/manifest.yaml" ] || continue
-            # Capture each list and check its status: a failed list must fail
-            # the job, not shorten the scan.
-            apps="$(deno run -q --allow-read scripts/content-hash.ts "${d}manifest.yaml" --apps)"
-            if [ -n "$apps" ]; then
-              inv="$(scripts/app-inventory.sh "${d%/}")"
-              while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done <<< "$inv"
-            else
-              dirs="$dirs $d"
-            fi
-          done
-          scripts/scan-identifiers.sh $dirs ${files[@]+"${files[@]}"} templates/ README.md CONTRIBUTING.md SECURITY.md
-
-      - name: app folders (kept out of deno fmt and deno test; their bun gates run in publish.sh)
-        # deno drops --ignore when it is given more than two paths (seen on
-        # deno 2.9.8), so a folder that holds an app is never passed together
-        # with other folders: it gets its own call, one path plus --ignore.
-        run: |
-          ignore=""; app_exts=""
-          for m in */manifest.yaml; do
-            a="$(deno run -q --allow-read scripts/content-hash.ts "$m" --apps)"
-            if [ -n "$a" ]; then
-              ignore="${ignore:+$ignore,}$(printf '%s' "$a" | paste -sd, -)"
-              app_exts="$app_exts ${m%/manifest.yaml}"
-            fi
-          done
-          echo "DENO_IGNORE=${ignore:+--ignore=$ignore}" >> "$GITHUB_ENV"
-          echo "APP_EXTS=$app_exts" >> "$GITHUB_ENV"
-
-      - name: deno fmt
-        run: |
-          plain=""
-          for d in */; do
-            [ -f "$d/manifest.yaml" ] || continue
-            case " $APP_EXTS " in *" ${d%/} "*) continue ;; esac
-            plain="$plain $d"
-          done
-          deno fmt --check $plain scripts/
-          for d in $APP_EXTS; do
-            deno fmt --check ${DENO_IGNORE:+"$DENO_IGNORE"} "$d/"
-          done
-
-      - name: deno tests
-        run: |
-          # --allow-run: the vault tests drive a fake pass-cli.
-          # --allow-write: the dashboard tests render to a temp file.
-          # No test reaches the network — fetch is stubbed — but --allow-net
-          # keeps a stub miss surfacing as a test failure, not a permission one.
-          perms="--allow-read --allow-write --allow-env --allow-net --allow-run"
-          plain=""
-          for d in $(ls -d */*_test.ts | xargs -n1 dirname | sort -u); do
-            case " $APP_EXTS " in *" $d "*) continue ;; esac
-            plain="$plain $d"
-          done
-          deno test $perms $plain
-          for d in $APP_EXTS; do
-            deno test $perms ${DENO_IGNORE:+"$DENO_IGNORE"} "$d/"
-          done
+      - name: public checks
+        run: scripts/public-checks.sh all
 
       - name: real disposable Caddy and systemd integration
         run: |
@@ -106,43 +40,6 @@ jobs:
           tar -xzf "$RUNNER_TEMP/caddy-binary/caddy.tar.gz" -C "$RUNNER_TEMP/caddy-binary" caddy
           sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             python3 scripts/test-caddy-systemd.py --disposable-hosted-runner "$RUNNER_TEMP/caddy-binary/caddy"
-
-      - name: fixed evidence schema compatibility
-        run: |
-          # Swamp externalizes Zod; a fresh scorer and an installed consumer
-          # need not use the same minor. Neither may silently discard raw keys.
-          printf '{"imports":{"npm:zod@4":"npm:zod@4.4.3"}}\n' > "$RUNNER_TEMP/zod-installed.json"
-          deno test --import-map "$RUNNER_TEMP/zod-installed.json" documentation-evidence/ inventory-coverage/
-          deno test --unsafe-proto documentation-evidence/ inventory-coverage/
-
-      - name: release evidence boundary regressions
-        run: |
-          # The synthetic repos intentionally execute the helper cached-only.
-          # A fresh runner needs its pinned tooling dependencies prepared first.
-          deno cache scripts/content-hash.ts
-          python3 -m unittest discover -s tests -p committed_reviews_test.py
-
-      - name: publish.sh behaviour (stub swamp, codex and gitleaks; no registry, no model)
-        run: scripts/publish_test.sh
-
-      - name: every extension has tests
-        run: |
-          missing=""
-          for d in */; do
-            [ -f "$d/manifest.yaml" ] || continue
-            ls "$d"*_test.ts >/dev/null 2>&1 || missing="$missing $d"
-          done
-          if [ -n "$missing" ]; then
-            echo "extensions without tests:$missing" >&2
-            exit 1
-          fi
-          echo "all extensions have tests"
-
-      - name: READMEs are generated and current (zod schemas read from source — no swamp needed)
-        run: deno run --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts --check
-
-      - name: review verdicts match content hashes
-        run: scripts/check-review-verdicts.sh
 
       # swamp itself is not installed in CI: the registry-side gates
       # (extension fmt / quality / push --dry-run) run locally via
