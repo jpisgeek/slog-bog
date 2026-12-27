@@ -23,7 +23,7 @@ import {
   SSH_ARGUMENTS_UPGRADE,
 } from "./_lib/transport.ts";
 import { hostAnswersChecks, logged } from "./_lib/records.ts";
-import { withHostWork } from "./_lib/host_state.ts";
+import { MAX_UPLOAD_SECONDS, withHostWork } from "./_lib/host_state.ts";
 
 /** Arguments for building a generic Windows disk. */
 export const BuildImageArgsSchema = z.object({
@@ -300,7 +300,11 @@ $record | ConvertTo-Json -Compress
     ),
   };
   const raw = await runPowerShell(g, "", ctx.signal, request).catch((error) => {
-    if (error instanceof Error && error.message.includes("win-image-")) {
+    if (
+      error instanceof Error &&
+      /win-image-(create-vhd|mount-vhd|partition-vhd|apply-image|install-boot-files|record-image|verify-image|publish-image|restore-image)\b/
+        .test(error.message)
+    ) {
       throw new Error(error.message + "; a temporary file may remain");
     }
     throw error;
@@ -342,7 +346,7 @@ export const UploadImageArgsSchema = z.object({
     "unsupported upload path character",
   ),
   sha256: Digest,
-  timeoutSec: z.number().int().min(60).max(3600).default(1800),
+  timeoutSec: z.number().int().min(60).max(MAX_UPLOAD_SECONDS).default(1800),
 });
 
 export const UploadSchema = z.object({

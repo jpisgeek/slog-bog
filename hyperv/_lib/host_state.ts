@@ -405,3 +405,6 @@ export function unwrapHostWork(script: string): string {
   }
   return script.slice(head.length, script.length - tail.length);
 }
+
+/** Used by both upload reservations and the restart marker check. */
+export const MAX_UPLOAD_SECONDS = 3600;

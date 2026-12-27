@@ -14,6 +14,7 @@ import {
   RemoteText,
   resourceId,
   SafeName,
+  sameName,
   targetKey,
   USERLIKE,
 } from "../_lib/text.ts";
@@ -63,8 +64,9 @@ export const GuestExecArgsSchema = VmNameArgs.extend({
   ),
 });
 
-/** guestExec's reply, exactly as the guest-side script emits it. */
+/** guestExec's reply, with the VM name supplied by the host. */
 export const ExecReply = z.object({
+  vmName: SafeName,
   output: z.string().max(MAX_OUTPUT_BYTES),
   exitStatus: z.number().int().min(-2147483648).max(4294967295),
   truncated: z.boolean(),
@@ -232,7 +234,7 @@ export function guestExecRequest(input: unknown): StdinRequest {
       String
         .raw`$secure = [Net.NetworkCredential]::new('', [string]$Data.password).SecurePassword
 $cred = [pscredential]::new($Data.user, $secure)
-Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $Data.script, $secure -ScriptBlock {
+$guestResult = Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $Data.script, $secure -ScriptBlock {
   param([string]$text, [Security.SecureString]$secret)
   # The password's forms, as the host scrubs them (shapeExecRecord), are
   # removed from each output line BEFORE the cap, so the cap cannot cut a
@@ -302,8 +304,9 @@ Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $Data.script, $secur
   foreach ($f in $forms) {
     if ($output.Contains($f)) { $output = ''; break }
   }
-  @{ output = $output; exitStatus = $status; truncated = $truncated } | ConvertTo-Json -Compress
+  [pscustomobject]@{ output = $output; exitStatus = $status; truncated = $truncated }
 }
+@{ vmName = $vm.Name; output = $guestResult.output; exitStatus = $guestResult.exitStatus; truncated = $guestResult.truncated } | ConvertTo-Json -Compress
 `,
   };
 }
@@ -389,12 +392,20 @@ export async function guestExec(
     oneEnvelope(raw, "guestExec"),
     "guestExec reply",
   );
-  const record = ExecSchema.parse({ ...reply, vmName: args.vmName });
+  if (!sameName(reply.vmName, args.vmName)) {
+    throw new Error("VM result target mismatch");
+  }
+  const record = ExecSchema.parse(reply);
   shapeExecRecord(record, args);
   return [
     await ctx.writeResource(
       "exec",
-      await resourceId(targetKey(g), "exec", args.vmName, crypto.randomUUID()),
+      await resourceId(
+        targetKey(g),
+        "exec",
+        record.vmName,
+        crypto.randomUUID(),
+      ),
       record,
     ),
   ];
@@ -466,7 +477,7 @@ try {
   try {
     $bitmap.Save($png, [Drawing.Imaging.ImageFormat]::Png)
     if ($png.Length -gt 2097152) { throw 'thumbnail too large' }
-    [pscustomobject]@{ width=$w; height=$h; imageBytes=$imageBytes; pngBase64=[Convert]::ToBase64String($png.ToArray()) } | ConvertTo-Json -Compress
+    [pscustomobject]@{ vmName=$vm.Name; width=$w; height=$h; imageBytes=$imageBytes; pngBase64=[Convert]::ToBase64String($png.ToArray()) } | ConvertTo-Json -Compress
   } finally { $png.Dispose() }
 } finally { $bitmap.Dispose() }
 `;
@@ -480,7 +491,7 @@ export async function consoleThumbnail(input: unknown, ctx: Ctx) {
   });
   const reply = parseRow(
     z.union([
-      ThumbnailReply,
+      ThumbnailReply.extend({ vmName: SafeName }),
       z.object({ actualBytes: z.number().int().min(0).max(2147483647) })
         .strict(),
     ]),
@@ -496,14 +507,17 @@ export async function consoleThumbnail(input: unknown, ctx: Ctx) {
       `consoleThumbnail: unexpected-thumbnail-length (expected ${expected} bytes, actual ${actual} bytes)`,
     );
   }
+  if (!sameName(reply.vmName, args.vmName)) {
+    throw new Error("VM result target mismatch");
+  }
   if (reply.width !== args.width || reply.height !== args.height) {
     throw new Error("consoleThumbnail returned unexpected dimensions");
   }
   return [
     await ctx.writeResource(
       "consoleThumbnail",
-      await resourceId(targetKey(g), "console-thumbnail", args.vmName),
-      { vmName: args.vmName, ...reply, takenAt: new Date().toISOString() },
+      await resourceId(targetKey(g), "console-thumbnail", reply.vmName),
+      { ...reply, takenAt: new Date().toISOString() },
     ),
   ];
 }

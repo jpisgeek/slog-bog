@@ -724,10 +724,13 @@ Deno.test("no cmdlet or function gets the raw output before the scrub", () => {
   ).join("\n");
   assertFalse(/\bfunction\b/.test(rest), "a function in the capture path");
   // The only cmdlet after it gets the scrubbed, capped output.
-  const json = script.indexOf(
-    "@{ output = $output; exitStatus = $status; truncated = $truncated } | ConvertTo-Json -Compress",
+  const result = script.indexOf(
+    "[pscustomobject]@{ output = $output; exitStatus = $status; truncated = $truncated }",
   );
-  assert(json > scrub);
+  const json = script.indexOf(
+    "@{ vmName = $vm.Name; output = $guestResult.output; exitStatus = $guestResult.exitStatus; truncated = $guestResult.truncated } | ConvertTo-Json -Compress",
+  );
+  assert(result > scrub && json > result);
 });
 
 Deno.test("a replacement that makes the password again drops the whole output", () => {

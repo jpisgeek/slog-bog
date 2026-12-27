@@ -49,7 +49,13 @@ Deno.test("ISO methods require exact confirmation and change both types", () => 
   }
 });
 
-const empty = { vmId: "vm-id", driveId: "", path: "", firstBoot: false };
+const empty = {
+  vmName: "vm1",
+  vmId: "vm-id",
+  driveId: "",
+  path: "",
+  firstBoot: false,
+};
 const mounted = {
   ...empty,
   driveId: "dvd-id",
@@ -144,8 +150,8 @@ Deno.test("attachIso checks the host and hash before adding a drive and rolls ba
   ordered(before, [
     "if ($hits.Count -ne 1)",
     "if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }",
-    "if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }",
     "if ($null -eq $first) { throw 'boot-order-empty' }",
+    "if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }",
     "if (-not (Test-SameText $vm.Generation.ToString() '2')) { throw 'ISO requires Generation 2' }",
     "if ($dvds.Count -gt 1) { throw 'VM already has a DVD drive' }",
     "$path = [IO.Path]::GetFullPath($Data.isoPath)",

@@ -66,7 +66,7 @@ After a lost connection, these methods keep running on the host until they end
 or reach their own timeout: updatesInstall, provisionWindows, waitReady,
 buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and the
 hash steps of attachIso and uploadImage. Do not start the same method again at
-once; run discover first.
+once. Run `discover` on `@jpisgeek/hyperv/host` first.
 
 **Upload.** `uploadImage` checks SHA-256 locally and on the host. Use OpenSSH
 8.7 or later with SFTP and an existing folder under VirtualMachinePath. The path
@@ -77,24 +77,27 @@ folders stable during transfer. Check for a leftover `.partial` after a lost
 connection, and check whether `destPath` already exists: a finish that timed out
 can still complete on the host. A leftover `.partial` blocks retries and
 `deleteDisk` cannot remove it. Confirm that the upload has stopped and the file
-belongs to it. Delete the leftover file by hand on the host before retrying.
+belongs to it. Delete the leftover file by hand on the host before retrying. If
+the host cannot release the gate after reservation, both the partial file and
+its marker can remain. Windows can accept deletion while another program holds
+the file open. Wait for that handle to close before you retry.
 
 **Upload markers.** Each reservation writes one string value under
 `HKLM:\SOFTWARE\swamp-hyperv-uploads`. Its name is a random 32-digit hex ID. It
 contains only version 1, that ID and the host UTC time at reservation plus
 `timeoutSec` plus 120 seconds. Finish and failure cleanup remove only that value
 after they confirm the partial is gone. `restartHost` checks before work and
-again under the restart gate. It refuses with `upload-running:<id>` until
-expiry. It ignores expired values and lists their IDs in `expiredUploadMarkers`
-in the restart record. A readable stale marker can expire on its own. An
-unreadable or invalid marker blocks restart with `upload-marker-unreadable`
-regardless of age. An end more than 3,725 seconds ahead of host UTC (3,600 + 120
-seconds plus 5 seconds of slack) is invalid. After a clock correction, such a
-marker blocks restart until you remove it by hand as described below. **Remove a
-value only after you confirm no upload runs.** Inspect the key in Registry
-Editor. Delete only the stale or unreadable value by name. Keep the key and all
-other values. In elevated PowerShell, use its exact value name in place of
-`<id>`.
+again under the restart gate. It reports one active ID with
+`upload-running:<id>`. Other uploads may also be active. It ignores expired
+values and lists their IDs in `expiredUploadMarkers` in the restart record. A
+readable stale marker can expire on its own. An unreadable or invalid marker
+blocks restart with `upload-marker-unreadable` regardless of age. An end more
+than 3,725 seconds ahead of host UTC (3,600 + 120 seconds plus 5 seconds of
+slack) is invalid. After a clock correction, such a marker blocks restart until
+you remove it by hand as described below. **Remove a value only after you
+confirm no upload runs.** Inspect the key in Registry Editor. Delete only the
+stale or unreadable value by name. Keep the key and all other values. In
+elevated PowerShell, use its exact value name in place of `<id>`.
 
 ```powershell
 $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\swamp-hyperv-uploads', $true)

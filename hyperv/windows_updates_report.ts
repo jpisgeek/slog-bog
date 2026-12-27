@@ -239,7 +239,7 @@ export function judgeClean(
   }
   if (i.hostsAmbiguous) {
     why.push(
-      "More than one host definition ran restartHost or waitHost. The report cannot judge this run.",
+      "multiple host definitions ran restartHost or waitHost",
     );
   }
   if (i.installs > 0 && !i.installOk) why.push("the install step failed");
@@ -753,7 +753,7 @@ export const report = {
       (installs > 1
         ? "\nThis run has more than one install on this host; it is not judged.\n"
         : "") +
-      (hostsAmbiguous
+      (hostsAmbiguous && scanOnly
         ? "\nMore than one host definition ran restartHost or waitHost. The report cannot judge this run.\n"
         : "");
     return {

@@ -545,6 +545,7 @@ export const ProvisionStage = z.enum([
 export const ProvisionCleanup = z.enum([
   "none",
   "removed",
+  // The VM is gone. The disk, other files or just the folder may remain.
   "disk-left",
   "turned-off",
   "left-running",

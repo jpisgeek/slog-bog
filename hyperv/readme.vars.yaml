@@ -47,19 +47,19 @@ caveats: |
   addressFrom: kvp-or-neighbor`, and `restartHost` refuses while a guarded VM
   or image operation holds a host-work slot. See each type's page for details.
 
-  **Live checks for this release.** On a Hyper-V host, we ran `discover`,
+  **Live checks for this release.** On earlier builds of this release, we ran `discover`,
   `gpuState`, `uploadImage`, `provisionLinux` with Secure Boot on, `start`,
   `stop`, `setProcessor`, `setMemory`, `resizeDisk` with an explicit timeout,
   `attachIso` and `detachIso`. We read back MAC spoofing as disabled with
   `setNetworkAdapter`. `delete` removed the VM, its disks and its empty folder.
   `consoleThumbnail` returned a picture before the offset fix. We checked
-  the corrected offset locally on that capture, without rerunning the method.
+  the corrected offset locally with a separate raw frame captured at the same time.
+  We did not rerun the method.
 
   We did not run `restartHost` or `updatesInstall` live. Only fake-host tests
   covered the restart guard's semaphore and mutex. We did not enable MAC
   spoofing or get an address with `kvp-or-neighbor`. We left nested
-  virtualization off in `provisionLinux` here. A separate microVM test
-  ran with nested virtualization on.
+  virtualization off in `provisionLinux`.
 
   `setProcessor` and `setMemory` replace the stored `vm` record with their
   fields until the next `discover`.
@@ -255,7 +255,7 @@ security: |
   - **Names you pass in appear in errors and logs.** VM and checkpoint names
     from your arguments are named in error messages and log lines, so they
     reach retained run records and any log system those feed. Checkpoint
-    IDs include the VM and checkpoint names. The `vm` tag contains the VM
+    IDs include the VM and checkpoint names. The `vm` tag on checkpoint records contains the VM
     name. Errors and logs can include caller-supplied names and validated
     host values. They omit raw remote output.
   - **Windows can log a `guestExec` script.** Swamp redacts the `script`
@@ -395,10 +395,9 @@ security: |
   wildcards, so `*` is a well-formed argument that means *every* machine.
   Every name this model accepts is refused if it contains `*`, `?`, `[` or
   `]`, or the backtick that escapes them, along with control characters and
-  surrounding whitespace. Repeating a wildcard would satisfy a simple
-  equality check. The model also rejects wildcard characters and requires
-  exactly one literal name match. Hyper-V also matches names regardless of case, so a host can
-  hold two VMs whose names differ only in case. Every method that targets a
+  surrounding whitespace. Repeating a wildcard in a confirmation would
+  still select every matching VM. Hyper-V ignores case when matching names.
+  A host can hold two VMs whose names differ only in case. Every method that targets a
   VM by name counts the matches and refuses unless there is exactly one, then
   acts on that VM object or its ID, never on the name again. The same rule
   applies to names read from the host: if a VM, switch or checkpoint there
@@ -441,7 +440,7 @@ typeCaveats:
     `user` and `timeoutSec` to `sshUser` and `sshTimeoutSec`.
     Use `@jpisgeek/hyperv/host`,
     `/vm`, `/image` and `/updates` for new setups; see "Which type to use" on the
-    package page. Its methods are the same definitions as theirs.
+    package page. Its method definitions are separate copies with the same handlers, schemas and descriptions.
 
     **Change history.**
 
@@ -471,10 +470,14 @@ typeCaveats:
 
     **Change notes (2026.12.26.2).**
 
+    - `setNetworkAdapter` changes MAC address spoofing. `discover` records each
+      adapter's MAC address, spoofing setting, switch, VLAN and IPv4 addresses.
     - `attachIso` verifies and mounts an ISO. `detachIso` removes the DVD drive.
     - `resizeDisk` grows a VHDX. A failure can leave the disk grown.
       `uploadImage` copies a VHDX to the host. `consoleThumbnail` captures
-      the VM screen as a PNG.
+      the VM screen as a PNG. `imageBytes` counts the raw bytes from Hyper-V,
+      including the optional four-byte header. See the console notes in
+      [the VM guide](README-vm.md) for the frame layout.
     - **Read GPU and VM settings.** `gpuState` reads GPU partitions and
       assignable devices. A missing GPU or DDA command leaves its list null.
       `discover` now records `nestedVirtualization` and
@@ -792,7 +795,7 @@ typeCaveats:
       makes one short read-only call and stops the run if the host does not
       report exactly one Hyper-V host. `discover`, `gpuState` and `waitReady` skip it.
       Skip it with `--skip-check-label live`.
-      Without a cancellation signal, the check runs until completion or timeout. The
+      Swamp currently supplies no cancellation signal to this check, so it runs until completion or timeout. The
       SSH timeout is capped at 30 seconds. The local wait allows 10 more
       seconds.
     - **The common logger records the method name at start and on failure.**
@@ -805,12 +808,17 @@ typeCaveats:
     end or reach their own timeout: updatesInstall, provisionWindows, waitReady,
     buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and
     the hash steps of attachIso and uploadImage. Do not start the same method
-    again at once; run discover first.
+    again at once. Run `discover` on `@jpisgeek/hyperv/host` first.
 
     Attach one ISO at a time under the host's VirtualMachinePath. Stop the
     VM before you attach or detach it.
-    For an unsigned Linux installer, use `provisionLinux` with `secureBoot` set to
-    `off`. `createVm` enables Secure Boot. Attaching an ISO leaves Secure Boot
+    `attachIso` can hash the ISO before it rejects an existing drive or a missing boot disk.
+    Recovery can hash it again, so allow two full `timeoutSec` periods plus SSH checks.
+    A retry accepts the same ISO but cannot promote it to first boot.
+    To change that priority, run `detachIso`, then `attachIso` with `bootFirst` set to true.
+
+    For an unsigned Linux installer, first upload a Linux disk image and use
+    `provisionLinux` with `secureBoot` set to `off`. An ISO alone is insufficient. `createVm` enables Secure Boot. Attaching an ISO leaves Secure Boot
     unchanged.
 
     **Network adapters.** MAC address spoofing is off by default. It lets
@@ -968,7 +976,7 @@ typeCaveats:
     plus `timeoutSec` plus 120 seconds. Finish and failure cleanup remove
     only that value after they confirm the partial is gone.
     `restartHost` checks before work and again under the restart gate.
-    It refuses with `upload-running:<id>` until expiry. It ignores expired
+    It reports one active ID with `upload-running:<id>`. Other uploads may also be active. It ignores expired
     values and lists their IDs in `expiredUploadMarkers` in the restart record.
     A readable stale marker can expire on its own. An unreadable or invalid
     marker blocks restart with `upload-marker-unreadable` regardless of age.
@@ -1014,7 +1022,7 @@ typeCaveats:
     end or reach their own timeout: updatesInstall, provisionWindows, waitReady,
     buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and
     the hash steps of attachIso and uploadImage. Do not start the same method
-    again at once; run discover first.
+    again at once. Run `discover` on `@jpisgeek/hyperv/host` first.
 
     **Upload.** `uploadImage` checks SHA-256 locally and on the host. Use
     OpenSSH 8.7 or later with SFTP and an existing folder under VirtualMachinePath.
@@ -1026,6 +1034,9 @@ typeCaveats:
     finish that timed out can still complete on the host. A leftover
     `.partial` blocks retries and `deleteDisk` cannot remove it. Confirm that the upload has stopped and the file belongs to it.
     Delete the leftover file by hand on the host before retrying.
+    If the host cannot release the gate after reservation, both the partial file and its marker can remain.
+    Windows can accept deletion while another program holds the file open.
+    Wait for that handle to close before you retry.
 
     **Upload markers.** Each reservation writes one string value under
     `HKLM:\SOFTWARE\swamp-hyperv-uploads`. Its name is a random 32-digit hex ID.
@@ -1033,7 +1044,7 @@ typeCaveats:
     plus `timeoutSec` plus 120 seconds. Finish and failure cleanup remove
     only that value after they confirm the partial is gone.
     `restartHost` checks before work and again under the restart gate.
-    It refuses with `upload-running:<id>` until expiry. It ignores expired
+    It reports one active ID with `upload-running:<id>`. Other uploads may also be active. It ignores expired
     values and lists their IDs in `expiredUploadMarkers` in the restart record.
     A readable stale marker can expire on its own. An unreadable or invalid
     marker blocks restart with `upload-marker-unreadable` regardless of age.
@@ -1069,7 +1080,7 @@ typeCaveats:
     end or reach their own timeout: updatesInstall, provisionWindows, waitReady,
     buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and
     the hash steps of attachIso and uploadImage. Do not start the same method
-    again at once; run discover first.
+    again at once. Run `discover` on `@jpisgeek/hyperv/host` first.
 
     **Windows updates (since 2026.12.23.1).** Four methods patch the Hyper-V host.
     **Approving an update accepts its license terms:** `updatesInstall`

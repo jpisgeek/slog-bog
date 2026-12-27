@@ -59,7 +59,7 @@ After a lost connection, these methods keep running on the host until they end
 or reach their own timeout: updatesInstall, provisionWindows, waitReady,
 buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and the
 hash steps of attachIso and uploadImage. Do not start the same method again at
-once; run discover first.
+once. Run `discover` on `@jpisgeek/hyperv/host` first.
 
 **Windows updates (since 2026.12.23.1).** Four methods patch the Hyper-V host.
 **Approving an update accepts its license terms:** `updatesInstall` accepts the

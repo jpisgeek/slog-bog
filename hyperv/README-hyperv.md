@@ -285,8 +285,9 @@ cloud-init runs growpart on the next boot.
 
 #### `attachIso`
 
-Verify an ISO and add a DVD drive to a stopped Generation 2 VM without a DVD
-drive. Optionally boot from it first.
+Verify an ISO and attach it to a stopped Generation 2 VM. Optionally boot from
+it first. A retry accepts one drive with the same ISO if the requested boot
+priority is already met.
 
 | argument      | type    | required | default | description                                     |
 | ------------- | ------- | -------- | ------- | ----------------------------------------------- |
@@ -410,7 +411,8 @@ once; run discover first.
 **This type still works.** Swamp moves the stored global arguments `user` and
 `timeoutSec` to `sshUser` and `sshTimeoutSec`. Use `@jpisgeek/hyperv/host`,
 `/vm`, `/image` and `/updates` for new setups; see "Which type to use" on the
-package page. Its methods are the same definitions as theirs.
+package page. Its method definitions are separate copies with the same handlers,
+schemas and descriptions.
 
 **Change history.**
 
@@ -442,9 +444,14 @@ SSH call.
 
 **Change notes (2026.12.26.2).**
 
+- `setNetworkAdapter` changes MAC address spoofing. `discover` records each
+  adapter's MAC address, spoofing setting, switch, VLAN and IPv4 addresses.
 - `attachIso` verifies and mounts an ISO. `detachIso` removes the DVD drive.
 - `resizeDisk` grows a VHDX. A failure can leave the disk grown. `uploadImage`
   copies a VHDX to the host. `consoleThumbnail` captures the VM screen as a PNG.
+  `imageBytes` counts the raw bytes from Hyper-V, including the optional
+  four-byte header. See the console notes in [the VM guide](README-vm.md) for
+  the frame layout.
 - **Read GPU and VM settings.** `gpuState` reads GPU partitions and assignable
   devices. A missing GPU or DDA command leaves its list null. `discover` now
   records `nestedVirtualization` and `secureBoot` for each VM. Secure Boot is
@@ -743,9 +750,9 @@ SSH call.
   the host or a guest, the `host-answers` check (label `live`) makes one short
   read-only call and stops the run if the host does not report exactly one
   Hyper-V host. `discover`, `gpuState` and `waitReady` skip it. Skip it with
-  `--skip-check-label live`. Without a cancellation signal, the check runs until
-  completion or timeout. The SSH timeout is capped at 30 seconds. The local wait
-  allows 10 more seconds.
+  `--skip-check-label live`. Swamp currently supplies no cancellation signal to
+  this check, so it runs until completion or timeout. The SSH timeout is capped
+  at 30 seconds. The local wait allows 10 more seconds.
 - **The common logger records the method name at start and on failure.** On
   success it records the method name and record count. Individual methods can
   also log VM and checkpoint names.

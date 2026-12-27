@@ -73,7 +73,6 @@ export const NetworkAdapterRecord = z.object({
 }).strict();
 
 const SetNetworkAdapterScript = RESOLVE_ONE_VM_FROM_DATA + String.raw`
-if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }
 function Get-OneAdapter {
   $matchesByMac = @(Get-VMNetworkAdapter -VM $vm | Where-Object {
     Test-SameText ([string]$_.MacAddress).ToUpperInvariant() $Data.macAddress
@@ -114,7 +113,8 @@ export async function setNetworkAdapter(
     "setNetworkAdapter reply",
   );
   if (
-    record.vmName !== args.vmName || record.macAddress !== args.macAddress ||
+    !sameName(record.vmName, args.vmName) ||
+    record.macAddress !== args.macAddress ||
     record.macAddressSpoofing !== args.macAddressSpoofing
   ) {
     throw new Error("network adapter read-back differs");
@@ -125,7 +125,7 @@ export async function setNetworkAdapter(
       await resourceId(
         targetKey(g),
         "vm-adapter",
-        args.vmName,
+        record.vmName,
         args.macAddress,
       ),
       record,
@@ -456,7 +456,6 @@ export const AttachIsoArgs = IsoTarget.extend({
 
 const IsoVm = RESOLVE_ONE_VM_FROM_DATA + String.raw`
 if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
-if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }
 $dvds = @(Get-VMDvdDrive -VM $vm)
 function Test-FirstDevice($drive) {
   $first = @((Get-VMFirmware -VM $vm).BootOrder)[0]
@@ -482,6 +481,7 @@ if ($dvds.Count -eq 1) {
   } else { $firstBoot = Test-FirstDevice $dvds[0] }
 }
 [pscustomobject]@{
+  vmName = $vm.Name
   vmId = [string]$vm.Id
   driveId = $driveId
   path = $mediaPath
@@ -490,6 +490,7 @@ if ($dvds.Count -eq 1) {
 `;
 
 const IsoPinned = IsoVm + String.raw`
+if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }
 if (-not (Test-SameName ([string]$vm.Id) $Data.vmId)) { throw 'VM name differs' }
 `;
 
@@ -605,8 +606,9 @@ export async function changeIso(input: unknown, ctx: Ctx, attach: boolean) {
       script: IsoRead,
       data: { vmName: args.vmName },
     });
-    return parseRow(
+    const observed = parseRow(
       z.object({
+        vmName: SafeName,
         vmId: z.string().min(1),
         driveId: z.string(),
         path: z.string(),
@@ -615,12 +617,21 @@ export async function changeIso(input: unknown, ctx: Ctx, attach: boolean) {
       oneEnvelope(raw, what),
       what,
     );
+    if (!sameName(observed.vmName, args.vmName)) {
+      throw new Error("VM result target mismatch");
+    }
+    return observed;
   }
   const before = await observe();
   async function execute(script: string) {
     const raw = await runPowerShell(host, "", ctx.signal, {
       script,
-      data: { ...args, vmId: before.vmId, driveId: before.driveId },
+      data: {
+        ...args,
+        vmName: before.vmName,
+        vmId: before.vmId,
+        driveId: before.driveId,
+      },
     });
     const { firstBoot } = parseRow(
       z.object({ firstBoot: z.boolean() }).strict(),
@@ -640,7 +651,8 @@ export async function changeIso(input: unknown, ctx: Ctx, attach: boolean) {
     const after = ctx.signal.aborted
       ? undefined
       : await observe().catch(() => undefined);
-    const sameVm = after && after.vmId === before.vmId;
+    const sameVm = after && after.vmId === before.vmId &&
+      after.vmName === before.vmName;
     const rollback = reason.includes("iso-rollback-failed");
     let recovered: boolean | undefined;
     if (sameVm && !rollback && !reason.includes("host-work-release-failed")) {
@@ -664,9 +676,9 @@ export async function changeIso(input: unknown, ctx: Ctx, attach: boolean) {
   return [
     await ctx.writeResource(
       "dvdDrive",
-      await resourceId(targetKey(g), "dvd-drive", args.vmName),
+      await resourceId(targetKey(g), "dvd-drive", before.vmName),
       {
-        vmName: args.vmName,
+        vmName: before.vmName,
         isoPath: iso?.isoPath ?? null,
         isoSha256: iso?.isoSha256 ?? null,
         firstBoot,

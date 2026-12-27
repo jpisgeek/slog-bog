@@ -241,7 +241,13 @@ const CASES: Case[] = [
       isoSha256: "a".repeat(64),
       bootFirst: true,
     },
-    replies: [{ vmId: "vm-id", driveId: "", path: "", firstBoot: false }, {
+    replies: [{
+      vmName: "vm1",
+      vmId: "vm-id",
+      driveId: "",
+      path: "",
+      firstBoot: false,
+    }, {
       firstBoot: true,
     }],
   },
@@ -249,6 +255,7 @@ const CASES: Case[] = [
     method: "detachIso",
     args: { vmName: "vm1", confirmName: "vm1" },
     replies: [{
+      vmName: "vm1",
       vmId: "vm-id",
       driveId: "dvd-id",
       path: "C:\\VMs\\setup.iso",
@@ -431,6 +438,7 @@ const CASES: Case[] = [
     method: "consoleThumbnail",
     args: { vmName: "vm1" },
     replies: [{
+      vmName: "vm1",
       width: 640,
       height: 480,
       imageBytes: 614400,
@@ -446,7 +454,12 @@ const CASES: Case[] = [
       password: ADMIN_FIXTURE,
       script: "hostname",
     },
-    replies: [{ output: "VM1\n", exitStatus: 0, truncated: false }],
+    replies: [{
+      vmName: "vm1",
+      output: "VM1\n",
+      exitStatus: 0,
+      truncated: false,
+    }],
   },
 ];
 
@@ -529,6 +542,7 @@ class FakeCommand {
  * caller may own, so a test can see writes made before a rejection.
  */
 async function run(c: Case, replies: unknown[], written: unknown[] = []) {
+  const ids: string[] = [];
   const real = Deno.Command;
   const clock = { ...waitClock };
   let fakeNow = 0;
@@ -547,6 +561,7 @@ async function run(c: Case, replies: unknown[], written: unknown[] = []) {
     signal: new AbortController().signal,
     logger: { info: silent, warning: silent, debug: silent, error: silent },
     writeResource: (spec: string, id: string, data: unknown) => {
+      ids.push(id);
       written.push(data);
       return Promise.resolve({ spec, id });
     },
@@ -564,7 +579,7 @@ async function run(c: Case, replies: unknown[], written: unknown[] = []) {
     );
     // deno-lint-ignore no-explicit-any
     await (def.execute as any)(args, ctx);
-    return { written, left: queue.length };
+    return { ids, written, left: queue.length };
   } finally {
     // deno-lint-ignore no-explicit-any
     (Deno as any).Command = real;
@@ -1595,6 +1610,93 @@ const VARIANTS: (Case & { name: string })[] = [
   },
 ];
 
+Deno.test("a host reply for a different VM cannot supply a record name", async () => {
+  for (
+    const method of [
+      "attachIso",
+      "detachIso",
+      "consoleThumbnail",
+      "guestExec",
+      "setNetworkAdapter",
+      "checkpoint",
+    ] as const
+  ) {
+    const c = structuredClone(ALT(method));
+    if (method === "checkpoint") {
+      c.replies[c.replies.length - 1] = CPS({ ...CP, VMName: "other" });
+    } else {
+      c.replies[0].vmName = "other";
+    }
+    const writes: unknown[] = [];
+    await assertRejects(
+      () => run(c, c.replies, writes),
+      Error,
+      method === "setNetworkAdapter"
+        ? "network adapter read-back differs"
+        : "VM result target mismatch",
+    );
+    assertEquals(writes, [], method);
+  }
+});
+
+Deno.test("VM records use the host spelling even when caller case differs", async () => {
+  const hostName = "vM1";
+  function hostReplies(c: Case): Step[] {
+    return JSON.parse(
+      JSON.stringify(c.replies),
+      (key, value) =>
+        ["Name", "name", "vmName", "VMName"].includes(key) && value === "vm1"
+          ? hostName
+          : value,
+    );
+  }
+  const discover = ALT("discover");
+  const inventory = await run(discover, hostReplies(discover));
+  const vmId = inventory
+    .ids[inventory.written.findIndex((row) => (row as Json).name === hostName)];
+  assert(vmId);
+  for (
+    const method of [
+      "createVm",
+      "provisionWindows",
+      "provisionLinux",
+      "setProcessor",
+      "setMemory",
+      "waitReady",
+      "attachIso",
+      "detachIso",
+      "consoleThumbnail",
+      "guestExec",
+      "checkpoint",
+      "restoreCheckpoint",
+      "removeCheckpoint",
+      "setNetworkAdapter",
+      "resizeDisk",
+    ] as const
+  ) {
+    const c = structuredClone(ALT(method));
+    if (method === "removeCheckpoint") {
+      const remaining = { ...CP, Name: "cp2" };
+      c.replies = [CPS(CP, remaining), DONE, CPS(remaining), CPS(remaining)];
+    }
+    c.replies = hostReplies(c);
+    c.args.vmName = hostName;
+    if ("confirmName" in c.args) c.args.confirmName = hostName;
+    const expected = await withFixedRandom(() => run(c, c.replies));
+    const args = {
+      ...c.args,
+      vmName: "Vm1",
+      ...("confirmName" in c.args ? { confirmName: "Vm1" } : {}),
+    };
+    const actual = await withFixedRandom(() => run({ ...c, args }, c.replies));
+    assertEquals(actual.ids, expected.ids, method);
+    assertEquals(actual.written.length, 1, method);
+    const row = actual.written[0] as Json;
+    assertEquals(row.vmName ?? row.name, hostName, method);
+    if (!("vmName" in row)) assertEquals(actual.ids, [vmId], method);
+  }
+});
+
 /** Replace crypto randomness with a counter for the duration of fn. */
 async function withFixedRandom<T>(fn: () => Promise<T>): Promise<T> {
   const realValues = crypto.getRandomValues.bind(crypto);
@@ -1624,7 +1726,15 @@ async function withFixedRandom<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const ISO_NOW = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g;
+// Keep host timestamps from the fixtures exact. Only the local clock varies.
+const clockFields: Partial<Record<Case["method"], string>> = {
+  uploadImage: "uploadedAt",
+  updatesScan: "scannedAt",
+  updatesInstall: "installedAt",
+  restartHost: "requestedAt",
+  waitHost: "checkedAt",
+  consoleThumbnail: "takenAt",
+};
 
 async function captureGolden(): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
@@ -1637,9 +1747,18 @@ async function captureGolden(): Promise<Record<string, unknown>> {
     const written: unknown[] = [];
     await withFixedRandom(() => run(c, c.replies, written));
     if (c.method === "uploadImage") (written[0] as Json).elapsedMs = 0;
+    const field = clockFields[c.method];
+    if (field) {
+      const row = written[0] as Json;
+      assert(
+        typeof row[field] === "string" &&
+          new Date(row[field]).toISOString() === row[field],
+      );
+      row[field] = "<now>";
+    }
     out[c.name] = {
       spawns: raw,
-      written: JSON.parse(JSON.stringify(written).replace(ISO_NOW, "<now>")),
+      written: JSON.parse(JSON.stringify(written)),
     };
   }
   return out;

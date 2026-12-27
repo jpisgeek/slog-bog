@@ -10,6 +10,7 @@ import {
   HistoricalRestartFields,
   HostStateScript,
   judgeBootOrder,
+  MAX_UPLOAD_SECONDS,
   noneReadable,
   PsBootOrder,
   PsHostState,
@@ -529,7 +530,7 @@ function Get-ExpiredUploads {
         if (-not $value.StartsWith($prefix, [StringComparison]::Ordinal)) { throw 'hyperv-upload:marker-unreadable' }
         $end = [DateTime]::ParseExact($value.Substring($prefix.Length), 'o', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
         if (-not $end.Kind.Equals([DateTimeKind]::Utc)) { throw 'hyperv-upload:marker-unreadable' }
-        if ($end -gt [DateTime]::UtcNow.AddSeconds(3600 + 120 + 5)) { throw 'hyperv-upload:marker-unreadable' }
+        if ($end -gt [DateTime]::UtcNow.AddSeconds(${MAX_UPLOAD_SECONDS} + 120 + 5)) { throw 'hyperv-upload:marker-unreadable' }
         if ($end -gt [DateTime]::UtcNow) { $running = $id } else { $id }
       }
     } finally { $key.Dispose() }

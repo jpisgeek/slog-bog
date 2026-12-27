@@ -623,7 +623,10 @@ export function classifyRemote(stderr: string): string {
   );
   if (work) return "host-" + work[1];
   const running = stderr.match(/hyperv-upload:running:([a-f0-9]{32})\b/);
-  if (running) return "upload-running:" + running[1];
+  if (running) {
+    return "upload-running:" + running[1] +
+      "; other uploads may also be running";
+  }
   if (stderr.includes("hyperv-upload:marker-unreadable")) {
     return "upload-marker-unreadable";
   }

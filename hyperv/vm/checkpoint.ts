@@ -185,6 +185,9 @@ $c = @(Get-VMSnapshot -VM $vm |
     oneEnvelope(await runPowerShell(g, ps, signal), "checkpoints"),
     "checkpoint envelope",
   );
+  if (top.checkpoints.some((row) => !sameName(row.VMName, vmName))) {
+    throw new Error("VM result target mismatch");
+  }
   return top.checkpoints;
 }
 

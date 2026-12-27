@@ -164,7 +164,7 @@ export const VM_METHODS = {
   },
   attachIso: {
     description:
-      "Verify an ISO and add a DVD drive to a stopped Generation 2 VM without a DVD drive. Optionally boot from it first.",
+      "Verify an ISO and attach it to a stopped Generation 2 VM. Optionally boot from it first. A retry accepts one drive with the same ISO if the requested boot priority is already met.",
     arguments: AttachIsoArgs,
     execute: logged("attachIso", (input, ctx) => changeIso(input, ctx, true)),
   },

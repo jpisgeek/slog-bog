@@ -178,8 +178,9 @@ cloud-init runs growpart on the next boot.
 
 #### `attachIso`
 
-Verify an ISO and add a DVD drive to a stopped Generation 2 VM without a DVD
-drive. Optionally boot from it first.
+Verify an ISO and attach it to a stopped Generation 2 VM. Optionally boot from
+it first. A retry accepts one drive with the same ISO if the requested boot
+priority is already met.
 
 | argument      | type    | required | default | description                                     |
 | ------------- | ------- | -------- | ------- | ----------------------------------------------- |
@@ -288,12 +289,18 @@ After a lost connection, these methods keep running on the host until they end
 or reach their own timeout: updatesInstall, provisionWindows, waitReady,
 buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and the
 hash steps of attachIso and uploadImage. Do not start the same method again at
-once; run discover first.
+once. Run `discover` on `@jpisgeek/hyperv/host` first.
 
 Attach one ISO at a time under the host's VirtualMachinePath. Stop the VM before
-you attach or detach it. For an unsigned Linux installer, use `provisionLinux`
-with `secureBoot` set to `off`. `createVm` enables Secure Boot. Attaching an ISO
-leaves Secure Boot unchanged.
+you attach or detach it. `attachIso` can hash the ISO before it rejects an
+existing drive or a missing boot disk. Recovery can hash it again, so allow two
+full `timeoutSec` periods plus SSH checks. A retry accepts the same ISO but
+cannot promote it to first boot. To change that priority, run `detachIso`, then
+`attachIso` with `bootFirst` set to true.
+
+For an unsigned Linux installer, first upload a Linux disk image and use
+`provisionLinux` with `secureBoot` set to `off`. An ISO alone is insufficient.
+`createVm` enables Secure Boot. Attaching an ISO leaves Secure Boot unchanged.
 
 **Network adapters.** MAC address spoofing is off by default. It lets the guest
 send frames with other source MAC addresses. To change it while the VM runs,

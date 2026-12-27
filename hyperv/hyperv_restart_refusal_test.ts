@@ -142,7 +142,13 @@ const work: Case[] = [
       isoSha256: "a".repeat(64),
       bootFirst: true,
     },
-    before: [{ vmId: "vm-id", driveId: "", path: "", firstBoot: false }],
+    before: [{
+      vmName: "vm1",
+      vmId: "vm-id",
+      driveId: "",
+      path: "",
+      firstBoot: false,
+    }],
     readBack: true,
   },
   {
@@ -238,6 +244,11 @@ async function refuse(c: Case, marker: string, reason: string) {
       Error,
       reason,
     );
+    if (c.method === "provisionWindows") {
+      assert(
+        error.message.includes("the one-time password may still be valid"),
+      );
+    }
     assertFalse(error.message.includes("REMOTE-"));
     assertEquals(writes, 0);
     if (c.uploadStep) {
@@ -331,6 +342,32 @@ for (const uploadStep of ["FinishUpload", "CleanUpload"] as const) {
   });
 }
 
+Deno.test("only image stages that can leave a temporary VHD warn about it", async () => {
+  const c = work.find((c) => c.method === "buildWindowsImage")!;
+  for (
+    const stage of [
+      "mount-iso",
+      "resolve-media",
+      "select-edition",
+      "prepare-output",
+      "create-vhd",
+      "mount-vhd",
+      "restore-image",
+    ]
+  ) {
+    const { message } = await refuse(
+      c,
+      "win-image-stage:" + stage,
+      "win-image-" + stage,
+    );
+    assertEquals(
+      message.includes("a temporary file may remain"),
+      ["create-vhd", "mount-vhd", "restore-image"].includes(stage),
+      stage,
+    );
+  }
+});
+
 for (const c of work) {
   Deno.test(`${c.method} refuses while a restart holds the gate`, async () => {
     const { script } = await refuse(
@@ -365,8 +402,15 @@ for (const preflight of [true, false]) {
             }],
           },
           "hyperv-upload:" + code,
-          "upload-" + code,
+          "upload-" + code +
+            (code.startsWith("running:")
+              ? "; other uploads may also be running"
+              : ""),
         );
+        const max =
+          model.methods.uploadImage.arguments.shape.timeoutSec.unwrap()
+            .maxValue;
+        assert(script.includes("AddSeconds(" + max + " + 120 + 5)"));
         assert(script.includes("foreach ($id in $key.GetValueNames())"));
         assert(script.includes("if ($end -gt [DateTime]::UtcNow)"));
         const read = script.indexOf("@(Get-ExpiredUploads)");
@@ -410,7 +454,7 @@ $fake | Add-Member ScriptMethod GetValueKind { [Microsoft.Win32.RegistryValueKin
 $fake | Add-Member ScriptMethod Dispose {}
 foreach ($case in 'live','expired','invalid','future','vanished','listed-null') {
   $fake.Listed = $true
-  $seconds = switch ($case) { live { 60 } expired { -60 } future { 4000 } }
+  $seconds = switch ($case) { live { 3720 } expired { -60 } future { 4000 } }
   $fake.Value = if ($seconds) {
     '1:' + $name + ':' + [DateTime]::UtcNow.AddSeconds($seconds).ToString('o', [Globalization.CultureInfo]::InvariantCulture)
   } elseif ($case -eq 'invalid') { 'invalid' } else { $null }

@@ -102,17 +102,17 @@ fails, the read stops with `gpu-read-failed`.
 contains only version 1, that ID and the host UTC time at reservation plus
 `timeoutSec` plus 120 seconds. Finish and failure cleanup remove only that value
 after they confirm the partial is gone. `restartHost` checks before work and
-again under the restart gate. It refuses with `upload-running:<id>` until
-expiry. It ignores expired values and lists their IDs in `expiredUploadMarkers`
-in the restart record. A readable stale marker can expire on its own. An
-unreadable or invalid marker blocks restart with `upload-marker-unreadable`
-regardless of age. An end more than 3,725 seconds ahead of host UTC (3,600 + 120
-seconds plus 5 seconds of slack) is invalid. After a clock correction, such a
-marker blocks restart until you remove it by hand as described below. **Remove a
-value only after you confirm no upload runs.** Inspect the key in Registry
-Editor. Delete only the stale or unreadable value by name. Keep the key and all
-other values. In elevated PowerShell, use its exact value name in place of
-`<id>`.
+again under the restart gate. It reports one active ID with
+`upload-running:<id>`. Other uploads may also be active. It ignores expired
+values and lists their IDs in `expiredUploadMarkers` in the restart record. A
+readable stale marker can expire on its own. An unreadable or invalid marker
+blocks restart with `upload-marker-unreadable` regardless of age. An end more
+than 3,725 seconds ahead of host UTC (3,600 + 120 seconds plus 5 seconds of
+slack) is invalid. After a clock correction, such a marker blocks restart until
+you remove it by hand as described below. **Remove a value only after you
+confirm no upload runs.** Inspect the key in Registry Editor. Delete only the
+stale or unreadable value by name. Keep the key and all other values. In
+elevated PowerShell, use its exact value name in place of `<id>`.
 
 ```powershell
 $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\swamp-hyperv-uploads', $true)

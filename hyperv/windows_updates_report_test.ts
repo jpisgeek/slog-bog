@@ -1237,7 +1237,11 @@ Deno.test("split types: two host instances restarting in one run are not judged"
   assertEquals(j.clean, false);
   assertStringIncludes(
     out.markdown,
-    "More than one host definition ran restartHost or waitHost. The report cannot judge this run.",
+    "- multiple host definitions ran restartHost or waitHost",
+  );
+  assertEquals(
+    out.markdown.split("host definition").length,
+    2,
   );
 });
 
@@ -1275,7 +1279,7 @@ Deno.test("split types: an ambiguous run is never clean, also without a needed r
   assertEquals(j.clean, false);
   assert(
     j.reasons.includes(
-      "More than one host definition ran restartHost or waitHost. The report cannot judge this run.",
+      "multiple host definitions ran restartHost or waitHost",
     ),
   );
 });

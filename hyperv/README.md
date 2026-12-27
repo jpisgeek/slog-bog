@@ -79,19 +79,19 @@ addressFrom: kvp-or-neighbor`, and `restartHost` refuses while a
 guarded VM or image operation holds a host-work slot. See each type's page for
 details.
 
-**Live checks for this release.** On a Hyper-V host, we ran `discover`,
-`gpuState`, `uploadImage`, `provisionLinux` with Secure Boot on, `start`,
-`stop`, `setProcessor`, `setMemory`, `resizeDisk` with an explicit timeout,
-`attachIso` and `detachIso`. We read back MAC spoofing as disabled with
+**Live checks for this release.** On earlier builds of this release, we ran
+`discover`, `gpuState`, `uploadImage`, `provisionLinux` with Secure Boot on,
+`start`, `stop`, `setProcessor`, `setMemory`, `resizeDisk` with an explicit
+timeout, `attachIso` and `detachIso`. We read back MAC spoofing as disabled with
 `setNetworkAdapter`. `delete` removed the VM, its disks and its empty folder.
 `consoleThumbnail` returned a picture before the offset fix. We checked the
-corrected offset locally on that capture, without rerunning the method.
+corrected offset locally with a separate raw frame captured at the same time. We
+did not rerun the method.
 
 We did not run `restartHost` or `updatesInstall` live. Only fake-host tests
 covered the restart guard's semaphore and mutex. We did not enable MAC spoofing
 or get an address with `kvp-or-neighbor`. We left nested virtualization off in
-`provisionLinux` here. A separate microVM test ran with nested virtualization
-on.
+`provisionLinux`.
 
 `setProcessor` and `setMemory` replace the stored `vm` record with their fields
 until the next `discover`.
@@ -284,9 +284,9 @@ logs as able to hold any script you run.
 - **Names you pass in appear in errors and logs.** VM and checkpoint names from
   your arguments are named in error messages and log lines, so they reach
   retained run records and any log system those feed. Checkpoint IDs include the
-  VM and checkpoint names. The `vm` tag contains the VM name. Errors and logs
-  can include caller-supplied names and validated host values. They omit raw
-  remote output.
+  VM and checkpoint names. The `vm` tag on checkpoint records contains the VM
+  name. Errors and logs can include caller-supplied names and validated host
+  values. They omit raw remote output.
 - **Windows can log a `guestExec` script.** Swamp redacts the `script` argument,
   but host module logging (event 4103) and guest script-block logging
   (event 4104) can record its full text, and Windows logs suspicious script
@@ -418,9 +418,8 @@ including `vm` records for other VMs.
 wildcards, so `*` is a well-formed argument that means _every_ machine. Every
 name this model accepts is refused if it contains `*`, `?`, `[` or `]`, or the
 backtick that escapes them, along with control characters and surrounding
-whitespace. Repeating a wildcard would satisfy a simple equality check. The
-model also rejects wildcard characters and requires exactly one literal name
-match. Hyper-V also matches names regardless of case, so a host can hold two VMs
+whitespace. Repeating a wildcard in a confirmation would still select every
+matching VM. Hyper-V ignores case when matching names. A host can hold two VMs
 whose names differ only in case. Every method that targets a VM by name counts
 the matches and refuses unless there is exactly one, then acts on that VM object
 or its ID, never on the name again. The same rule applies to names read from the
