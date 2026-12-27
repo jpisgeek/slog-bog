@@ -76,6 +76,9 @@ export function anyRestartPending(s: Signals): boolean {
   if (noneReadable(s)) throw new Error("restart-signal-unknown");
   return names.some((name) => s[name] === true);
 }
+export function registryUnread(s: Signals) {
+  return names.some((name) => name !== "updateAgent" && s[name] === null);
+}
 export function noneReadable(s: Signals) {
   return names.every((name) => s[name] === null);
 }
@@ -182,10 +185,9 @@ function Read-RestartKey($path) {
   try { return (Test-Present $path) } catch { return $null }
 }
 function Assert-RestartSignal($state) {
-  foreach ($value in $state.restartPending.Values) {
-    if ($value -is [bool]) { return }
+  foreach ($name in @('componentServicing', 'windowsUpdate', 'restartRequested')) {
+    if ($state.restartPending[$name] -isnot [bool]) { throw "hyperv-updates:restart-signal-unknown" }
   }
-  throw "hyperv-updates:restart-signal-unknown"
 }
 function Get-HostState {
   $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop

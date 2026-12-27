@@ -961,7 +961,7 @@ Deno.test("a requested restart keeps installs out until the next boot", () => {
   // The install refuses while the key exists, under the lock, before cleanup.
   const i = code(InstallScript.slice(f.length));
   const refuse = i.indexOf(
-    `if (Test-Present ('HKLM:\\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }`,
+    `if ($initial.restartPending.restartRequested) { throw "hyperv-updates:restart-requested" }`,
   );
   assert(refuse > i.indexOf("$installLock = Enter-InstallLock"));
   assert(refuse < i.indexOf("$leftTasks = Get-UpdateTasks"));
@@ -996,7 +996,7 @@ Deno.test("a second restart request is refused and never removes the first one's
   const r = code(RestartScript.slice(UPDATE_FUNCTIONS.length));
   const lock = r.indexOf("$installLock = Enter-InstallLock");
   const refuse = r.indexOf(
-    `if (Test-Present ('HKLM:\\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }`,
+    `if ($initial.restartPending.restartRequested) { throw "hyperv-updates:restart-requested" }`,
   );
   assert(lock >= 0 && lock < refuse);
   assert(refuse < r.indexOf("Stop-VM -VM $vm"));
@@ -1815,9 +1815,20 @@ Deno.test("selected and unknown never appear together in an install result", () 
   );
 });
 
-Deno.test("install and restart require a readable signal before changes", () => {
+Deno.test("install and restart require all registry signals before changes", () => {
   for (const script of [InstallScript, RestartScript]) {
-    assertStringIncludes(script, "Assert-RestartSignal (Get-HostState)");
+    assertStringIncludes(
+      script,
+      "$initial = Get-HostState\nAssert-RestartSignal $initial\nif ($initial.restartPending.restartRequested)",
+    );
+    assertStringIncludes(
+      script,
+      "foreach ($name in @('componentServicing', 'windowsUpdate', 'restartRequested'))",
+    );
+    assertStringIncludes(
+      script,
+      "if ($state.restartPending[$name] -isnot [bool])",
+    );
     assertStringIncludes(
       script,
       'throw "hyperv-updates:restart-signal-unknown"',

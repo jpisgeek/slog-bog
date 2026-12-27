@@ -73,9 +73,10 @@ No arguments.
 
 ## Notes
 
-`restartHost` and `waitHost` use the restart signals they can read. They list
-unread signals in `restartSignalsUnread` and stop with `restart-signal-unknown`
-only if they cannot read any signal.
+Only `updateAgent` may be unread over SSH during `updatesInstall`, `restartHost`
+or `waitHost`. An unreadable registry signal stops these methods with
+`restart-signal-unknown`. `updatesScan` records the signal as null and stops
+only if no signal is readable.
 
 **What `waitHost` can and cannot tell you.** `waitHost` says that the host
 booted after `sinceBootTime`, that the boot time stayed the same for
@@ -85,7 +86,7 @@ one of them, the update agent's own flag (`updateAgent`). So a `waitHost` record
 over SSH can say "stable" while the update agent still wants a restart that the
 other three signals do not show. The record lists every signal it could not read
 in `restartSignalsUnread`, with the reason (`updateAgent`, "not readable over
-SSH"). If no signal can be read, `waitHost` does not say "stable" and stops with
+SSH"). If any registry signal is unreadable, `waitHost` stops with
 `restart-signal-unknown`.
 
 If you must be sure that no restart is pending: look on the host itself

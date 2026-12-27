@@ -1332,6 +1332,19 @@ Deno.test("clean names unread signals and requires the final scan list", async (
     })).json.clean,
     false,
   );
+  const unread = await check({
+    restartPendingDetail: {
+      ...after.restartPendingDetail,
+      windowsUpdate: null,
+      updateAgent: false,
+    },
+    restartSignalsUnread: [{
+      signal: "windowsUpdate",
+      reason: "registry key unreadable",
+    }],
+  });
+  assertEquals(unread.json.clean, false);
+  assertEquals(unread.json.after?.restartPending, null);
   const legacy = await check({ restartSignalsUnread: undefined });
   assertEquals(legacy.json.clean, false);
   assert(legacy.json.after);

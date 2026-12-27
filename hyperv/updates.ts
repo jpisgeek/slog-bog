@@ -11,6 +11,7 @@ import {
   noneReadable,
   PsBootOrder,
   PsHostState,
+  registryUnread,
   restartDetails,
   restartFacts,
   RestartFields,
@@ -477,8 +478,9 @@ function Remove-WorkFolder([string]$path) {
 #    cleanup or restart can act at the same time.
 $installLock = Enter-InstallLock
 try {
-Assert-RestartSignal (Get-HostState)
-if (Test-Present ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
+$initial = Get-HostState
+Assert-RestartSignal $initial
+if ($initial.restartPending.restartRequested) { throw "hyperv-updates:restart-requested" }
 # 1. Leftovers from an earlier run: refuse while one runs, else remove them.
 $cleaned = @()
 $leftTasks = Get-UpdateTasks
@@ -904,8 +906,11 @@ export async function updatesInstall(
       result.overallHresult < 0);
   const summary = summariseInstall(result.items);
   const signals = reply.host.restartPending;
-  const facts = noneReadable(signals)
-    ? { ...restartDetails(signals), restartPending: null }
+  const facts = registryUnread(signals)
+    ? {
+      ...restartDetails(signals),
+      restartPending: Object.values(signals).includes(true) ? true : null,
+    }
     : restartFacts(signals);
   const record = UpdateInstallSchema.parse({
     targetDigest: await targetDigest(g),
@@ -962,7 +967,7 @@ export async function updatesInstall(
   if (summary.failed.length || summary.installedWithErrors.length) {
     throw new Error("updatesInstall: update-item-failed. " + SCAN_AGAIN);
   }
-  if (noneReadable(signals)) {
+  if (registryUnread(signals)) {
     throw new Error("updatesInstall: restart-signal-unknown. " + SCAN_AGAIN);
   }
   ctx.logger.info(
@@ -1014,7 +1019,7 @@ export const UPDATES_RESOURCES = {
   },
   updateInstall: {
     description:
-      "Outcomes. Null `restartPending` means no signal was readable.",
+      "Outcomes. Null `restartPending` means a registry signal was unread and no restart need was confirmed.",
     schema: UpdateInstallSchema,
     lifetime: "infinite" as const,
     garbageCollection: 20,

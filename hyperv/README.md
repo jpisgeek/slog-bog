@@ -178,10 +178,9 @@ update, with an earlier build of its handler; this version adds stricter checks
 of the task's result and has not run on a real host. `restartHost` and
 `waitHost` have not yet run on a real host; unit tests cover them.
 
-Operator decision, 2026-12-26: Over SSH one of the four Windows restart signals
-cannot be read; `updatesScan`, `updatesInstall`, `restartHost` and `waitHost`
-decide on the three they can read and list the fourth in `restartSignalsUnread`,
-so their records never claim more than they saw.
+Operator decision, 2026-12-26: Windows can hide `updateAgent` over SSH. Only
+this restart signal may be unread during `updatesInstall`, `restartHost` or
+`waitHost`. An unreadable registry signal stops these methods.
 
 Anyone who can list inventory resource IDs can read the slugged
 `sshUser@host:port`.
@@ -193,8 +192,9 @@ hash steps of attachIso and uploadImage. Do not start the same method again at
 once; run discover first.
 
 Design decision, 2026-12-26: `restartPending` is true when at least one readable
-restart signal is set. `restartSignalsUnread` lists unread signals. Never treat
-them as false.
+restart signal is set. `restartSignalsUnread` lists unread signals. Only
+`updatesScan` can continue with an unreadable registry signal. It records null
+for that signal and stops if all signals are unreadable.
 
 **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
 identity ssh selects — an agent identity, or an identity file your own ssh

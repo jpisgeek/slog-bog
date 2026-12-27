@@ -11,9 +11,9 @@ import {
   HostStateScript,
   judgeBootOrder,
   MAX_UPLOAD_SECONDS,
-  noneReadable,
   PsBootOrder,
   PsHostState,
+  registryUnread,
   RESTART_GATE,
   restartFacts,
   RestartFields,
@@ -570,8 +570,9 @@ $restartGate = Enter-RestartGate
 if (Test-HostWorkRunning) { throw "hyperv-updates:vm-work-running" }
 $expiredUploads = @(Get-ExpiredUploads)
 # A restart already requested in this boot: refuse, and leave its marker.
-Assert-RestartSignal (Get-HostState)
-if (Test-Present ('HKLM:\' + $restartMarker)) { throw "hyperv-updates:restart-requested" }
+$initial = Get-HostState
+Assert-RestartSignal $initial
+if ($initial.restartPending.restartRequested) { throw "hyperv-updates:restart-requested" }
 $order = Get-BootOrder
 if ($order.error) { throw "hyperv-updates:boot-order-unreadable" }
 if (-not (Test-SameText ([string]$order.firmwareType) $Data.firmwareType) -or
@@ -737,7 +738,7 @@ export function restartRefusal(
   if (pre.host.restartPending.restartRequested) {
     return "a restart was already requested in this boot";
   }
-  if (noneReadable(pre.host.restartPending)) {
+  if (registryUnread(pre.host.restartPending)) {
     return "restart-signal-unknown";
   }
   const known = new Set(pre.vms.map((v) => foldName(v.name)));
@@ -970,7 +971,7 @@ export async function waitForStableBoot(
     let o: BootObservation;
     try {
       const s = await poll();
-      if (noneReadable(s.restartPending)) {
+      if (registryUnread(s.restartPending)) {
         throw new Error("waitHost: restart-signal-unknown");
       }
       const pending = anyRestartPending(s.restartPending);

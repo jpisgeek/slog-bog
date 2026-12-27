@@ -1874,6 +1874,39 @@ Deno.test("SSH restart signals retain null and require a readable signal", async
       assertEquals(pending.restartPending, true);
       assertEquals((pending.restartPendingDetail as Json).updateAgent, null);
     }
+    for (const s of signals) {
+      Object.assign(s, { updateAgent: false, windowsUpdate: null });
+    }
+    const partial: unknown[] = [];
+    if (method === "updatesScan") {
+      await run(c, replies, partial);
+    } else {
+      await assertRejects(
+        () => run(c, replies, partial),
+        Error,
+        "restart-signal-unknown",
+      );
+    }
+    if (method === "updatesScan" || method === "updatesInstall") {
+      assertEquals(partial.length, 1);
+      const saved = partial[0] as Json;
+      assertEquals((saved.restartPendingDetail as Json).windowsUpdate, null);
+      assertEquals(saved.restartSignalsUnread, [{
+        signal: "windowsUpdate",
+        reason: "registry key unreadable",
+      }]);
+      if (method === "updatesInstall") {
+        assertEquals(saved.restartPending, null);
+        signals[0].componentServicing = true;
+        const pending: unknown[] = [];
+        await assertRejects(
+          () => run(c, replies, pending),
+          Error,
+          "restart-signal-unknown",
+        );
+        assertEquals((pending[0] as Json).restartPending, true);
+      }
+    } else assertEquals(partial, []);
     for (const s of signals) for (const key of Object.keys(s)) s[key] = null;
     const writes: unknown[] = [];
     await assertRejects(

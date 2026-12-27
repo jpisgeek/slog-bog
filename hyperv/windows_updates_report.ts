@@ -22,6 +22,7 @@ import {
 import {
   anyRestartPending,
   noneReadable,
+  registryUnread,
   restartFacts,
 } from "./_lib/host_state.ts";
 
@@ -179,7 +180,7 @@ function restartState(a: Scan): boolean | null {
   if (noneReadable(d)) return null;
   if (anyRestartPending(d)) return true;
   if (
-    a.restartPending === null ||
+    registryUnread(d) || a.restartPending === null ||
     JSON.stringify(a.restartSignalsUnread) !==
       JSON.stringify(restartFacts(d).restartSignalsUnread)
   ) return null;
@@ -248,6 +249,14 @@ export function judgeClean(
   ) {
     why.push("an older record does not say which restart signals were read");
   }
+  if (
+    [i.install, i.restart, i.boot].some((r) =>
+      (r?.restartPendingDetail && registryUnread(r.restartPendingDetail)) ||
+      r?.restartSignalsUnread?.some(({ signal }) =>
+        signal !== "updateAgent" && signal !== "installResult"
+      )
+    )
+  ) why.push("a registry restart signal was unreadable");
   const inst = i.install;
   if (i.installs > 0 && inst === null) {
     why.push("the install record is missing or unreadable");
@@ -701,7 +710,14 @@ export const report = {
     facts.unreadableRecords =
       [...restarts, ...boots].filter((r) => r === null).length;
     // Earlier wait records also need evidence of which signals were read.
-    if (boots.slice(0, -1).some((b) => b && !b.restartSignalsUnread)) {
+    if (
+      boots.slice(0, -1).some((b) =>
+        b &&
+        (!b.restartSignalsUnread || b.restartSignalsUnread.some(({ signal }) =>
+          signal !== "updateAgent"
+        ) || (b.restartPendingDetail && registryUnread(b.restartPendingDetail)))
+      )
+    ) {
       facts.unreadableRecords++;
     }
     // The step handles have fixed names and no connection arguments.

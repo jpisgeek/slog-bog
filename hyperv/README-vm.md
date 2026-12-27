@@ -412,6 +412,9 @@ guest before `provisionWindows` returns. The run holds this behavior's lock for
 up to `timeoutSec` (default 1200 seconds) plus about five minutes for VM
 creation and cleanup.
 
+**Delete.** If you rename a VM, `delete` keeps the folder because its name no
+longer matches the VM name, so remove it by hand.
+
 **Host work.** `createVm`, `provisionWindows`, `provisionLinux`, `resizeDisk`,
 `attachIso`, `delete` and the three checkpoint methods hold a slot in a
 host-wide count while they run, so `restartHost` (in `@jpisgeek/hyperv/host`)

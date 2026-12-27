@@ -146,10 +146,9 @@ security: |
   of the task's result and has not run on a real host. `restartHost` and
   `waitHost` have not yet run on a real host; unit tests cover them.
 
-  Operator decision, 2026-12-26: Over SSH one of the four Windows restart
-  signals cannot be read; `updatesScan`, `updatesInstall`, `restartHost` and
-  `waitHost` decide on the three they can read and list the fourth in
-  `restartSignalsUnread`, so their records never claim more than they saw.
+  Operator decision, 2026-12-26: Windows can hide `updateAgent` over SSH.
+  Only this restart signal may be unread during `updatesInstall`, `restartHost`
+  or `waitHost`. An unreadable registry signal stops these methods.
 
   Anyone who can list inventory resource IDs can read the slugged `sshUser@host:port`.
 
@@ -161,7 +160,8 @@ security: |
 
   Design decision, 2026-12-26: `restartPending` is true when at least one
   readable restart signal is set. `restartSignalsUnread` lists unread signals.
-  Never treat them as false.
+  Only `updatesScan` can continue with an unreadable registry signal.
+  It records null for that signal and stops if all signals are unreadable.
 
   **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
   identity ssh selects — an agent identity, or an identity file your own ssh
@@ -430,6 +430,11 @@ typeSummaries:
     Windows updates on the host: scan and install. The windows-updates report reads them.
 typeCaveats:
   "@jpisgeek/hyperv": |
+    Only `updateAgent` may be unread over SSH during `updatesInstall`,
+    `restartHost` or `waitHost`. An unreadable registry signal stops these
+    methods with `restart-signal-unknown`. `updatesScan` records the signal
+    as null and stops only if no signal is readable.
+
     After a lost connection, these methods keep running on the host until they
     end or reach their own timeout: updatesInstall, provisionWindows, waitReady,
     buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and
@@ -941,14 +946,18 @@ typeCaveats:
     (default 1200 seconds) plus about five minutes for VM creation and
     cleanup.
 
+    **Delete.** If you rename a VM, `delete` keeps the folder because its
+    name no longer matches the VM name, so remove it by hand.
+
     **Host work.** `createVm`, `provisionWindows`, `provisionLinux`, `resizeDisk`, `attachIso`, `delete` and
     the three checkpoint methods hold a slot in a host-wide count while they run,
     so `restartHost` (in `@jpisgeek/hyperv/host`) refuses until they end. They
     refuse with `host-restart-running` while a restart is under way.
   "@jpisgeek/hyperv/host": |
-    `restartHost` and `waitHost` use the restart signals they can read.
-    They list unread signals in `restartSignalsUnread` and stop with
-    `restart-signal-unknown` only if they cannot read any signal.
+    Only `updateAgent` may be unread over SSH during `updatesInstall`,
+    `restartHost` or `waitHost`. An unreadable registry signal stops these
+    methods with `restart-signal-unknown`. `updatesScan` records the signal
+    as null and stops only if no signal is readable.
 
     **What `waitHost` can and cannot tell you.** `waitHost` says that the host
     booted after `sinceBootTime`, that the boot time stayed the same for
@@ -958,8 +967,8 @@ typeCaveats:
     `waitHost` record over SSH can say "stable" while the update agent still
     wants a restart that the other three signals do not show. The record lists
     every signal it could not read in `restartSignalsUnread`, with the reason
-    (`updateAgent`, "not readable over SSH"). If no signal can be read,
-    `waitHost` does not say "stable" and stops with `restart-signal-unknown`.
+    (`updateAgent`, "not readable over SSH"). If any registry signal is
+    unreadable, `waitHost` stops with `restart-signal-unknown`.
 
     If you must be sure that no restart is pending: look on the host itself
     (Settings, Windows Update, or the update agent in a local session), or
@@ -1106,12 +1115,13 @@ typeCaveats:
        If `rebootRequired` is null, the install lists `installResult` with
        reason `install result unreadable`. A false `restartPending` leaves
        that result unknown. The list is empty when all were read. Windows can deny access to
-       `updateAgent` over SSH. The methods use the readable signals.
-       If none can be read, `updatesScan` stops with `restart-signal-unknown`.
-       `updatesInstall` records the result first.
-       The flag is null unless `rebootRequired` is true. Host install
-       errors take priority. Otherwise install, restart and wait stop with
-       `restart-signal-unknown`. The separate restart marker guard still applies.
+       `updateAgent` over SSH. Only this signal may be unread during install,
+       restart or wait. An unreadable registry signal stops these methods with
+       `restart-signal-unknown`. A scan records it as null and stops only if
+       all signals are unreadable. After installation, `updatesInstall` saves
+       the result before it fails. With an unreadable registry signal,
+       `restartPending` is null unless a signal or the installer confirms a
+       restart is pending. Host install errors take priority.
     2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it
        is given, as SYSTEM in a one-time scheduled task, and accepts the
        license terms of those updates only. The task's script is
@@ -1172,7 +1182,7 @@ typeCaveats:
     Every approved update was installed, none failed, installed with errors, was no longer
     offered, or was left unchecked or unknown, and the install task and folder were removed; a final scan after
     every change succeeded and lists no pending update at all (approved or
-    not), no readable restart signal set and no leftover; and when a restart ran or the
+    not), all registry signals readable, no readable restart signal set and no leftover; and when a restart ran or the
     install needed one, both the restart and the wait succeeded, and the wait
     ran after the restart from the boot time it recorded. These records
     decide it, and each one missing or unreadable counts against clean: the
