@@ -1534,14 +1534,80 @@ Deno.test("failed VM creation removes only the empty directory it created", () =
     "if ($created -and (Test-Present $diskPath)) { Remove-Item -LiteralPath $diskPath }\n    if ($folderCreated",
   );
   assertStringIncludes(
-    rollback,
-    "Test-Present $folder",
+    script,
+    'throw "$firstError hyperv-host:vm-cleanup-failed"',
   );
-  assertStringIncludes(
-    rollback,
-    "@([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0",
+  assertStringIncludes(script, "Sort-Object -Property Length -Descending");
+  assertStringIncludes(script, "[IO.Directory]::Delete($d, $false)");
+  assertStringIncludes(script, "[IO.Directory]::Delete($folder, $false)");
+  assertStringIncludes(script, "-not $_.PSIsContainer");
+  assertStringIncludes(script, "[IO.FileAttributes]::ReparsePoint");
+  assertEquals(
+    classifyRemote("disk chain unreadable hyperv-host:vm-cleanup-failed"),
+    "disk-chain-unreadable; host-vm-cleanup-failed",
   );
-  assertStringIncludes(rollback, "[IO.Directory]::Delete($folder, $false)");
+});
+
+Deno.test({
+  name:
+    "PowerShell: rollback after New-VM clears empty folders and reports leftovers",
+  ignore: Deno.build.os !== "windows" && Deno.env.get("TEST_PWSH") !== "1",
+  fn: async () => {
+    const body = unwrapHostWork(
+      createVmRequest({
+        vmName: "fixture-win01",
+        baseImage: "C:\\images\\golden.vhdx",
+        switchName: "fixture",
+      }).script,
+    );
+    const helper = body.slice(
+      body.indexOf("function Remove-NewFolder"),
+      body.indexOf(
+        "$ProgressPreference",
+        body.indexOf("function Remove-NewFolder"),
+      ),
+    );
+    const rollback = body.slice(
+      body.indexOf("} catch {\n  $firstError"),
+      body.indexOf("\n$additional ="),
+    );
+    const script = `
+$ErrorActionPreference = 'Stop'
+${helper}
+function Test-Present($p) { Test-Path -LiteralPath $p }
+function New-VM {
+  [void][IO.Directory]::CreateDirectory((Join-Path $folder 'Virtual Machines/nested'))
+  return 1
+}
+function Remove-VM([switch]$Force,$VM) { }
+$folderCreated = $created = $true
+$folder = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$diskPath = Join-Path $folder 'system.vhdx'
+foreach ($left in @($false,$true)) {
+  try {
+    try {
+    $vm = New-VM
+    [IO.File]::WriteAllText($diskPath,'')
+    if ($left) { [IO.File]::WriteAllText((Join-Path $folder 'keep'),'') }
+    throw 'disk chain unreadable'
+  ${rollback}
+  } catch {
+    $expected = 'disk chain unreadable'
+    if ($left) { $expected += ' hyperv-host:vm-cleanup-failed' }
+    if ($_.Exception.Message -ne $expected) { throw }
+  }
+  if ((Test-Present $folder) -ne $left) { throw 'wrong folder state' }
+}
+Remove-Item -LiteralPath $folder -Recurse
+`;
+    const result = await new Deno.Command(
+      Deno.build.os === "windows" ? "powershell.exe" : "pwsh",
+      {
+        args: ["-NoProfile", "-NonInteractive", "-Command", script],
+      },
+    ).output();
+    assert(result.success, new TextDecoder().decode(result.stderr));
+  },
 });
 
 Deno.test("the global timeout is bounded so every SSH call has a finite deadline", () => {

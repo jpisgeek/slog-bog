@@ -312,11 +312,11 @@ Deno.test("a failure removes the VM, both disks and an empty folder, never the b
   assertStringIncludes(cleanup, "Remove-VM -Force -VM $vm");
   assertStringIncludes(cleanup, "Remove-Item -LiteralPath $seedPath");
   assertStringIncludes(cleanup, "Remove-Item -LiteralPath $diskPath");
-  assertStringIncludes(cleanup, "[IO.Directory]::Delete($folder, $false)");
+  assertStringIncludes(cleanup, "if ($folderCreated) { Remove-NewFolder }");
   assertFalse(cleanup.includes("baseImage"));
   assertStringIncludes(cleanup, "hyperv-host:vm-cleanup-failed");
   assertStringIncludes(
-    cleanup,
+    script,
     "(Test-Present $diskPath) -or (Test-Present $folder)",
   );
   assert(

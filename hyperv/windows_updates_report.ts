@@ -155,6 +155,7 @@ export type RunFacts = {
    */
   hostsAmbiguous?: boolean;
   targetUnverified?: boolean;
+  sameTarget?: boolean;
   /**
    * Restart records (every restart step) and wait records (every successful
    * wait step) that were missing or unreadable. The verdict reads the last
@@ -229,7 +230,9 @@ export function judgeClean(
   const why: string[] = [];
   if (i.installs === 0) why.push("no install ran");
   if (i.installs > 1) why.push("more than one install ran on this host");
-  if (i.targetUnverified) {
+  if (i.sameTarget) {
+    why.push("another definition in this run targets the same host and port");
+  } else if (i.targetUnverified) {
     why.push(
       "The report cannot verify the same host and port for the updates and host steps.",
     );
@@ -287,7 +290,10 @@ export function judgeClean(
     ) {
       why.push("the install's restart need was not read");
     }
-    if (inst.overallCode !== 2 || inst.overallHresult !== 0) {
+    if (
+      inst.overallCode !== 2 || inst.overallHresult == null ||
+      inst.overallHresult < 0
+    ) {
       why.push("overall install success is unconfirmed");
     }
     if (inst.error !== null) why.push("the install reported an error");
@@ -390,7 +396,8 @@ export function summarise(
   const installedKeys = new Set((install?.installed ?? []).map(key));
   const approvedAllInstalled = install !== null && approved.length > 0 &&
     approved.every((r) => installedKeys.has(key(r))) &&
-    install.overallCode === 2 && install.overallHresult === 0 &&
+    install.overallCode === 2 && install.overallHresult != null &&
+    install.overallHresult >= 0 &&
     install.error === null && install.failed.length === 0 &&
     install.installedWithErrors.length === 0 &&
     install.notOffered.length === 0 && install.unchecked.length === 0 &&
@@ -724,6 +731,7 @@ export const report = {
         if (record === undefined) continue;
         if (mine.includes(step)) records.push(record);
         else if (!record?.targetDigest || record.targetDigest === target) {
+          if (record?.targetDigest) facts.sameTarget = true;
           facts.targetUnverified = true;
         }
       }

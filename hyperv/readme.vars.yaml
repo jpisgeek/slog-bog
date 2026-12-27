@@ -836,9 +836,13 @@ typeCaveats:
     `growpart` on the next boot. Check the file system size after boot.
 
 
+    If a Hyper-V command fails after it creates a VM, folder or task,
+    cleanup can leave it behind and a retry with that name fails.
+    Check the reported error and remove this run's leftovers by hand.
+
     **Console pictures.** `consoleThumbnail` captures the screen of a running VM
-    as a PNG (up to 2 MiB). The picture can show secrets typed on the guest
-    console, so Swamp keeps it for only seven days.
+    as a PNG (up to 2 MiB). It checks only the PNG signature and size.
+    The picture can show secrets typed on the guest console, so Swamp keeps it for only seven days.
     `imageBytes` records the byte count from Hyper-V.
     The RGB565 frame contains `2 × width × height` bytes. In a live capture,
     Hyper-V returned four extra bytes at the start. The PNG
@@ -1142,9 +1146,11 @@ typeCaveats:
     `scan only` result and no clean verdict. For every other run it says clean
     only in one state:
     exactly one install ran on this target. Its step succeeded and its record
-    shows `overallCode` 2 and `overallHresult` 0. Other update definitions
-    must prove a different target. Every approved update
-    was installed, none failed, installed with errors, was no longer
+    shows `overallCode` 2 and a nonnegative `overallHresult` (null fails).
+    Other update definitions must have a different target digest.
+    The digest compares the configured host string and port, so a DNS name
+    and an IP address count as two targets. Use one name per host.
+    Every approved update was installed, none failed, installed with errors, was no longer
     offered, or was left unchecked or unknown, and the install task and folder were removed; a final scan after
     every change succeeded and lists no pending update at all (approved or
     not), no readable restart signal set and no leftover; and when a restart ran or the

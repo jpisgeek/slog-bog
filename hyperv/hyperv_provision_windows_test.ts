@@ -350,10 +350,7 @@ Deno.test("a failure before rotation removes the VM and its disk", () => {
   assertStringIncludes(cleanup, "Remove-Item -LiteralPath $diskPath");
   assertStringIncludes(
     cleanup,
-    "(Test-SameName $_.Extension '.vhdx') -or (Test-SameName $_.Extension '.avhdx')",
-  );
-  assert(
-    cleanup.indexOf("'.avhdx'") < cleanup.indexOf("$cleanup = 'removed'"),
+    "Remove-NewFolder\n        $cleanup = 'removed'",
   );
 });
 
@@ -594,8 +591,12 @@ Deno.test("a failed search for leftover disks never reports the cleanup as remov
   )[0];
   // The search must stop on an error, inside the try that keeps disk-left.
   assertStringIncludes(
-    cleanup,
+    script,
     "Get-ChildItem -LiteralPath $folder -Recurse -Force -ErrorAction Stop",
+  );
+  assertStringIncludes(
+    cleanup,
+    "if ($folderCreated) {\n        Remove-NewFolder",
   );
   assert(!cleanup.includes("SilentlyContinue"));
 });

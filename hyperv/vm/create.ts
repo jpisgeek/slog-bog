@@ -424,12 +424,28 @@ export function createVmRequest(input: unknown): StdinRequest {
   };
 }
 
+const RemoveNewFolder = String.raw`
+function Remove-NewFolder {
+  if (Test-Present $folder) {
+    $rootItem = Get-Item -LiteralPath $folder -Force -ErrorAction Stop
+    if ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'leftover' }
+    $dirs = @(Get-ChildItem -LiteralPath $folder -Recurse -Force -ErrorAction Stop | ForEach-Object {
+      if (-not $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'leftover' }
+      $_.FullName
+    } | Sort-Object -Property Length -Descending)
+    foreach ($d in $dirs) { [IO.Directory]::Delete($d, $false) }
+    [IO.Directory]::Delete($folder, $false)
+  }
+  if ((Test-Present $diskPath) -or (Test-Present $folder)) { throw 'leftover' }
+}
+`;
+
 /**
  * Create the VM and its disk, writing any first-boot files into the disk.
  * On failure it removes what it created and rethrows.
  */
 const CreateVmScript = PathPresence + PsText + FileIdentity + FolderCase +
-  CasePath + String.raw`
+  CasePath + RemoveNewFolder + String.raw`
 $ProgressPreference = 'SilentlyContinue'
 $name = $Data.vmName
 if (@(Get-VM -ErrorAction Stop | Where-Object { Test-SameName $_.Name $name }).Count -ne 0) { throw 'VM already exists' }
@@ -487,15 +503,12 @@ try {
   Enable-VMIntegrationService -VM $vm -Name 'Guest Service Interface'
   $vm = Get-VM -Id $vm.Id
 } catch {
+  $firstError = $_.Exception.Message
   try {
     if ($vm) { Remove-VM -Force -VM $vm }
     if ($created -and (Test-Present $diskPath)) { Remove-Item -LiteralPath $diskPath }
-    if ($folderCreated -and (Test-Present $folder) -and
-        @([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0) {
-      [IO.Directory]::Delete($folder, $false)
-    }
-    if ($folderCreated -and ((Test-Present $diskPath) -or (Test-Present $folder))) { throw 'leftover' }
-  } catch { throw 'hyperv-host:vm-cleanup-failed' }
+    if ($folderCreated) { Remove-NewFolder }
+  } catch { throw "$firstError hyperv-host:vm-cleanup-failed" }
   throw
 }
 `;
@@ -741,13 +754,9 @@ try {
       Remove-VM -Force -VM $vm -ErrorAction Stop
       $cleanup = 'disk-left'
       Remove-Item -LiteralPath $diskPath -ErrorAction Stop
-      # A search that fails must not read as "nothing left": it stops here
-      # and the cleanup stays 'disk-left'.
-      $left = @(Get-ChildItem -LiteralPath $folder -Recurse -Force -ErrorAction Stop |
-        Where-Object { (Test-SameName $_.Extension '.vhdx') -or (Test-SameName $_.Extension '.avhdx') })
-      if ($left.Count -eq 0) {
+      if ($folderCreated) {
+        Remove-NewFolder
         $cleanup = 'removed'
-        if (@([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0) { [IO.Directory]::Delete($folder, $false) }
       }
     } catch { <# cleanup stays at its last stage, which is reported #> }
   }
@@ -822,10 +831,8 @@ export function provisionFailureMessage(
   }
   if (cleanup === "disk-left") {
     return `provisionWindows failed while ${at}, before the administrator ` +
-      `password's rotation was verified. The VM was removed, but a virtual ` +
-      `disk in its ` +
-      `folder could not be. Delete that VM's system.vhdx and any .avhdx ` +
-      `beside it: the one-time password set during setup may still be ` +
+      `password's rotation was verified. The VM was removed. Check its folder ` +
+      `and remove any remaining system.vhdx and .avhdx files: the one-time password set during setup may still be ` +
       `valid on that disk.`;
   }
   const state = cleanup === "turned-off"
@@ -919,7 +926,7 @@ export function provisionLinuxRequest(
  * made with the host's own disk cmdlets: no ISO tool and no upload.
  */
 const ProvisionLinuxScript = PathPresence + PsText + FileIdentity +
-  FolderCase + CasePath + String.raw`
+  FolderCase + CasePath + RemoveNewFolder + String.raw`
 $ProgressPreference = 'SilentlyContinue'
 $name = $Data.vmName
 if (@(Get-VM -ErrorAction Stop | Where-Object { Test-SameName $_.Name $name }).Count -ne 0) { throw 'VM already exists' }
@@ -1022,17 +1029,14 @@ try {
     throw 'automatic stop action read-back differs'
   }
 } catch {
+  $firstError = $_.Exception.Message
   if ($seedMounted) { try { Dismount-VHD -Path $seedPath } catch { <# cleanup goes on; the first error is rethrown #> } }
   try {
     if ($vm) { Remove-VM -Force -VM $vm }
     if ($seedCreated -and (Test-Present $seedPath)) { Remove-Item -LiteralPath $seedPath }
     if ($created -and (Test-Present $diskPath)) { Remove-Item -LiteralPath $diskPath }
-    if ($folderCreated -and (Test-Present $folder) -and
-        @([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0) {
-      [IO.Directory]::Delete($folder, $false)
-    }
-    if ($folderCreated -and ((Test-Present $diskPath) -or (Test-Present $folder))) { throw 'leftover' }
-  } catch { throw 'hyperv-host:vm-cleanup-failed' }
+    if ($folderCreated) { Remove-NewFolder }
+  } catch { throw "$firstError hyperv-host:vm-cleanup-failed" }
   throw
 }
 $additional = @{

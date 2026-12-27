@@ -316,12 +316,16 @@ The method leaves the guest partition and file system unchanged. On most Linux
 cloud images, cloud-init runs `growpart` on the next boot. Check the file system
 size after boot.
 
+If a Hyper-V command fails after it creates a VM, folder or task, cleanup can
+leave it behind and a retry with that name fails. Check the reported error and
+remove this run's leftovers by hand.
+
 **Console pictures.** `consoleThumbnail` captures the screen of a running VM as
-a PNG (up to 2 MiB). The picture can show secrets typed on the guest console, so
-Swamp keeps it for only seven days. `imageBytes` records the byte count from
-Hyper-V. The RGB565 frame contains `2 × width × height` bytes. In a live
-capture, Hyper-V returned four extra bytes at the start. The PNG uses the frame
-after this four-byte header.
+a PNG (up to 2 MiB). It checks only the PNG signature and size. The picture can
+show secrets typed on the guest console, so Swamp keeps it for only seven days.
+`imageBytes` records the byte count from Hyper-V. The RGB565 frame contains
+`2 × width × height` bytes. In a live capture, Hyper-V returned four extra bytes
+at the start. The PNG uses the frame after this four-byte header.
 
 **Linux guests.** Use `provisionLinux` for a cloud image: it writes the seed
 that gives the guest its user and SSH key. `createVm` can also start from a

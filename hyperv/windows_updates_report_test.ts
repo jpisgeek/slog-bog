@@ -1350,14 +1350,25 @@ Deno.test("other update definitions must prove a distinct target", async () => {
       ]
     ) {
       Object.assign(extra.dataHandles[0].attributes, { targetDigest });
+      const out = await run([...base, extra]);
+      if (targetDigest === "a".repeat(64)) {
+        assertStringIncludes(
+          out.markdown,
+          "another definition in this run targets the same host and port",
+        );
+      }
       assertEquals(
-        (await run([...base, extra])).json.clean,
+        out.json.clean,
         targetDigest === "b".repeat(64),
       );
     }
   }
 });
 Deno.test("successful items cannot hide a failed or unread overall result", () => {
+  assertEquals(
+    judgeClean(inst(NO_RESTART, { overallHresult: 0x00240005 })).clean,
+    true,
+  );
   for (
     const change of [{ overallCode: 3 }, { overallCode: undefined }, {
       overallHresult: null,

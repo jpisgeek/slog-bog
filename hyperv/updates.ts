@@ -704,7 +704,10 @@ export function installResultContradiction(
         }
         break;
       case "installed":
-        if (!offeredSame || !ran || i.resultCode !== 2 || i.hresult !== 0) {
+        if (
+          !offeredSame || !ran || i.resultCode !== 2 || i.hresult == null ||
+          i.hresult < 0
+        ) {
           return `${at} is installed`;
         }
         break;
@@ -894,7 +897,8 @@ export async function updatesInstall(
       i.resultCode !== null || i.outcome === "unknown"
     ) ||
       result.overallCode != null || result.overallHresult != null) &&
-    (result.overallCode !== 2 || result.overallHresult !== 0);
+    (result.overallCode !== 2 || result.overallHresult == null ||
+      result.overallHresult < 0);
   const summary = summariseInstall(result.items);
   const facts = restartFacts(reply.host.restartPending);
   const record = UpdateInstallSchema.parse({

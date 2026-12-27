@@ -1230,6 +1230,7 @@ Deno.test("an install result whose outcome contradicts its fields is refused", (
   for (
     const [items, extra] of [
       [[{ ...item(ID_A, "installed"), resultCode: 4 }], {}],
+      [[{ ...item(ID_A, "installed"), hresult: null }], {}],
       [[{ ...item(ID_A, "installed"), hresult: -5 }], {}],
       [[{ ...item(ID_A, "installed"), resultCode: null, hresult: null }], {}],
       [[{ ...item(ID_A, "installed"), offeredRevision: 2 }], {}],
@@ -1847,5 +1848,22 @@ Deno.test("overall install failure or unread status is stored before refusal", a
     assertEquals(record.error, "install-failed");
     assertEquals(record.overallCode, overallCode ?? null);
     assertEquals(record.overallHresult, overallHresult ?? null);
+  }
+});
+
+Deno.test("nonnegative overall and item HRESULTs confirm installation", async () => {
+  for (const hresult of [0, 0x00240005]) {
+    const written: unknown[] = [];
+    await runInstall(
+      DONE_REPLY({
+        overallHresult: hresult,
+        error: null,
+        hresult: null,
+        rebootRequired: false,
+        items: [{ ...item(ID_A, "installed"), hresult }],
+      }),
+      written,
+    );
+    assertEquals(written.length, 1);
   }
 });
