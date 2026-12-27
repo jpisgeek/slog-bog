@@ -858,7 +858,7 @@ export async function restartHost(
         (reply.markerRemains === "unreadable"
           ? " The restart marker could not be read. Check it before installing updates."
           : reply.markerRemains
-          ? " The restart marker could not be removed, so updatesInstall " +
+          ? " The restart marker is still present, so updatesInstall " +
             "refuses (restart-requested) until the next boot."
           : ""),
     );

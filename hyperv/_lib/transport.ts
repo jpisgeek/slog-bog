@@ -595,9 +595,25 @@ export function refusalCode(text: string): string {
  * text. Losing detail on rare failures is the price; the alternative leaks by
  * default and is only safe by luck.
  */
+/**
+ * The first error line. Windows PowerShell writes errors to a redirected
+ * stderr as CLIXML ("#< CLIXML", then <S S="Error"> records, line breaks
+ * escaped as _x000D__x000A_), as seen live over SSH; otherwise plain text.
+ */
+function firstErrorLine(stderr: string): string {
+  if (stderr.startsWith("#< CLIXML")) {
+    const at = stderr.indexOf('<S S="Error">');
+    if (at < 0) return "";
+    const rest = stderr.slice(at + '<S S="Error">'.length);
+    const end = rest.search(/_x000D__x000A_|_x000A_|<\/S>/);
+    return end < 0 ? rest : rest.slice(0, end);
+  }
+  return stderr.split(/\r?\n/, 1)[0];
+}
+
 export function classifyRemote(stderr: string): string {
-  const running = stderr.match(
-    /^hyperv-upload:running:([a-fA-F0-9]{32})(?=\r?\n|$)/,
+  const running = firstErrorLine(stderr).match(
+    /^hyperv-upload:running:([a-f0-9]{32})$/,
   );
   const marker = "hyperv-host:vm-cleanup-failed";
   const at = stderr.indexOf(marker);

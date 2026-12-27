@@ -332,3 +332,36 @@ Deno.test("image build checks the dismounted temporary disk before replacement",
   assert(!script.includes("Remove-Item -LiteralPath $output"));
   assertStringIncludes(script, "[IO.File]::Move($temp, $output)");
 });
+
+Deno.test("the upload-running verdict reads only the first error record, plain or CLIXML", () => {
+  const id = "a".repeat(32);
+  const clixml = (text: string) =>
+    '#< CLIXML\r\n<Objs Version="1.1.0.1"><Obj S="progress" RefId="0"></Obj>' +
+    `<S S="Error">${text}_x000D__x000A_</S><S S="Error">At line:1 char:1_x000D__x000A_</S></Objs>`;
+  const verdict = `upload-running:${id}; other uploads may also be running`;
+  assertEquals(
+    classifyRemote(`hyperv-upload:running:${id}\r\nAt line:1`),
+    verdict,
+  );
+  assertEquals(classifyRemote(clixml(`hyperv-upload:running:${id}`)), verdict);
+  for (
+    const text of [
+      `x hyperv-upload:running:${id}`,
+      `hyperv-upload:running:${id}x`,
+      `hyperv-upload:running:${"A".repeat(32)}`,
+    ]
+  ) {
+    assert(!classifyRemote(clixml(text)).startsWith("upload-running"));
+    assert(!classifyRemote(text).startsWith("upload-running"));
+  }
+  // A later error record is not the first one.
+  assert(
+    !classifyRemote(
+      clixml("other").replace(
+        "</Objs>",
+        `<S S="Error">hyperv-upload:running:${id}_x000D__x000A_</S></Objs>`,
+      ),
+    )
+      .startsWith("upload-running"),
+  );
+});
