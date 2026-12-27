@@ -681,7 +681,7 @@ export const model = {
     },
     apply: {
       description:
-        "Validate, privately back up, atomically replace and reload one route; roll back on reload failure",
+        "Validate, privately back up, atomically replace and reload one route; roll back on reload failure, unless an earlier login file is no longer safe to load",
       arguments: Route.strip(),
       execute: (args: unknown, ctx: Context) => execute("apply", args, ctx),
     },

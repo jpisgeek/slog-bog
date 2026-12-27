@@ -323,6 +323,8 @@ def transaction(p):
             insert=matches[0].end()+1
             if text[matches[0].end():insert]!='\n': raise RuntimeError('Wildcard header needs a newline')
             candidate=(text[:insert]+block+text[insert:]).encode()
+            # A larger file would lock every later operation out, inspect included.
+            if len(candidate)>1048576: raise RuntimeError('Caddyfile would exceed the 1 MiB limit')
             result.update(afterSha256=digest(candidate),changed=candidate!=original,route=block)
         check_logins(candidate.decode())
         with tempfile.TemporaryDirectory(prefix='.swamp-caddy-',dir=path.parent) as temp:

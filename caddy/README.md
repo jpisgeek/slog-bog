@@ -5,7 +5,8 @@
 Manage and retire one explicitly owned route in an existing Linux systemd Caddy
 wildcard site through an existing Swamp SSH model. Validate candidates, refuse
 drift, verify backend TLS, privately back up changes and roll back failed
-reloads without replacing unrelated routes or restarting the service.
+reloads when the earlier configuration is safe to load, without replacing
+unrelated routes or restarting the service.
 
 **Version** `2026.12.27.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/caddy-2026.12.27.1/caddy
@@ -64,7 +65,7 @@ Render and validate one wildcard-host route without replacing live configuration
 #### `apply`
 
 Validate, privately back up, atomically replace and reload one route; roll back
-on reload failure
+on reload failure, unless an earlier login file is no longer safe to load
 
 | argument             | type                      | required | default   | description                                                                                                                                                                                                                          |
 | -------------------- | ------------------------- | -------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -315,10 +316,10 @@ Full Caddyfiles remain on the proxy. Subprocess stderr is discarded, not
 preserved for later diagnosis, because it can expose credentials. The helper
 bounds stdout and deadlines, uses the cooperative exclusive lock, validates
 before replacing, and restores/reloads the original on reload failure unless
-observed content or metadata drift makes rollback unsafe. Cancellation does not
-guarantee an elevated operation stopped or undo an already committed change.
-Failed/ambiguous runs require a fresh inspection; they are never recorded as
-successful observations.
+observed content or metadata drift, or a bad login hash file in the original,
+makes rollback unsafe. Cancellation does not guarantee an elevated operation
+stopped or undo an already committed change. Failed/ambiguous runs require a
+fresh inspection; they are never recorded as successful observations.
 
 Remote full-configuration backups are private (directory 0700/files 0600),
 capped at five recognized owned regular files even after failed reloads. They

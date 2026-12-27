@@ -3,7 +3,7 @@ purpose: >-
   Manage and retire one explicitly owned route in an existing Linux systemd
   Caddy wildcard site through an existing Swamp SSH model. Validate candidates,
   refuse drift, verify backend TLS, privately back up changes and roll back
-  failed reloads without replacing unrelated routes or restarting the service.
+  failed reloads when the earlier configuration is safe to load, without replacing unrelated routes or restarting the service.
 example: |
   # Stored model globals; YOUR_* are placeholders, not deployment names.
   globalArguments:
@@ -214,7 +214,8 @@ security: |
   preserved for later diagnosis, because it can expose credentials. The helper
   bounds stdout and deadlines, uses the cooperative exclusive lock, validates
   before replacing, and restores/reloads the original on reload failure unless
-  observed content or metadata drift makes rollback unsafe. Cancellation does not guarantee an elevated operation
+  observed content or metadata drift, or a bad login hash file in the original,
+  makes rollback unsafe. Cancellation does not guarantee an elevated operation
   stopped or undo an already committed change. Failed/ambiguous runs require a
   fresh inspection; they are never recorded as successful observations.
 

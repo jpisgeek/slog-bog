@@ -483,6 +483,23 @@ class Transactions(unittest.TestCase):
                         out=transaction(again)
                     self.assertFalse(out['changed']);self.assertTrue(out['validated']);self.assertEqual(count,[left])
                     self.path.write_bytes(installed)
+    def test_candidate_size_limit(self):
+        block=len(transaction(self.p)['route'].encode());limit=1048576
+        def pad(size):
+            body=self.original+b'# '+b'x'*(size-len(self.original)-3)+b'\n';self.assertEqual(len(body),size)
+            self.path.write_bytes(body);return body
+        p={k:self.p[k] for k in ['requestId','configPath','caddyBinary','systemctlBinary','name','hostname','wildcardDomain']}
+        over=pad(limit-block+1);self.p['expectedSha256']=digest(over)
+        for action in ['plan','apply']:
+            with self.assertRaisesRegex(RuntimeError,'would exceed the 1 MiB'): transaction(dict(self.p,action=action))
+            self.assertEqual(self.path.read_bytes(),over);self.assertFalse((self.root/'.swamp-caddy-backups').exists())
+        exact=pad(limit-block);self.p['expectedSha256']=digest(exact)
+        self.assertTrue(transaction(self.p)['validated']);transaction(dict(self.p,action='apply'))
+        full=self.path.read_bytes();self.assertEqual(len(full),limit)
+        # Inspect and remove still work on a file exactly at the limit.
+        self.assertEqual(transaction(dict(self.p,action='inspect'))['beforeSha256'],digest(full))
+        self.assertTrue(transaction(dict(p,action='remove',expectedSha256=digest(full)))['changed']);self.assertEqual(self.path.read_bytes(),exact)
+        at=pad(limit);self.assertFalse(transaction(dict(p,action='remove',expectedSha256=digest(at)))['changed'])
     def test_scoped_and_non_plain_networks_are_refused(self):
         bad=['2001:db8::%{env.X}/64','2001:db8::%{$X}/64','2001:db8::%eth0/64','fe80::%a b/64','192.0.2.0/255.255.255.0','192.0.2.0','192.0.2.0/24 ','{env.X}','']
         for cidr in bad:
