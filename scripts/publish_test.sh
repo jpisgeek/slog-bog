@@ -139,8 +139,22 @@ if part:
     assert "Do not report other files as missing. A file absent from this part's list is not a finding." in prompt
     assert "Judge only the files here. Use the other paths only to understand imports." in prompt
     assert "If a call to code not shown here matters for this part, name the call in a finding or a note." in prompt
+    assert "LIVE ORIGIN shows which lines of these files are unchanged from the live version." in prompt
+    assert re.search(r"Live version 2026\.1\.1\.0, source SHA-256 [a-f0-9]{64}", prompt)
+    mode = env("STUB_PART")
+    if mode in ("moved", "false", "new", "worse", "leak") and part[1] == "2":
+        assert "LIVE ORIGIN: pubtest/pubtest_test.ts" in prompt
+        assert "SAME 8-8 = live models/pubtest.ts 1-1" in prompt
+        assert "NEW 9-9" in prompt
+        quote = 'export const live = "code people have now";'
+        if mode == "false":
+            quote = " " + quote
+        if mode == "new":
+            quote = "export const newlyWrong = true;"
+        severity = "block" if mode in ("worse", "leak") else "old-fault"
+        text = text.replace("none", f"| 1 | {severity} | pubtest_test.ts:8 | {mode} | `{quote}` | fix |")
     if part[1] == "1":
-        assert "LIVE FILE: models/pubtest.ts" in prompt
+        assert "LIVE ORIGIN: pubtest/pubtest.ts" in prompt
         mode = env("STUB_PART")
         if mode == "edit":
             with open("pubtest/LICENSE", "a") as f:
@@ -362,6 +376,38 @@ PY
 }
 check "the fitting prompt is byte-identical to the original format" single_prompt
 
+# Pin the concatenated prompts from the pre-map builder, with fixed borders.
+python3 -B - "$here" "$work" <<'PY'
+import hashlib, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from review_parts import prompts, origins, origin_blocks
+root = Path(sys.argv[2]) / "same"
+source = root / "live"
+(source / "models").mkdir(parents=True)
+(root / "p").mkdir()
+(source / "models/a.ts").write_bytes(b"code\n")
+(root / "p/a.ts").write_bytes(b"code\n")
+plan = {"a": ["p/a.ts"], "cross": ["p/a.ts"]}
+raw = b"".join(prompts(b"H", "K", plan, root, {"p/a.ts": b"code\n"}, source, b"T", "D", set()))
+assert hashlib.sha256(raw).hexdigest() == "de2a44d0ade84db3b4649aa004979c1f4c0d81e64a9fe878522d1b73e6239c72"
+
+live = {"models/a.ts": "export const first = 1;\nold value\nexport const second = 2;\nexport const third = 3;\ndeleted"}
+data = {"p/a.ts": b"export const first = 1;\n", "p/b.ts": b"export const second = 2;\n",
+        "p/c.ts": b"export const third = 3;\n"}
+maps, deleted, copies = origins(live, data, {"models/a.ts": {"p/a.ts"}})
+blocks, cross = origin_blocks("K", live, data, maps, deleted, copies)
+assert all("SAME 1-1" in blocks[f] for f in data)
+assert "deleted" in cross and all("deleted" not in block for block in blocks.values())
+for files, gaps in [(data, deleted[:-1]), ({**data, "p/b.ts": b"export const second = 9;\n"}, deleted)]:
+    try:
+        origin_blocks("K", live, files, maps, gaps, copies)
+    except SystemExit as error:
+        assert "live reconstruction mismatch" in str(error)
+    else:
+        raise AssertionError("accepted incomplete or changed live code")
+PY
+
 parts_case() {
   new_case
   export STUB_WINDOW=66000 STUB_PART="$1" STUB_INFO=live
@@ -373,6 +419,16 @@ for name in ("pubtest.ts", "LICENSE"):
         f.write("// padding for this review only\n" * 900)
 PY
 }
+for kind in moved false new worse leak; do
+  parts_case "$kind"
+  printf 'export const live = "code people have now";\nexport const newlyWrong = true;\n' >> "$STUB_NEW/pubtest_test.ts"
+  run_publish "" --review-only
+  if [ "$kind" = moved ]; then
+    check "a moved live line passes in another part" eval '[ "$rc" = 0 ] && has "old-fault" && [ "$(codex_calls)" = 3 ]'
+  else
+    check "multipart rejects $kind" eval '[ "$rc" != 0 ] && grep -qx "verdict: FAIL" "$(verdict_file)" && grep -q "$kind" "$(verdict_file)"'
+  fi
+done
 parts_case pass
 run_publish JP-GO
 check "parts fit, include unchanged rules and live blocks, and pass both dry runs" \
@@ -766,7 +822,12 @@ export STUB_INFO=live STUB_VERDICT=FAIL
 run_publish JP-GO
 check "a FAIL under the update rule exits at the review" eval '[ $rc -ne 0 ] && has "review did not PASS" && ! pushed'
 
-for pull in fail unverified wrong-version binary; do
+new_case
+export STUB_INFO=live STUB_PULL=wrong-version
+run_publish "" --review-only
+check "a wrong live version refuses before review" eval '[ "$rc" != 0 ] && has "wrong live package" && [ "$(codex_calls)" = 0 ]'
+
+for pull in fail unverified binary; do
   new_case
   export STUB_INFO=live STUB_PULL="$pull"
   run_publish "" --review-only
@@ -913,7 +974,7 @@ STUB_MODELS|fail|gives no context window
 STUB_WINDOW|null|gives no usable context window
 CASES
 
-near_row='| 1 | old-fault | pubtest.ts:1 | same fault | `description: "Return fine",` | later |'
+near_row='| 1 | old-fault | pubtest.ts:1 | same fault | `      description: "Return fine",` | later |'
 new_case
 export STUB_INFO=live STUB_PULL=near STUB_FINDING="$near_row"
 run_publish JP-GO

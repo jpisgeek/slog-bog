@@ -148,3 +148,21 @@ Gate 6 applies these six rules.
 
 The checks guard against mistakes but cannot stop the operator from assembling
 the parts record by hand or deleting a FAIL as they can today.
+
+## Live code in each part
+
+**2026-12-26.** When an update adds code paths, a review by file name alone
+can hide the live code from the part that now contains it. Each file in a
+model or other part gets a LIVE ORIGIN map. SAME gives matching line numbers
+in both files. CHANGED shows the live lines that the new lines replace.
+NEW has no assigned live lines. The cross part lists the share of SAME lines
+per file and shows the remaining live lines. It identifies duplicate live
+files by path. Shared files use the same map in each part that needs them.
+
+The gate rebuilds the live files from the maps and the new bytes. It refuses
+gaps, overlaps, changed bytes, a wrong live version or a part that does not
+fit before the first review call. Each mapped prompt names the live version
+and the SHA-256 digest of the source paths and text. The gate checks the pull
+again before each call. Updates with unchanged paths keep the previous prompt
+format. In every part, old-fault evidence must quote a full live code line,
+including its spaces. The reviewer still decides whether the fault got worse.

@@ -165,10 +165,18 @@ def live_source(package, version, folder):
     except (OSError, UnicodeDecodeError):
         stop("the pulled version has no readable manifest")
     if manifest_field(manifest, "name") != package or manifest_field(manifest, "version") != version:
-        stop("the pulled manifest is not %s@%s" % (package, version))
-    if not read_source(source):
+        print("the pulled manifest is not %s@%s" % (package, version), file=sys.stderr)
+        sys.exit(3)
+    files = read_source(source)
+    if not files:
         stop("the pulled version has no source")
+    with open(os.path.join(folder, "live.sha256"), "x") as f:
+        f.write(source_digest(files))
     return source
+
+
+def source_digest(files):
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
 def read_source(source):
@@ -182,7 +190,7 @@ def read_source(source):
             if os.path.islink(path):
                 stop("the live version has a link: " + name)
             try:
-                with open(path, encoding="utf-8") as f:
+                with open(path, encoding="utf-8", newline="") as f:
                     files[os.path.relpath(path, source)] = f.read()
             except UnicodeDecodeError:
                 stop("the live version has a file that is not text: " + name)
@@ -335,13 +343,12 @@ def old_faults(verdict, source=None):
     rows = [row for row in findings(verdict) if row[1] == "old-fault"]
     if rows and source is None:
         stop("the review used old-fault, but the full rule applies")
-    # The quote is the exact line. Only the spaces at its two ends can differ.
-    live = {line.strip() for path, text in (read_source(source).items() if rows else ())
-            if path.endswith(CODE) for line in text.splitlines()}
+    live = {line for path, text in (read_source(source).items() if rows else ())
+            if path.endswith(CODE) for line in text.split("\n")}
     for row in rows:
         if "MECHANICAL:" in " ".join(row):
             stop("a MECHANICAL failure always blocks, it cannot be an old fault: " + row[3])
-        quotes = [q.strip() for q in re.findall(r"`([^`]+)`", row[4])]
+        quotes = re.findall(r"`([^`]+)`", row[4])
         if not any(len(q) >= 12 and q in live for q in quotes):
             stop("the evidence of an old-fault quotes no full line of the live code: " + row[3])
     return ["| " + " | ".join(row) + " |" for row in rows]

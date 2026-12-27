@@ -88,11 +88,138 @@ def live_text(key, source, root, names, data, paths):
     return rules["live_blocks"](key, source, root, names, paths, compact).encode()
 
 
+def lines(text):
+    # Keep LF on the line it terminates. CR and missing final LF matter.
+    return re.findall(r"[^\n]*\n|[^\n]+$", text)
+
+
+def origins(live, data, targets):
+    """Assign each live line once. Prefer longer matches over boilerplate."""
+    old, copies = {}, {}
+    for path, text in live.items():
+        duplicate = next((p for p in old if live[p] == text), None)
+        if duplicate is None:
+            old[path] = lines(text)
+        else:
+            copies[path] = duplicate
+    new = {f: lines(raw.decode()) for f, raw in data.items()}
+    used = {p: set() for p in old}
+    anchors = {f: {} for f in new}
+    candidates = []
+    for p, before in old.items():
+        for f, after in new.items():
+            if f not in targets[p] and Path(p).suffix != Path(f).suffix:
+                continue
+            for i, j, n in difflib.SequenceMatcher(None, before, after).get_matching_blocks():
+                if n and (f in targets[p] or any(len(s.strip()) >= 12 for s in before[i:i+n])):
+                    candidates.append((-n, f not in targets[p], p, f, i, j))
+    for negative, _, p, f, i, j in sorted(candidates):
+        for k in range(-negative):
+            if i+k not in used[p] and j+k not in anchors[f]:
+                anchors[f][j+k] = (p, i+k)
+                used[p].add(i+k)
+
+    # Pair replacement gaps between consecutive anchors in the same file.
+    # Unanchored edges can only replace the corresponding path's free edge.
+    maps = {}
+    for f, after in new.items():
+        ranges = maps[f] = []
+        match = anchors[f]
+        home = next((p for p in old if f in targets[p]), None)
+        a = 0
+        while a < len(after):
+            b = a + 1
+            if a in match:
+                p, i = match[a]
+                while match.get(b) == (p, i+b-a):
+                    b += 1
+                ranges.append(("SAME", a, b, p, i, i+b-a, None))
+            else:
+                while b < len(after) and b not in match:
+                    b += 1
+                p, prev = match.get(a-1, (home, -1))
+                q, end = match.get(b, (home, len(old.get(home, []))))
+                i = prev + 1
+                if p and p == q and i < end and used[p].isdisjoint(range(i, end)):
+                    ranges.append(("CHANGED", a, b, p, i, end, old[p][i:end]))
+                    used[p].update(range(i, end))
+                else:
+                    ranges.append(("NEW", a, b, None, 0, 0, None))
+            a = b
+    deleted = []
+    for p, before in old.items():
+        i = 0
+        while i < len(before):
+            if i in used[p]:
+                i += 1
+                continue
+            end = i + 1
+            while end < len(before) and end not in used[p]:
+                end += 1
+            deleted.append((p, i, end, before[i:end]))
+            i = end
+    return maps, deleted, copies
+
+
+def origin_blocks(key, live, data, maps, deleted, copies):
+    restored = {p: [None] * len(lines(text)) for p, text in live.items() if p not in copies}
+
+    def put(p, i, end, chunk):
+        if not 0 <= i < end <= len(restored[p]) or len(chunk) != end-i or any(restored[p][i:end]):
+            stop("invalid or overlapping live range")
+        restored[p][i:end] = chunk
+
+    def literal(chunk):
+        text = "".join(chunk)
+        return text if text.endswith("\n") else text + f"\n=== {key} NO FINAL LF ===\n"
+
+    blocks, cross = {}, []
+    for f in sorted(data):
+        after = lines(data[f].decode())
+        block = [f"=== {key} LIVE ORIGIN: {f} ===\n"]
+        cursor = same = 0
+        for kind, a, b, p, i, end, chunk in maps[f]:
+            if a != cursor or not a < b <= len(after):
+                stop("invalid new range")
+            cursor = b
+            if kind == "NEW":
+                block.append(f"NEW {a+1}-{b} (no live lines)\n")
+                continue
+            if kind == "SAME":
+                chunk = after[a:b]
+                same += b-a
+                block.append(f"SAME {a+1}-{b} = live {p} {i+1}-{end}\n")
+            elif kind == "CHANGED":
+                block.append(f"CHANGED {a+1}-{b} replaces live {p} {i+1}-{end}:\n" + literal(chunk))
+            else:
+                stop("unknown live range")
+            put(p, i, end, chunk)
+        if cursor != len(after):
+            stop("incomplete new ranges")
+        blocks[f] = "".join(block) + f"=== {key} END LIVE ORIGIN ===\n"
+        cross.append(f"{f}: {same}/{cursor} SAME\n")
+    for p, i, end, chunk in deleted:
+        put(p, i, end, chunk)
+        cross.append(f"=== {key} DELETED: {p} {i+1}-{end} ===\n" + literal(chunk))
+    for p, original in copies.items():
+        restored[p] = restored[original]
+        cross.append(f"=== {key} LIVE COPY: {p} = {original} ===\n")
+    if any(None in restored[p] or restored[p] != lines(text) for p, text in live.items()):
+        stop("live reconstruction mismatch")
+    return blocks, f"=== {key} LIVE ORIGIN SUMMARY ===\n" + "".join(cross) + f"=== {key} END LIVE ORIGIN ===\n"
+
+
 def prompts(header, key, plan, root, data, source, tail, digest, binaries):
     live = {}
+    blocks = None
     if source:
-        for path in rules["read_source"](source):
+        snapshot = rules["read_source"](source)
+        for path in snapshot:
             live[path] = {f for f in data if f.split("/", 1)[-1] in (path, path.split("/", 1)[-1])}
+        if any(f.endswith(rules["CODE"]) for f in set(data).difference(*live.values())):
+            blocks, summary = origin_blocks(key, snapshot, data, *origins(snapshot, data, live))
+            version = rules["manifest_field"](snapshot["manifest.yaml"], "version")
+            fingerprint = rules["source_digest"](snapshot)
     for i, (label, names) in enumerate(plan.items(), 1):
         other = sorted((set(data) - set(names)) | (binaries if label != "cross" else set()))
         note = (f"Part {i} of {len(plan)}. This input is part {i} of {len(plan)} of one review "
@@ -104,7 +231,10 @@ def prompts(header, key, plan, root, data, source, tail, digest, binaries):
                 "If a call to code not shown here matters for this part, name the call in a finding or a note.")
         if label == "cross" and binaries:
             note += " This part also reviews the binary inventory, without binary bytes."
-        if source:
+        if blocks:
+            note += (f" Live version {version}, source SHA-256 {fingerprint}. "
+                     "LIVE ORIGIN shows which lines of these files are unchanged from the live version.")
+        elif source:
             note += " In LIVE FILE replace each keyed COPY line with the named new file's exact lines (1-based inclusive)."
         if label == "cross":
             note += (" Review only across parts: public types and arguments, host-wide locks,"
@@ -128,7 +258,9 @@ def prompts(header, key, plan, root, data, source, tail, digest, binaries):
                                              data[f], re.M | re.S):
                         buf += ("=== %s SCHEMA EXCERPT: %s ===\n" % (key, f)).encode() + schema
                         buf += ("\n=== %s END SCHEMA EXCERPT ===\n" % key).encode()
-        if source:
+        if blocks:
+            buf += (summary if label == "cross" else "".join(blocks[f] for f in names)).encode()
+        elif source:
             paths = [p for p, targets in live.items() if targets.intersection(names) or
                      (not targets and label == "cross")]
             buf += live_text(key, source, root, names, data, paths) + b"\n"
@@ -203,6 +335,16 @@ def validate(text, verdict, graph=None, read=None):
 
 def review(model, manifest, digest, rule, key, prompt, root, source, dest, work, *files):
     def check():
+        if source:
+            files_now = rules["read_source"](source)
+            field = rules["manifest_field"]
+            live_manifest = files_now.get("manifest.yaml", "")
+            if (rule != "update of live version " + str(field(live_manifest, "version")) or
+                    field(live_manifest, "name") != field(Path(manifest).read_text(), "name") or
+                    rules["source_digest"](files_now) != (Path(work) / "repo/live.sha256").read_text()):
+                stop("live source changed or wrong version")
+        elif rule != "full":
+            stop("missing live source")
         if helper(manifest) != digest:
             stop("content hash changed before the review or verdict")
     check()

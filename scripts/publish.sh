@@ -378,6 +378,9 @@ else
       mkdir "$livedir/repo"
       if live_source="$(python3 scripts/release-rules.py live-source "$pkg" "${live#live }" "$livedir/repo")"; then
         rule="update of live version ${live#live }"
+      elif [ "$?" = 3 ]; then
+        echo "REFUSING: wrong live package or version." >&2
+        exit 1
       else live_source=""; fi
     fi
   fi
