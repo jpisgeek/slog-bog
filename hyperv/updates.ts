@@ -849,9 +849,10 @@ export const HistoricalUpdateInstall = z.object({
   },
   { message: "install record lists disagree with its items" },
 );
-export const UpdateInstallSchema = HistoricalUpdateInstall.safeExtend(
-  RestartFields,
-);
+export const UpdateInstallSchema = HistoricalUpdateInstall.safeExtend({
+  ...RestartFields,
+  restartPending: RestartFields.restartPending.nullable(),
+});
 
 export async function updatesInstall(
   input: z.infer<typeof UpdatesInstallArgsSchema>,
@@ -903,7 +904,7 @@ export async function updatesInstall(
   const summary = summariseInstall(result.items);
   const signals = reply.host.restartPending;
   const facts = noneReadable(signals)
-    ? { ...restartDetails(signals), restartPending: false }
+    ? { ...restartDetails(signals), restartPending: null }
     : restartFacts(signals);
   const record = UpdateInstallSchema.parse({
     targetDigest: await targetDigest(g),
@@ -1016,7 +1017,8 @@ export const UPDATES_RESOURCES = {
     garbageCollection: 20,
   },
   updateInstall: {
-    description: "Each approved update's outcome, from updatesInstall.",
+    description:
+      "Outcomes. Null `restartPending` means no signal was readable.",
     schema: UpdateInstallSchema,
     lifetime: "infinite" as const,
     garbageCollection: 20,

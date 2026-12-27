@@ -20,7 +20,7 @@ import { model, waitClock } from "./hyperv.ts";
 import { model as host } from "./host.ts";
 import { model as vm } from "./vm.ts";
 import { model as image } from "./image.ts";
-import { model as updates } from "./updates.ts";
+import { model as updates, UpdateInstallSchema } from "./updates.ts";
 
 type Json = Record<string, unknown>;
 type Step = Json;
@@ -1752,7 +1752,8 @@ Deno.test("SSH restart signals retain null and require a readable signal", async
     if (method === "updatesInstall") {
       assertEquals(writes.length, 1);
       const saved = writes[0] as Json;
-      assertEquals(saved.restartPending, false);
+      assertEquals(saved.restartPending, null);
+      UpdateInstallSchema.parse({ ...saved, restartPending: false });
       assertEquals(
         (saved.restartSignalsUnread as Json[]).map((x) => x.signal).sort(),
         Object.keys(signals[0]).sort(),

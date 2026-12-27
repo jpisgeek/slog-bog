@@ -1084,7 +1084,7 @@ typeCaveats:
        `restartHost` checks that itself. Its `approvable` list is the input for
        `updatesInstall`, which takes at most 40 updates, each ID once: when
        a scan lists more, choose up to 40 to approve. A search just after boot can take minutes.
-       `restartPending` is a boolean. True means at least one restart signal
+       A true `restartPending` means at least one restart signal
        that the host let us read is set. A positive installer result also counts.
        The scan, install, restart preflight and final wait poll store each host
        signal in `restartPendingDetail` as true, false or null (unknown).
@@ -1095,7 +1095,7 @@ typeCaveats:
        `updateAgent` over SSH. The methods use the readable signals.
        If none can be read, `updatesScan` stops with `restart-signal-unknown`.
        `updatesInstall` records the result first.
-       Only a true `rebootRequired` sets the flag in this case. Host install
+       The flag is null unless `rebootRequired` is true. Host install
        errors take priority. Otherwise install, restart and wait stop with
        `restart-signal-unknown`. The separate restart marker guard still applies.
     2. `updatesInstall` installs exactly the `{updateId, revision}` pairs it
@@ -1103,6 +1103,8 @@ typeCaveats:
        license terms of those updates only. The task's script is
        in its own arguments, so SYSTEM runs no file. Its result goes to a new
        folder that only SYSTEM and Administrators can use. It never restarts.
+       If even one approved update fails, aborts or installs with errors,
+       `updatesInstall` fails after it writes the record.
        An update that is no longer offered, or offered at another revision, is
        recorded (`notOffered`) and skipped. If the search fails before it has
        listed every update, the approved updates it did not reach are
