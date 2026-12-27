@@ -75,6 +75,8 @@ def require_unchanged(path,meta,expected):
 def client_networks(values):
     if not isinstance(values,list) or not 1<=len(values)<=32: raise RuntimeError('One to 32 client networks required')
     if not all(isinstance(c,str) for c in values): raise RuntimeError('Client networks must be CIDR strings')
+    # ipaddress keeps an IPv6 scope such as %{env.X} as it is; Caddy would expand it.
+    if not all(re.fullmatch(r'[0-9a-fA-F:.]+/[0-9]{1,3}',c) for c in values): raise RuntimeError('Client networks must be plain CIDRs without a scope')
     networks=[ipaddress.ip_network(c,strict=True) for c in values]
     for version in (4,6):
         if any(n.prefixlen==0 for n in ipaddress.collapse_addresses(n for n in networks if n.version==version)):
@@ -92,6 +94,15 @@ def service_active(binary):
     if p.returncode==0 and state=='active': return True
     if p.returncode==3 and state in ('inactive','failed','activating','deactivating','reloading'): return False
     raise RuntimeError('Unable to determine Caddy service state; diagnostics withheld')
+
+# New routes and blocks read back from the Caddyfile pass the same patterns.
+DNS_NAME=r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+'
+CA_FILE=r'/etc/caddy/trust/[a-zA-Z0-9_-]+\.pem'
+
+def upstream_address(value):
+    if not re.fullmatch(r'(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5}',value) or not 0<int(value.rsplit(':',1)[1])<65536:
+        raise RuntimeError('Upstream must be host:port without credentials or directives')
+    return value
 
 # One or more /segments; no empty, '.' or '..' segment (no loop, no traversal).
 ROOT_REDIRECT=r'(?:/(?!\.\.?(?:/|$))[a-zA-Z0-9._~-]+)+'
@@ -180,7 +191,7 @@ def managed_blocks(text):
             else:
                 if opened is None or opened[0]!=name: raise RuntimeError('Malformed managed markers')
                 start=opened[1];stop=offset+len(line);body=text[start:stop];parts=body.splitlines()
-                match=re.fullmatch(r'    @swamp_'+re.escape(name)+r' host ([a-z0-9.-]+)',parts[1]) if len(parts)>=8 else None
+                match=re.fullmatch(r'    @swamp_'+re.escape(name)+r' host ('+DNS_NAME+')',parts[1]) if len(parts)>=8 else None
                 if not match: raise RuntimeError('Malformed managed markers or block')
                 host=match[1]
                 networks=parts[3].removeprefix('        @outside_'+name+' not remote_ip ').split(' ')
@@ -196,13 +207,14 @@ def managed_blocks(text):
                     redirect=root_redirect(target[1]) if target else None
                     login=basic_auth({'username':user[1],'hashFile':user[2]}) if user else None
                 except RuntimeError: raise RuntimeError('Malformed managed markers or route options') from None
-                proxy=found(r'reverse_proxy (https://)?((?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5})(?: \{)?')
-                if not proxy: raise RuntimeError('Malformed managed markers or proxy')
+                proxy=found(r'reverse_proxy (https://)?(\S+)(?: \{)?')
+                try: upstream=upstream_address(proxy[2] if proxy else '')
+                except RuntimeError: raise RuntimeError('Malformed managed markers or proxy') from None
                 scheme='https' if proxy[1] else 'http'
-                ca=found(r'tls_trust_pool file (\S+)')
+                ca=found(r'tls_trust_pool file ('+CA_FILE+')')
                 if scheme=='https' and not ca: raise RuntimeError('Malformed managed markers or proxy')
                 stream=found(r'flush_interval -1') is not None
-                if body!=render_block(name,host,proxy[2],networks,scheme,ca[1] if ca else None,redirect,login,stream): raise RuntimeError('Malformed managed markers or block')
+                if body!=render_block(name,host,upstream,networks,scheme,ca[1] if ca else None,redirect,login,stream): raise RuntimeError('Malformed managed markers or block')
                 anchors=list(re.finditer(r'^\*\.([a-z0-9.-]+)\s*\{[ \t]*\n',text[:start],re.M))
                 if not anchors: raise RuntimeError('Managed markers outside wildcard header')
                 anchor=anchors[-1];prefix=text[anchor.end():start]
@@ -234,7 +246,7 @@ def host_scan_text(text):
     return text
 
 def validate_ca_file(value):
-    if not isinstance(value,str) or not re.fullmatch(r'/etc/caddy/trust/[a-zA-Z0-9_-]+\.pem',value):
+    if not isinstance(value,str) or not re.fullmatch(CA_FILE,value):
         raise RuntimeError('CA file must be a PEM under /etc/caddy/trust')
     ca=pathlib.Path(value)
     for component in [ca.parent,ca]:
@@ -276,9 +288,8 @@ def transaction(p):
         if not active: raise RuntimeError('Caddy must already be active')
         if p.get('expectedSha256')!=before: raise RuntimeError('Caddyfile changed since inspection; inspect and plan again')
         name=p['name']; host=p['hostname']; zone=p['wildcardDomain']
-        dns=r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+'
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,31}',name): raise RuntimeError('Invalid route name')
-        if not re.fullmatch(dns,host) or not re.fullmatch(dns,zone) or host.count('.')!=zone.count('.')+1 or not host.endswith('.'+zone): raise RuntimeError('Host must be one label beneath wildcard domain')
+        if not re.fullmatch(DNS_NAME,host) or not re.fullmatch(DNS_NAME,zone) or host.count('.')!=zone.count('.')+1 or not host.endswith('.'+zone): raise RuntimeError('Host must be one label beneath wildcard domain')
         begin='    # BEGIN swamp-caddy '+name
         end='    # END swamp-caddy '+name
         text=original.decode('utf-8')
@@ -294,8 +305,7 @@ def transaction(p):
             candidate=text.encode()
             result.update(afterSha256=digest(candidate),changed=candidate!=original,route=None)
         else:
-            upstream=p['upstream']
-            if not re.fullmatch(r'(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5}',upstream) or not 0<int(upstream.rsplit(':',1)[1])<65536: raise RuntimeError('Upstream must be host:port without credentials or directives')
+            upstream=upstream_address(p['upstream'])
             scheme=p.get('upstreamScheme','https'); ca=p.get('upstreamCaFile')
             if scheme not in ('http','https'): raise RuntimeError('Invalid upstream scheme')
             if scheme=='https': validate_ca_file(ca)
@@ -353,9 +363,9 @@ def transaction(p):
             with open(staged,'rb') as f: os.fsync(f.fileno())
             require_unchanged(path,meta,before)
             os.replace(staged,path)
-            applied_meta=path.lstat()
+            applied_meta=path.lstat();loaded=False
             try:
-                run([p['systemctlBinary'],'reload','caddy'])
+                run([p['systemctlBinary'],'reload','caddy']);loaded=True
                 if not service_active(p['systemctlBinary']): raise RuntimeError('Caddy inactive after reload')
                 require_unchanged(path,applied_meta,result['afterSha256'])
             except Exception as error:
@@ -364,6 +374,14 @@ def transaction(p):
                 require_unchanged(path,applied_meta,result['afterSha256'])
                 os.replace(staged,path)
                 restored_meta=path.lstat()
+                try: check_logins(original.decode())
+                except LoginError as bad:
+                    # The restored block may be the one this operation removed,
+                    # so its file was not checked yet. Never load it unchecked.
+                    running=('Caddy accepted the requested configuration before a later check failed, and keeps it if it still runs' if loaded else
+                        'the reload failed or did not finish, so a running Caddy keeps its earlier configuration, or the requested one if that reload finished late')
+                    raise LoginError(str(bad)+'. Rollback stopped: the original Caddyfile is back on disk but is not reloaded; '+running+
+                        '. Do not reload or restart Caddy now. Repair that hash file, then run inspect and the operation again') from error
                 try:
                     run([p['systemctlBinary'],'reload','caddy'])
                     if not service_active(p['systemctlBinary']): raise RuntimeError('Inactive')

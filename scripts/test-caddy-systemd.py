@@ -65,15 +65,17 @@ def main():
             probe.bind(("127.0.0.1", port))
 
     backend = None
-    account_added = False
+    group_added = user_added = False
     root.mkdir(mode=0o700)
     try:
         # The service runs as its own account, as the official package does, so
         # a hash file that only root can read fails here as it would for real.
-        account_added = True
+        # Each flag is set only after success: cleanup deletes only its own.
         command("groupadd", "--system", "caddy")
+        group_added = True
         command("useradd", "--system", "--gid", "caddy", "--no-create-home",
                 "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "caddy")
+        user_added = True
         uid, gid = pwd.getpwnam("caddy").pw_uid, grp.getgrnam("caddy").gr_gid
         os.chown(root, 0, gid)
         root.chmod(0o750)
@@ -326,7 +328,16 @@ def main():
         refused = run("apply", other, fail=True)
         assert refused["error"].startswith("Site notes.example.com: Login hash file")
         assert caddyfile.read_bytes() == protected
-        hash_file.chmod(0o640)
+        # A failed removal must not load the restored block with a changed file.
+        trusted = hash_file.read_bytes()
+        write_hash(hashed, 0o660)
+        (state_dir / "fail-next-reload").touch()
+        refused = run("remove", {key: route()[key] for key in ("name", "hostname", "wildcardDomain", "expectedSha256")}, fail=True)
+        assert refused["error"].startswith("Site notes.example.com: Login hash file")
+        assert "is not reloaded" in refused["error"] and caddyfile.read_bytes() == protected
+        expect("GET", "/dashboard", known_user, 401)
+        expect("GET", "/dashboard", new_user, 200, body=b"fixture-backend-ok")
+        write_hash(trusted)
         for damage in (lambda: None, hash_file.unlink):
             damage()
             run("remove", {key: route()[key] for key in ("name", "hostname", "wildcardDomain", "expectedSha256")})
@@ -374,11 +385,11 @@ def main():
         installed.unlink(missing_ok=True)
         installed_helper.unlink(missing_ok=True)
         shutil.rmtree(config, ignore_errors=True)
-        if account_added:
+        if user_added:
             subprocess.run(["userdel", "caddy"], timeout=20, check=False)
-            # userdel may already have removed the group of the same name.
-            if any(entry.gr_name == "caddy" for entry in grp.getgrall()):
-                command("groupdel", "caddy")
+        # userdel may already have removed the group of the same name.
+        if group_added and any(entry.gr_name == "caddy" for entry in grp.getgrall()):
+            command("groupdel", "caddy")
         shutil.rmtree(root, ignore_errors=True)
 
 

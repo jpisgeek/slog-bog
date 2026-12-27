@@ -432,6 +432,60 @@ class Transactions(unittest.TestCase):
         (self.root/'fail').touch()
         with self.assertRaisesRegex(RuntimeError,'restored and reloaded'): transaction(self.p)
         self.assertEqual(self.path.read_bytes(),installed)
+    def test_rollback_never_reloads_a_bad_login_file(self):
+        # The removed site's file is not checked up front, so rollback must
+        # check it before it loads the restored block again.
+        real=bounded_process;path=self.login_fixture()
+        self.p.update(action='apply',basicAuth={'username':'owner','hashFile':str(path)})
+        transaction(self.p);installed=self.path.read_bytes()
+        p={k:self.p[k] for k in ['requestId','configPath','caddyBinary','systemctlBinary','name','hostname','wildcardDomain']}
+        p.update(action='remove',expectedSha256=digest(installed))
+        dropped=dict(self.p,expectedSha256=digest(installed));del dropped['basicAuth']
+        late='or the requested one if that reload finished late';accepted='Caddy accepted the requested configuration'
+        def attempt(payload,first,damaged):
+            reloads=[]
+            def process(argv,**kw):
+                if argv[1]=='reload':
+                    reloads.append(self.path.read_bytes())
+                    if len(reloads)==1 and first=='timeout': raise RuntimeError('Command deadline exceeded; diagnostics withheld')
+                    if len(reloads)==1 and first=='refused': return subprocess.CompletedProcess(argv,1,b'',b'')
+                if argv[1]=='is-active' and len(reloads)==1 and first=='inactive': return subprocess.CompletedProcess(argv,3,b'failed\n',b'')
+                return real(argv,**kw)
+            with patch.dict(globals(),bounded_process=process):
+                with self.assertRaises(RuntimeError) as caught: transaction(payload)
+            self.assertEqual(self.path.read_bytes(),installed);self.assertEqual(len(reloads),1 if damaged else 2)
+            return caught.exception
+        for payload in [p,dropped]:
+            for first,text in [('refused',late),('timeout',late),('inactive',accepted)]:
+                self.login_fixture()
+                self.assertIn('restored and reloaded',str(attempt(payload,first,False)))
+                for damage in [lambda:path.chmod(0o660),lambda:path.write_bytes(b'SENTINEL'),path.unlink]:
+                    self.login_fixture();damage();error=attempt(payload,first,True)
+                    self.assertIsInstance(error,LoginError);self.assertNotIn('SENTINEL',str(error))
+                    self.assertRegex(str(error),'^Site notes.example.com: Login hash file')
+                    self.assertIn('is not reloaded',str(error));self.assertIn(text,str(error))
+        # The way out still works with the file missing.
+        self.assertTrue(transaction(p)['changed']);self.assertEqual(self.path.read_bytes(),self.original)
+    def test_scoped_and_non_plain_networks_are_refused(self):
+        bad=['2001:db8::%{env.X}/64','2001:db8::%{$X}/64','2001:db8::%eth0/64','fe80::%a b/64','192.0.2.0/255.255.255.0','192.0.2.0','192.0.2.0/24 ','{env.X}','']
+        for cidr in bad:
+            for networks in [[cidr],['192.0.2.0/24',cidr]]:
+                with self.assertRaisesRegex(RuntimeError,'plain CIDRs'): transaction(dict(self.p,allowedCidrs=networks))
+        self.assertEqual(self.path.read_bytes(),self.original)
+    def test_retained_block_fields_pass_the_new_route_patterns(self):
+        # Each block is exactly what render_block writes for the bad value, so
+        # only the field patterns, not the re-render, can refuse it.
+        good=dict(name='other',host='other.example.com',upstream='192.0.2.20:8000',networks=['192.0.2.0/24'],scheme='https',ca='/etc/caddy/trust/ca.pem',
+            redirect='/dashboard',login=('owner','/etc/caddy/auth/notes.hash'),stream=True)
+        def text(**bad): return '*.example.com {\n'+render_block(**dict(good,**bad))+'}\n'
+        self.assertEqual(managed_blocks(text()).keys(),{'other'})
+        for bad in [dict(networks=['2001:db8::%{env.X}/64']),dict(networks=['2001:db8::%{$X}/64']),dict(networks=['192.0.2.0/24','2001:db8::%eth0/64']),
+                    dict(host='{env.X}.example.com'),dict(host='-x.example.com'),dict(host='.example.com'),
+                    dict(upstream='{env.X}:80'),dict(upstream='192.0.2.20:0'),dict(upstream='192.0.2.20:99999'),dict(upstream='[2001:db8::1%{env.X}]:80'),
+                    dict(ca='{env.X}'),dict(ca='/etc/caddy/trust/{env.X}.pem'),dict(ca='/etc/caddy/trust/../ca.pem'),dict(ca='/tmp/ca.pem'),
+                    dict(redirect='/{env.X}'),dict(redirect='//x'),dict(login=('{env.X}',good['login'][1])),dict(login=('a.b',good['login'][1])),
+                    dict(login=('owner','/etc/caddy/auth/{env.X}.hash')),dict(login=('owner','/etc/passwd'))]:
+            with self.assertRaisesRegex(RuntimeError,'Malformed managed markers',msg=str(bad)): managed_blocks(text(**bad))
     def test_login_refuses_bad_fields(self):
         path=self.login_fixture();good={'username':'owner','hashFile':str(path)};folder=str(path.parent)
         for value in [None,'',[],{},True,{'username':'owner'},{'hashFile':str(path)},dict(good,password='SENTINEL'),
