@@ -70,10 +70,13 @@ nobody changed the file at `outputPath`, so use `rebuild` with `confirmReplace`
 when in doubt.
 
 The global arguments user and timeoutSec are now sshUser and sshTimeoutSec;
-Swamp moves stored values by itself (upgrade to 2026.12.26.3). The upgrade
-changes stored definitions only, so edit scripts that pass `--global-arg user=`
-or `--global-arg timeoutSec=` and expressions that read the old global names by
-hand.
+Swamp moves stored values by itself (upgrade to 2026.12.26.3). `waitReady` now
+writes its result, including `ipv4`, to a `vmReady` record, and `setProcessor`
+and `setMemory` write `vmSettings`; the `vm` record stays the `discover`
+inventory. Expressions that read `ipv4` from `vm` must read it from `vmReady`.
+The upgrade changes stored definitions only, so edit scripts that pass
+`--global-arg user=` or `--global-arg timeoutSec=` and expressions that read the
+old global names by hand.
 
 **What is new in 2026.12.26.2.** The package has four types beside
 `@jpisgeek/hyperv`: `/host`, `/vm`, `/image` and `/updates`. They have the same

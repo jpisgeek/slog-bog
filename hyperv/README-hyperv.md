@@ -440,12 +440,16 @@ the target. If necessary, dismount the temporary disk with `Dismount-VHD -Path`.
 Use `Remove-Item -LiteralPath` on each verified leftover.
 
 The global arguments user and timeoutSec are now sshUser and sshTimeoutSec;
-Swamp moves stored values by itself (upgrade to 2026.12.26.3). The upgrade
-changes stored definitions only, so edit scripts that pass `--global-arg user=`
-or `--global-arg timeoutSec=` and expressions that read the old global names by
-hand. Swamp adds the global arguments before it checks a method's arguments. The
-old names could supply the SSH login as the guest login or replace a method's
-timeout with 30 seconds. Methods keep `user` and `timeoutSec`.
+Swamp moves stored values by itself (upgrade to 2026.12.26.3). `waitReady` now
+writes its result, including `ipv4`, to a `vmReady` record, and `setProcessor`
+and `setMemory` write `vmSettings`; the `vm` record stays the `discover`
+inventory. Expressions that read `ipv4` from `vm` must read it from `vmReady`.
+The upgrade changes stored definitions only, so edit scripts that pass
+`--global-arg user=` or `--global-arg timeoutSec=` and expressions that read the
+old global names by hand. Swamp adds the global arguments before it checks a
+method's arguments. The old names could supply the SSH login as the guest login
+or replace a method's timeout with 30 seconds. Methods keep `user` and
+`timeoutSec`.
 
 For example, `attachIso` now gets its default of 1800 seconds for the attachment
 when you omit `timeoutSec`. The `detachIso` method uses `sshTimeoutSec` for each
@@ -480,10 +484,10 @@ SSH call.
   Disabling nesting leaves the stop action unchanged. Use `setMemory` for static
   startup memory. It refuses dynamic memory. Both methods read the settings
   back. A failure can leave a change in place. Check the VM before you retry.
-  Both methods write a VM record with the name, state, CPU count, startup memory
-  in bytes (`startupBytes`), nested virtualization and automatic stop action.
-  They do not read disks. Run `discover` for assigned memory, status, generation
-  and uptime.
+  Both methods write a `vmSettings` record with the name, state, CPU count,
+  startup memory in bytes (`startupBytes`), nested virtualization and automatic
+  stop action. They do not read disks. Run `discover` for assigned memory,
+  status, generation and uptime.
 - **New method `provisionLinux`.** It creates a stopped Generation 2 VM from a
   Linux disk image that is already on the host as a `.vhdx`, and adds a
   cloud-init seed disk. Its `diskMode` default is `copy` (not `differencing` as

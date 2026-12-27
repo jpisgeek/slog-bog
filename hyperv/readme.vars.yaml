@@ -34,6 +34,7 @@ caveats: |
   Reuse trusts that nobody changed the file at `outputPath`, so use `rebuild` with `confirmReplace` when in doubt.
 
   The global arguments user and timeoutSec are now sshUser and sshTimeoutSec; Swamp moves stored values by itself (upgrade to 2026.12.26.3).
+  `waitReady` now writes its result, including `ipv4`, to a `vmReady` record, and `setProcessor` and `setMemory` write `vmSettings`; the `vm` record stays the `discover` inventory. Expressions that read `ipv4` from `vm` must read it from `vmReady`.
   The upgrade changes stored definitions only, so edit scripts that pass `--global-arg user=` or `--global-arg timeoutSec=` and expressions that read the old global names by hand.
 
   **What is new in 2026.12.26.2.** The package has four types beside
@@ -468,6 +469,7 @@ typeCaveats:
     `Dismount-VHD -Path`. Use `Remove-Item -LiteralPath` on each verified leftover.
 
     The global arguments user and timeoutSec are now sshUser and sshTimeoutSec; Swamp moves stored values by itself (upgrade to 2026.12.26.3).
+    `waitReady` now writes its result, including `ipv4`, to a `vmReady` record, and `setProcessor` and `setMemory` write `vmSettings`; the `vm` record stays the `discover` inventory. Expressions that read `ipv4` from `vm` must read it from `vmReady`.
     The upgrade changes stored definitions only, so edit scripts that pass `--global-arg user=` or `--global-arg timeoutSec=` and expressions that read the old global names by hand.
     Swamp adds the global arguments before it checks a method's arguments.
     The old names could supply the SSH login as the guest login or replace
@@ -505,7 +507,7 @@ typeCaveats:
       nesting. Disabling nesting leaves the stop action unchanged.
       Use `setMemory` for static startup memory. It refuses dynamic memory.
       Both methods read the settings back. A failure can leave a change in
-      place. Check the VM before you retry. Both methods write a VM record with
+      place. Check the VM before you retry. Both methods write a `vmSettings` record with
       the name, state, CPU count, startup memory in bytes (`startupBytes`),
       nested virtualization and automatic stop action. They do not read disks.
       Run `discover` for assigned memory, status, generation and uptime.
