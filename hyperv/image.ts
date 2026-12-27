@@ -392,7 +392,7 @@ if (Test-Present $partial) { throw 'hyperv-upload:partial-exists' }
 $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($folder))
 if ($volume.AvailableFreeSpace -lt ([long]$Data.sizeBytes + 1GB)) { throw 'hyperv-upload:space' }
 # Windows PowerShell: disposition needs DELETE access, independent of sharing.
-$rights = [Security.AccessControl.FileSystemRights]'ReadWrite, Delete'
+$rights = [Security.AccessControl.FileSystemRights]'Read, Write, Delete'
 try {
   $file = [IO.FileStream]::new($partial, [IO.FileMode]::CreateNew, $rights, [IO.FileShare]'Read, Delete', 4096, [IO.FileOptions]::None)
 }

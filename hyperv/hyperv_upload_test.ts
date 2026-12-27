@@ -383,7 +383,7 @@ Deno.test("reservation reads and discards only the creating handle before retry"
   const reserve = script.slice(start, marker);
   for (
     const line of [
-      "'ReadWrite, Delete'",
+      "[Security.AccessControl.FileSystemRights]'Read, Write, Delete'",
       "[IO.FileMode]::CreateNew, $rights",
       "$handle = $file.SafeFileHandle.DangerousGetHandle()",
       "$fileId = Get-HandleIdentity $handle",
@@ -470,6 +470,35 @@ $fail = $true
 [FakeNative]::allow = $false
 try { Reserve; throw 'unexpected success' } catch { if ($_.Exception.Message -ne 'hyperv-upload:partial-can-remain-remove-by-hand') { throw } }
 if (-not $script:exists) { throw 'unexpected removal' }
+`;
+    const result = await new Deno.Command(
+      Deno.build.os === "windows" ? "powershell.exe" : "pwsh",
+      { args: ["-NoProfile", "-NonInteractive", "-Command", test] },
+    ).output();
+    assert(result.success, new TextDecoder().decode(result.stderr));
+  },
+});
+
+Deno.test({
+  name:
+    "PowerShell: the reservation's rights and FileStream arguments are valid",
+  // This FileStream constructor is .NET Framework only (Windows PowerShell 5.1).
+  ignore: Deno.build.os !== "windows",
+  fn: async () => {
+    const { scripts } = await exercise([reserved, {}, { done: true }]);
+    const script = JSON.parse(scripts[0]).script as string;
+    const rights = script.slice(
+      script.indexOf("$rights ="),
+      script.indexOf("\n", script.indexOf("$rights =")),
+    );
+    // Run the real cast, then build the same FileStream on a temporary file.
+    const test = `
+$ErrorActionPreference = 'Stop'
+${rights}
+$partial = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString() + '.partial')
+$file = [IO.FileStream]::new($partial, [IO.FileMode]::CreateNew, $rights, [IO.FileShare]'Read, Delete', 4096, [IO.FileOptions]::None)
+$file.Dispose()
+[IO.File]::Delete($partial)
 `;
     const result = await new Deno.Command(
       Deno.build.os === "windows" ? "powershell.exe" : "pwsh",
