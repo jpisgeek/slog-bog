@@ -17,6 +17,10 @@ The final security review stays as strict as before. Rehearsals are optional.
 4. Run new host code on the real system. Record the version, what you tested,
    what you did not test and which changes require another test.
 5. Run the same public scans and tests as GitHub. Include the test data.
+   `scripts/public-checks.sh` holds these checks. CI and `publish.sh` both
+   call it, and `publish.sh` calls it before the security review. See
+   `docs/public-checks.md`. The `--allow-untested` option is removed: every
+   extension must have tests.
 6. Review the whole release for security. Require one PASS for the exact
    code. Every part must pass in the same review.
 7. Get Jason's approval. Then publish.
