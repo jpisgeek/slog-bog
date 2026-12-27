@@ -34,14 +34,15 @@ check them). Returns once the restart is requested; follow with waitHost.
 #### `waitHost`
 
 Read-only: wait until the host has booted after sinceBootTime, kept the same
-boot time for stableSec, and reports no pending restart. Safe to run again.
+boot time for stableSec, and no readable restart signal is set. Safe to run
+again.
 
-| argument        | type    | required | default | description                                                           |
-| --------------- | ------- | -------- | ------- | --------------------------------------------------------------------- |
-| `sinceBootTime` | string  | yes      |         | The boot time before the restart, from restartHost's record.          |
-| `timeoutSec`    | integer | no       | `1800`  |                                                                       |
-| `stableSec`     | integer | no       | `180`   | The boot time must stay the same, with no restart pending, this long. |
-| `pollSec`       | integer | no       | `15`    |                                                                       |
+| argument        | type    | required | default | description                                                                        |
+| --------------- | ------- | -------- | ------- | ---------------------------------------------------------------------------------- |
+| `sinceBootTime` | string  | yes      |         | The boot time before the restart, from restartHost's record.                       |
+| `timeoutSec`    | integer | no       | `1800`  |                                                                                    |
+| `stableSec`     | integer | no       | `180`   | For this long, the boot time stays the same and no readable restart signal is set. |
+| `pollSec`       | integer | no       | `15`    |                                                                                    |
 
 #### `gpuState`
 
@@ -76,6 +77,22 @@ No arguments.
 unread signals in `restartSignalsUnread` and stop with `restart-signal-unknown`
 only if they cannot read any signal.
 
+**What `waitHost` can and cannot tell you.** `waitHost` says that the host
+booted after `sinceBootTime`, that the boot time stayed the same for
+`stableSec`, and that none of the restart signals it could read is set. Windows
+has four restart signals. Over SSH, Windows does not let a remote session read
+one of them, the update agent's own flag (`updateAgent`). So a `waitHost` record
+over SSH can say "stable" while the update agent still wants a restart that the
+other three signals do not show. The record lists every signal it could not read
+in `restartSignalsUnread`, with the reason (`updateAgent`, "not readable over
+SSH"). If no signal can be read, `waitHost` does not say "stable" and stops with
+`restart-signal-unknown`.
+
+If you must be sure that no restart is pending: look on the host itself
+(Settings, Windows Update, or the update agent in a local session), or restart
+the host once more when in doubt. A later version may read the update agent's
+flag through a task that runs on the host.
+
 Each `gpuState` list is null if this Windows version lacks its command. An empty
 list means the command is available and there are no entries. If a command
 fails, the read stops with `gpu-read-failed`.
@@ -89,10 +106,13 @@ again under the restart gate. It refuses with `upload-running:<id>` until
 expiry. It ignores expired values and lists their IDs in `expiredUploadMarkers`
 in the restart record. A readable stale marker can expire on its own. An
 unreadable or invalid marker blocks restart with `upload-marker-unreadable`
-regardless of age. **Remove a value only after you confirm no upload runs.**
-Inspect the key in Registry Editor. Delete only the stale or unreadable value by
-name. Keep the key and all other values. In elevated PowerShell, use its exact
-value name in place of `<id>`.
+regardless of age. An end more than 3,725 seconds ahead of host UTC (3,600 + 120
+seconds plus 5 seconds of slack) is invalid. After a clock correction, such a
+marker blocks restart until you remove it by hand as described below. **Remove a
+value only after you confirm no upload runs.** Inspect the key in Registry
+Editor. Delete only the stale or unreadable value by name. Keep the key and all
+other values. In elevated PowerShell, use its exact value name in place of
+`<id>`.
 
 ```powershell
 $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\swamp-hyperv-uploads', $true)

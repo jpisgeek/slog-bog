@@ -41,7 +41,7 @@ import {
 //     long the install takes.
 //   - After a restart, TrustedInstaller can restart the host a second time.
 //     "It answers again" is not proof: waitHost waits until the boot time
-//     stays the same and no restart is pending.
+//     stays the same and no readable restart signal is set.
 //   - The host can dual boot, so restartHost refuses unless Windows Boot
 //     Manager is first in the UEFI boot order.
 //   - SYSTEM runs no file: the task's script is in its own action arguments.

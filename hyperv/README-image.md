@@ -62,6 +62,12 @@ Remove one unattached disk after exact confirmation.
 
 ## Notes
 
+After a lost connection, these methods keep running on the host until they end
+or reach their own timeout: updatesInstall, provisionWindows, waitReady,
+buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and the
+hash steps of attachIso and uploadImage. Do not start the same method again at
+once; run discover first.
+
 **Upload.** `uploadImage` checks SHA-256 locally and on the host. Use OpenSSH
 8.7 or later with SFTP and an existing folder under VirtualMachinePath. The path
 cannot pass through a mounted folder, junction or symbolic link
@@ -82,22 +88,25 @@ again under the restart gate. It refuses with `upload-running:<id>` until
 expiry. It ignores expired values and lists their IDs in `expiredUploadMarkers`
 in the restart record. A readable stale marker can expire on its own. An
 unreadable or invalid marker blocks restart with `upload-marker-unreadable`
-regardless of age. **Remove a value only after you confirm no upload runs.**
-Inspect the key in Registry Editor. Delete only the stale or unreadable value by
-name. Keep the key and all other values. In elevated PowerShell, use its exact
-value name in place of `<id>`.
+regardless of age. An end more than 3,725 seconds ahead of host UTC (3,600 + 120
+seconds plus 5 seconds of slack) is invalid. After a clock correction, such a
+marker blocks restart until you remove it by hand as described below. **Remove a
+value only after you confirm no upload runs.** Inspect the key in Registry
+Editor. Delete only the stale or unreadable value by name. Keep the key and all
+other values. In elevated PowerShell, use its exact value name in place of
+`<id>`.
 
 ```powershell
 $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\swamp-hyperv-uploads', $true)
 try { $key.DeleteValue('<id>') } finally { $key.Dispose() }
 ```
 
-**Image recovery.** A failed build can leave a mounted `<guid>.vhdx` or a
-`<guid>.bak` beside the target. A successful swap can leave the backup. Wait for
-the build to stop. Identify both files. If the target is missing (including
-after `win-image-restore-image`), restore the backup to its path. Verify the
-target before you dismount and remove any leftover temporary disk or delete a
-backup.
+**Image recovery.** A temporary file may remain if deletion fails. A failed
+build can leave a mounted `<guid>.vhdx` or a `<guid>.bak` beside the target. A
+successful swap can leave the backup. Wait for the build to stop. Identify both
+files. If the target is missing (including after `win-image-restore-image`),
+restore the backup to its path. Verify the target before you dismount and remove
+any leftover temporary disk or delete a backup.
 
 **Host work.** The remote PowerShell steps of `uploadImage` each hold a slot.
 `buildWindowsImage` and `deleteDisk` hold a slot in a host-wide count while they

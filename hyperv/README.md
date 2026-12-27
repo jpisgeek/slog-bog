@@ -173,8 +173,19 @@ update, with an earlier build of its handler; this version adds stricter checks
 of the task's result and has not run on a real host. `restartHost` and
 `waitHost` have not yet run on a real host; unit tests cover them.
 
+Operator decision, 2026-12-26: Over SSH one of the four Windows restart signals
+cannot be read; `updatesScan`, `updatesInstall`, `restartHost` and `waitHost`
+decide on the three they can read and list the fourth in `restartSignalsUnread`,
+so their records never claim more than they saw.
+
 Anyone who can list inventory resource IDs can read the slugged
 `sshUser@host:port`.
+
+After a lost connection, these methods keep running on the host until they end
+or reach their own timeout: updatesInstall, provisionWindows, waitReady,
+buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and the
+hash steps of attachIso and uploadImage. Do not start the same method again at
+once; run discover first.
 
 **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
 identity ssh selects — an agent identity, or an identity file your own ssh

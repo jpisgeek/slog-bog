@@ -282,6 +282,12 @@ be used again.
 
 ## Notes
 
+After a lost connection, these methods keep running on the host until they end
+or reach their own timeout: updatesInstall, provisionWindows, waitReady,
+buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and the
+hash steps of attachIso and uploadImage. Do not start the same method again at
+once; run discover first.
+
 Attach one ISO at a time under the host's VirtualMachinePath. Stop the VM before
 you attach or detach it. For an unsigned Linux installer, use `provisionLinux`
 with `secureBoot` set to `off`. `createVm` enables Secure Boot. Attaching an ISO

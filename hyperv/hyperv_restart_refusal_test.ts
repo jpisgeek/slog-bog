@@ -8,7 +8,8 @@ import {
   assertFalse,
   assertRejects,
 } from "jsr:@std/assert@1.0.13";
-import { model } from "./hyperv.ts";
+import { model, RestartPreflightScript } from "./hyperv.ts";
+import { PsText } from "./_lib/text.ts";
 import { HOST_WORK } from "./_lib/host_state.ts";
 
 type Json = Record<string, unknown>;
@@ -323,8 +324,8 @@ for (const uploadStep of ["FinishUpload", "CleanUpload"] as const) {
       },
       "hyperv-host:restart-running",
       uploadStep === "FinishUpload"
-        ? "host-restart-running; partial not confirmed gone; destination not confirmed"
-        : "upload scp failed; partial not confirmed gone",
+        ? "host-restart-running; partial not confirmed gone; destination not confirmed; marker not confirmed gone"
+        : "upload scp failed; partial not confirmed gone; marker not confirmed gone",
     );
   });
 }
@@ -377,3 +378,55 @@ for (const preflight of [true, false]) {
     );
   }
 }
+
+Deno.test({
+  name:
+    "PowerShell: restart checks live, expired, invalid, future and vanished upload markers",
+  ignore: Deno.build.os !== "windows" && Deno.env.get("TEST_PWSH") !== "1",
+  fn: async () => {
+    // Substitute only the registry handle. Never open a real key.
+    const parser = RestartPreflightScript.match(
+      /function Get-ExpiredUploads [\s\S]*?\n\}/,
+    )?.[0];
+    assert(parser);
+    const stub = parser.replace(
+      /^ {4}\$key = .*OpenSubKey.*$/m,
+      "    $key = $fake",
+    );
+    assert(!stub.includes("OpenSubKey"));
+    const script = `
+$ErrorActionPreference = 'Stop'
+${PsText}
+${stub}
+$name = 'a' * 32
+$fake = [pscustomobject]@{ Listed = $true; Value = $null }
+$fake | Add-Member ScriptMethod GetValueNames { if ($this.Listed) { $script:name } }
+$fake | Add-Member ScriptMethod GetValue {
+  if ($script:case -eq 'vanished') { $this.Listed = $false }
+  $this.Value
+}
+$fake | Add-Member ScriptMethod GetValueKind { [Microsoft.Win32.RegistryValueKind]::String }
+$fake | Add-Member ScriptMethod Dispose {}
+foreach ($case in 'live','expired','invalid','future','vanished','listed-null') {
+  $fake.Listed = $true
+  $seconds = switch ($case) { live { 60 } expired { -60 } future { 4000 } }
+  $fake.Value = if ($seconds) {
+    '1:' + $name + ':' + [DateTime]::UtcNow.AddSeconds($seconds).ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+  } elseif ($case -eq 'invalid') { 'invalid' } else { $null }
+  $expected = switch ($case) {
+    live { 'hyperv-upload:running:' + $name }
+    expired { $name }
+    vanished { '' }
+    default { 'hyperv-upload:marker-unreadable' }
+  }
+  try { $actual = @(Get-ExpiredUploads) -join ',' } catch { $actual = $_.Exception.Message }
+  if ($actual -cne $expected) { throw "$case expected '$expected', got '$actual'" }
+}
+`;
+    const result = await new Deno.Command(
+      Deno.build.os === "windows" ? "powershell.exe" : "pwsh",
+      { args: ["-NoProfile", "-NonInteractive", "-Command", script] },
+    ).output();
+    assert(result.success, new TextDecoder().decode(result.stderr));
+  },
+});

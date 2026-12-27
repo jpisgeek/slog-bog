@@ -82,6 +82,7 @@ Deno.test("only a reply that proves rotation or removal avoids the password warn
 
 Deno.test("restartHost replies and records: only consistent combinations", () => {
   const failed = {
+    expiredUploadMarkers: [],
     restartIssued: false,
     failure: "vm-stop-failed",
     vmsStopped: [],
@@ -89,12 +90,17 @@ Deno.test("restartHost replies and records: only consistent combinations", () =>
     markerRemains: false,
   };
   assert(RestartReply.safeParse(failed).success);
+  assertFalse(
+    RestartReply.safeParse({ ...failed, expiredUploadMarkers: undefined })
+      .success,
+  );
   // A requested restart carries a boot time and no failure fields.
   assertFalse(
     RestartReply.safeParse({ ...failed, restartIssued: true }).success,
   );
   assertFalse(
     RestartReply.safeParse({
+      expiredUploadMarkers: [],
       restartIssued: true,
       lastBootTime: "2026-12-23T10:00:00Z",
       vmsStopped: [],

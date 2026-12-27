@@ -406,6 +406,7 @@ const CASES: Case[] = [
         installRunning: false,
       },
       {
+        expiredUploadMarkers: [],
         restartIssued: true,
         lastBootTime: "2026-12-23T10:00:00.0000000Z",
         vmsStopped: ["vm1"],

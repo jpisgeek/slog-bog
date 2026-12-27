@@ -274,8 +274,8 @@ export const model = {
     },
     waitHost: {
       description: "Read-only: wait until the host has booted after " +
-        "sinceBootTime, kept the same boot time for stableSec, and reports " +
-        "no pending restart. Safe to run again.",
+        "sinceBootTime, kept the same boot time for stableSec, and " +
+        "no readable restart signal is set. Safe to run again.",
       arguments: WaitHostArgsSchema,
       execute: logged("waitHost", waitHost),
     },

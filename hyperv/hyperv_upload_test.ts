@@ -235,34 +235,44 @@ for (
 ) {
   Deno.test("upload cleans up after " + reason, async () => {
     const { calls } = await exercise(
-      [reserved, {}, reason, { gone: true, inPlace: false }],
+      [reserved, {}, reason, { markerGone: true, gone: true, inPlace: false }],
       "upload-" + reason,
     );
     assertEquals(calls, ["ssh", "scp", "ssh", "ssh"]);
   });
 }
 Deno.test("scp failure and cancellation report the cleanup result", async () => {
+  await exercise([reserved, "failed", {
+    markerGone: false,
+    gone: true,
+    inPlace: false,
+  }], "partial gone; marker not confirmed gone");
   const cancelled = await exercise([reserved, "after reservation", {
+    markerGone: true,
     gone: true,
     inPlace: false,
   }], "upload cancelled; partial gone");
   assertEquals(cancelled.calls, ["ssh", "ssh"]);
   await exercise(
-    [reserved, "failed", { gone: false, inPlace: false }],
+    [reserved, "failed", { markerGone: true, gone: false, inPlace: false }],
     "scp failed",
     "abc",
     false,
   );
   await exercise(
-    [reserved, "timeout", { gone: true, inPlace: false }],
+    [reserved, "timeout", { markerGone: true, gone: true, inPlace: false }],
     "upload timed out",
   );
   await exercise(
-    [reserved, "cancel during transfer", { gone: true, inPlace: false }],
+    [reserved, "cancel during transfer", {
+      markerGone: true,
+      gone: true,
+      inPlace: false,
+    }],
     "upload cancelled",
   );
   await exercise(
-    [reserved, "cancel", { gone: true, inPlace: false }],
+    [reserved, "cancel", { markerGone: true, gone: true, inPlace: false }],
     "cancelled",
   );
 });
@@ -270,6 +280,7 @@ Deno.test("scp failure and cancellation report the cleanup result", async () => 
 for (const failure of ["lost reply", "timeout"]) {
   Deno.test("upload records a confirmed rename after " + failure, async () => {
     const { calls, scripts } = await exercise([reserved, {}, failure, {
+      markerGone: true,
       gone: true,
       inPlace: true,
     }]);
@@ -283,7 +294,11 @@ for (const failure of ["lost reply", "timeout"]) {
 }
 Deno.test("a missing partial alone does not confirm a rename", async () => {
   await exercise(
-    [reserved, {}, "lost reply", { gone: true, inPlace: false }],
+    [reserved, {}, "lost reply", {
+      markerGone: true,
+      gone: true,
+      inPlace: false,
+    }],
     "destination not confirmed",
   );
 });
@@ -318,7 +333,7 @@ Deno.test("two reservations use distinct markers and finish or clean only their 
     const result of [
       await exercise([reserved, {}, { done: true }]),
       await exercise(
-        [reserved, "failed", { gone: true, inPlace: false }],
+        [reserved, "failed", { markerGone: true, gone: true, inPlace: false }],
         "scp failed",
       ),
     ]

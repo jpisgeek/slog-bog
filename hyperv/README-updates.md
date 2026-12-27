@@ -55,6 +55,12 @@ false reports a removal that failed.
 
 ## Notes
 
+After a lost connection, these methods keep running on the host until they end
+or reach their own timeout: updatesInstall, provisionWindows, waitReady,
+buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and the
+hash steps of attachIso and uploadImage. Do not start the same method again at
+once; run discover first.
+
 **Windows updates (since 2026.12.23.1).** Four methods patch the Hyper-V host.
 **Approving an update accepts its license terms:** `updatesInstall` accepts the
 Microsoft license (EULA) of each update you approve that has one, and of no
@@ -120,8 +126,10 @@ other update. Read `eulaAccepted` in the scan before you approve.
    record says so (`markerRemains: true`) and `updatesInstall` refuses until the
    next boot, which removes the key.
 4. `waitHost` is read-only. After a restart, Windows can restart a second time,
-   so it waits until the boot time is newer than `sinceBootTime`, stays the same
-   for `stableSec`, and no restart is pending.
+   so it waits until the boot time is newer than `sinceBootTime` and stays the
+   same for `stableSec`, and until none of the restart signals it can read is
+   set. Over SSH it cannot read the update agent's flag; the record lists it in
+   `restartSignalsUnread` (see "What `waitHost` can and cannot tell you").
 
 For a run that only scans, the `@jpisgeek/windows-updates` report gives a
 `scan only` result and no clean verdict. For every other run it says clean only

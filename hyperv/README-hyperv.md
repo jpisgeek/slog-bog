@@ -63,14 +63,15 @@ check them). Returns once the restart is requested; follow with waitHost.
 #### `waitHost`
 
 Read-only: wait until the host has booted after sinceBootTime, kept the same
-boot time for stableSec, and reports no pending restart. Safe to run again.
+boot time for stableSec, and no readable restart signal is set. Safe to run
+again.
 
-| argument        | type    | required | default | description                                                           |
-| --------------- | ------- | -------- | ------- | --------------------------------------------------------------------- |
-| `sinceBootTime` | string  | yes      |         | The boot time before the restart, from restartHost's record.          |
-| `timeoutSec`    | integer | no       | `1800`  |                                                                       |
-| `stableSec`     | integer | no       | `180`   | The boot time must stay the same, with no restart pending, this long. |
-| `pollSec`       | integer | no       | `15`    |                                                                       |
+| argument        | type    | required | default | description                                                                        |
+| --------------- | ------- | -------- | ------- | ---------------------------------------------------------------------------------- |
+| `sinceBootTime` | string  | yes      |         | The boot time before the restart, from restartHost's record.                       |
+| `timeoutSec`    | integer | no       | `1800`  |                                                                                    |
+| `stableSec`     | integer | no       | `180`   | For this long, the boot time stays the same and no readable restart signal is set. |
+| `pollSec`       | integer | no       | `15`    |                                                                                    |
 
 #### `buildWindowsImage`
 
@@ -397,6 +398,12 @@ be used again.
 | `vmSwitch`         | infinite | `name`, `switchType`                                                                                                                                                                                                                                                                                                                           | One record per virtual switch, with its type resolved from the numeric form PowerShell returns.           |
 
 ## Notes
+
+After a lost connection, these methods keep running on the host until they end
+or reach their own timeout: updatesInstall, provisionWindows, waitReady,
+buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and the
+hash steps of attachIso and uploadImage. Do not start the same method again at
+once; run discover first.
 
 **This type still works.** Swamp moves the stored global arguments `user` and
 `timeoutSec` to `sshUser` and `sshTimeoutSec`. Use `@jpisgeek/hyperv/host`,

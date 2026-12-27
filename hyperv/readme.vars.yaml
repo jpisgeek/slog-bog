@@ -142,7 +142,18 @@ security: |
   of the task's result and has not run on a real host. `restartHost` and
   `waitHost` have not yet run on a real host; unit tests cover them.
 
+  Operator decision, 2026-12-26: Over SSH one of the four Windows restart
+  signals cannot be read; `updatesScan`, `updatesInstall`, `restartHost` and
+  `waitHost` decide on the three they can read and list the fourth in
+  `restartSignalsUnread`, so their records never claim more than they saw.
+
   Anyone who can list inventory resource IDs can read the slugged `sshUser@host:port`.
+
+  After a lost connection, these methods keep running on the host until they end
+  or reach their own timeout: updatesInstall, provisionWindows, waitReady,
+  buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and
+  the hash steps of attachIso and uploadImage. Do not start the same method
+  again at once; run discover first.
 
   **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
   identity ssh selects — an agent identity, or an identity file your own ssh
@@ -409,6 +420,12 @@ typeSummaries:
     Windows updates on the host: scan and install. The windows-updates report reads them.
 typeCaveats:
   "@jpisgeek/hyperv": |
+    After a lost connection, these methods keep running on the host until they
+    end or reach their own timeout: updatesInstall, provisionWindows, waitReady,
+    buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and
+    the hash steps of attachIso and uploadImage. Do not start the same method
+    again at once; run discover first.
+
     **This type still works.** Swamp moves the stored global arguments
     `user` and `timeoutSec` to `sshUser` and `sshTimeoutSec`.
     Use `@jpisgeek/hyperv/host`,
@@ -773,6 +790,12 @@ typeCaveats:
     - **`createVm` and `provisionWindows` can record a VM without a disk.**
       The `vm` record accepted a missing `diskPath` but not a null one.
   "@jpisgeek/hyperv/vm": |
+    After a lost connection, these methods keep running on the host until they
+    end or reach their own timeout: updatesInstall, provisionWindows, waitReady,
+    buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and
+    the hash steps of attachIso and uploadImage. Do not start the same method
+    again at once; run discover first.
+
     Attach one ISO at a time under the host's VirtualMachinePath. Stop the
     VM before you attach or detach it.
     For an unsigned Linux installer, use `provisionLinux` with `secureBoot` set to
@@ -904,6 +927,22 @@ typeCaveats:
     They list unread signals in `restartSignalsUnread` and stop with
     `restart-signal-unknown` only if they cannot read any signal.
 
+    **What `waitHost` can and cannot tell you.** `waitHost` says that the host
+    booted after `sinceBootTime`, that the boot time stayed the same for
+    `stableSec`, and that none of the restart signals it could read is set.
+    Windows has four restart signals. Over SSH, Windows does not let a remote
+    session read one of them, the update agent's own flag (`updateAgent`). So a
+    `waitHost` record over SSH can say "stable" while the update agent still
+    wants a restart that the other three signals do not show. The record lists
+    every signal it could not read in `restartSignalsUnread`, with the reason
+    (`updateAgent`, "not readable over SSH"). If no signal can be read,
+    `waitHost` does not say "stable" and stops with `restart-signal-unknown`.
+
+    If you must be sure that no restart is pending: look on the host itself
+    (Settings, Windows Update, or the update agent in a local session), or
+    restart the host once more when in doubt. A later version may read the
+    update agent's flag through a task that runs on the host.
+
     Each `gpuState` list is null if this Windows version lacks its command.
     An empty list means the command is available and there are no entries.
     If a command fails, the read stops with `gpu-read-failed`.
@@ -918,6 +957,9 @@ typeCaveats:
     values and lists their IDs in `expiredUploadMarkers` in the restart record.
     A readable stale marker can expire on its own. An unreadable or invalid
     marker blocks restart with `upload-marker-unreadable` regardless of age.
+    An end more than 3,725 seconds ahead of host UTC (3,600 + 120 seconds
+    plus 5 seconds of slack) is invalid. After a clock correction, such a
+    marker blocks restart until you remove it by hand as described below.
     **Remove a value only after you confirm no upload runs.** Inspect the key
     in Registry Editor. Delete only the stale or unreadable value by name.
     Keep the key and all other values. In elevated PowerShell, use its exact
@@ -953,6 +995,12 @@ typeCaveats:
     files), and the host's `freeMemoryBytes` (null if Windows gives no valid reading) and `vmVolumeFreeBytes` (null when
     the VM path is not on a local drive letter).
   "@jpisgeek/hyperv/image": |
+    After a lost connection, these methods keep running on the host until they
+    end or reach their own timeout: updatesInstall, provisionWindows, waitReady,
+    buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and
+    the hash steps of attachIso and uploadImage. Do not start the same method
+    again at once; run discover first.
+
     **Upload.** `uploadImage` checks SHA-256 locally and on the host. Use
     OpenSSH 8.7 or later with SFTP and an existing folder under VirtualMachinePath.
     The path cannot pass through a mounted folder, junction or symbolic link
@@ -974,6 +1022,9 @@ typeCaveats:
     values and lists their IDs in `expiredUploadMarkers` in the restart record.
     A readable stale marker can expire on its own. An unreadable or invalid
     marker blocks restart with `upload-marker-unreadable` regardless of age.
+    An end more than 3,725 seconds ahead of host UTC (3,600 + 120 seconds
+    plus 5 seconds of slack) is invalid. After a clock correction, such a
+    marker blocks restart until you remove it by hand as described below.
     **Remove a value only after you confirm no upload runs.** Inspect the key
     in Registry Editor. Delete only the stale or unreadable value by name.
     Keep the key and all other values. In elevated PowerShell, use its exact
@@ -984,7 +1035,8 @@ typeCaveats:
     try { $key.DeleteValue('<id>') } finally { $key.Dispose() }
     ```
 
-    **Image recovery.** A failed build can leave a mounted `<guid>.vhdx` or
+    **Image recovery.** A temporary file may remain if deletion fails.
+    A failed build can leave a mounted `<guid>.vhdx` or
     a `<guid>.bak` beside the target. A successful swap can leave the backup.
     Wait for the build to stop. Identify both files. If the target is missing
     (including after `win-image-restore-image`), restore the backup to its path.
@@ -996,6 +1048,12 @@ typeCaveats:
     host-wide count while they run, so `restartHost` (in `@jpisgeek/hyperv/host`)
     refuses until they end.
   "@jpisgeek/hyperv/updates": |
+    After a lost connection, these methods keep running on the host until they
+    end or reach their own timeout: updatesInstall, provisionWindows, waitReady,
+    buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and
+    the hash steps of attachIso and uploadImage. Do not start the same method
+    again at once; run discover first.
+
     **Windows updates (since 2026.12.23.1).** Four methods patch the Hyper-V host.
     **Approving an update accepts its license terms:** `updatesInstall`
     accepts the Microsoft license (EULA) of each update you approve that has
@@ -1067,8 +1125,11 @@ typeCaveats:
        attempted; if it fails, the record says so (`markerRemains: true`) and
        `updatesInstall` refuses until the next boot, which removes the key.
     4. `waitHost` is read-only. After a restart, Windows can restart a second
-       time, so it waits until the boot time is newer than `sinceBootTime`,
-       stays the same for `stableSec`, and no restart is pending.
+       time, so it waits until the boot time is newer than `sinceBootTime` and
+       stays the same for `stableSec`, and until none of the restart signals it
+       can read is set. Over SSH it cannot read the update agent's flag; the
+       record lists it in `restartSignalsUnread` (see "What `waitHost` can and
+       cannot tell you").
 
     For a run that only scans, the `@jpisgeek/windows-updates` report gives a
     `scan only` result and no clean verdict. For every other run it says clean

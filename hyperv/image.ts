@@ -286,13 +286,20 @@ try {
   }
   throw ('win-image-stage:' + $stage)
 } finally {
-  if ($created -and -not $complete -and ($null -eq $backup -or [IO.File]::Exists($output))) { [IO.File]::Delete($temp) }
+  try {
+    if ($created -and -not $complete -and ($null -eq $backup -or [IO.File]::Exists($output))) { [IO.File]::Delete($temp) }
+  } catch { <# Preserve the stage error. The temporary file may remain. #> }
 }
 $record | ConvertTo-Json -Compress
 `,
     ),
   };
-  const raw = await runPowerShell(g, "", ctx.signal, request);
+  const raw = await runPowerShell(g, "", ctx.signal, request).catch((error) => {
+    if (error instanceof Error && error.message.includes("win-image-")) {
+      throw new Error(error.message + "; a temporary file may remain");
+    }
+    throw error;
+  });
   // Parsed whole before any field is read. The owner and edition names are
   // validated but stay out of the messages: they are host-supplied.
   const result = parseRow(
@@ -418,7 +425,16 @@ catch { throw 'hyperv-upload:rename-failed' }
 @{ done = $true } | ConvertTo-Json -Compress
 `;
 
-const CleanUpload = RemoveUploadMarker + UploadFolder + String.raw`
+const CleanUpload = String.raw`
+$markerGone = $false
+try {
+` + RemoveUploadMarker + String.raw`
+  $markerGone = $true
+} catch { <# Still attempt to remove the partial. #> }
+$gone = $false
+$inPlace = $false
+try {
+` + UploadFolder + String.raw`
 try {
   if (Test-Present $partial) {
 ` + CheckPartial + String.raw`
@@ -429,14 +445,14 @@ try {
   if (-not $Data.finishing -or (Test-Present $partial)) { throw }
 }
 $gone = -not (Test-Present $partial)
-$inPlace = $false
 # A successful rename keeps the reserved file identity.
 if ($Data.finishing -and $gone -and (Test-Present $dest)) {
   $target = Get-Item -LiteralPath $dest -Force
   $inPlace = -not ($target.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
     (Test-SameText (Get-FileIdentity $dest) $Data.fileId)
 }
-@{ gone = $gone; inPlace = $inPlace } | ConvertTo-Json -Compress
+} catch { <# Report only confirmed results. #> }
+@{ markerGone = $markerGone; gone = $gone; inPlace = $inPlace } | ConvertTo-Json -Compress
 `;
 
 function checkUpload(signal: AbortSignal) {
@@ -547,7 +563,11 @@ export async function uploadImage(
     let cleanup;
     try {
       cleanup = parseRow(
-        z.object({ gone: z.boolean(), inPlace: z.boolean() }).strict(),
+        z.object({
+          markerGone: z.boolean(),
+          gone: z.boolean(),
+          inPlace: z.boolean(),
+        }).strict(),
         await call(
           CleanUpload,
           { destPath, fileId, finishing, markerId },
@@ -556,11 +576,16 @@ export async function uploadImage(
         "upload cleanup",
       );
     } catch { /* A failed cleanup check cannot confirm removal. */ }
-    if (!finishing || !cleanup?.gone || !cleanup.inPlace) {
+    if (
+      !finishing || !cleanup?.markerGone || !cleanup.gone || !cleanup.inPlace
+    ) {
       const reason = error instanceof Error ? error.message : "upload failed";
       const partial = cleanup?.gone ? "gone" : "not confirmed gone";
-      const destination = finishing ? "; destination not confirmed" : "";
-      throw new Error(`${reason}; partial ${partial}${destination}`);
+      const marker = cleanup?.markerGone ? "" : "; marker not confirmed gone";
+      const destination = finishing && !cleanup?.inPlace
+        ? "; destination not confirmed"
+        : "";
+      throw new Error(`${reason}; partial ${partial}${destination}${marker}`);
     }
   }
   const record = UploadSchema.parse({

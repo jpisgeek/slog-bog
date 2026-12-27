@@ -495,7 +495,7 @@ export const WaitHostArgsSchema = z.object({
   ),
   timeoutSec: z.number().int().min(120).max(3600).default(1800),
   stableSec: z.number().int().min(30).max(1800).default(180).describe(
-    "The boot time must stay the same, with no restart pending, this long.",
+    "For this long, the boot time stays the same and no readable restart signal is set.",
   ),
   pollSec: z.number().int().min(5).max(120).default(15),
 });
@@ -523,11 +523,13 @@ function Get-ExpiredUploads {
       foreach ($id in $key.GetValueNames()) {
         if (-not [regex]::IsMatch($id, '\A[0-9a-f]{32}\z')) { throw 'hyperv-upload:marker-unreadable' }
         $value = $key.GetValue($id, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -eq $value -and -not (Test-TextIn $id ($key.GetValueNames()))) { continue }
         if ($value -isnot [string] -or -not $key.GetValueKind($id).Equals([Microsoft.Win32.RegistryValueKind]::String)) { throw 'hyperv-upload:marker-unreadable' }
         $prefix = '1:' + $id + ':'
         if (-not $value.StartsWith($prefix, [StringComparison]::Ordinal)) { throw 'hyperv-upload:marker-unreadable' }
         $end = [DateTime]::ParseExact($value.Substring($prefix.Length), 'o', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
         if (-not $end.Kind.Equals([DateTimeKind]::Utc)) { throw 'hyperv-upload:marker-unreadable' }
+        if ($end -gt [DateTime]::UtcNow.AddSeconds(3600 + 120 + 5)) { throw 'hyperv-upload:marker-unreadable' }
         if ($end -gt [DateTime]::UtcNow) { $running = $id } else { $id }
       }
     } finally { $key.Dispose() }
@@ -648,13 +650,13 @@ $reply | ConvertTo-Json -Compress
 export const RestartReply = z.discriminatedUnion("restartIssued", [
   z.object({
     restartIssued: z.literal(true),
-    expiredUploadMarkers: ExpiredUploads.optional(),
+    expiredUploadMarkers: ExpiredUploads,
     lastBootTime: RealInstant,
     vmsStopped: z.array(SafeName).max(32),
   }).strict(),
   z.object({
     restartIssued: z.literal(false),
-    expiredUploadMarkers: ExpiredUploads.optional(),
+    expiredUploadMarkers: ExpiredUploads,
     // Must be present and a string. A known refusal is kept; any other
     // present string (a new marker) becomes "unclassified", so the record
     // is still written. A missing or non-string failure is refused.
@@ -825,7 +827,7 @@ export async function restartHost(
       ...restartFacts(pre.host.restartPending),
       requestedAt: new Date().toISOString(),
       restartIssued: reply.restartIssued,
-      expiredUploadMarkers: reply.expiredUploadMarkers ?? [],
+      expiredUploadMarkers: reply.expiredUploadMarkers,
       vmStateKnown: reply.restartIssued ? true : reply.vmStateKnown,
       markerRemains: reply.restartIssued ? false : reply.markerRemains,
       failure: reply.restartIssued ? null : reply.failure,
@@ -907,8 +909,8 @@ export function startBootWait(sinceBootTime: string): BootWait {
 
 /**
  * Fold one observation into the wait. The host is done only when it has
- * booted after `since`, has kept the same boot time for stableSec, and has
- * reported no pending restart through all of it. A failed poll, a new boot or
+ * booted after `since`, has kept the same boot time for stableSec, and
+ * no readable restart signal is set throughout that time. A failed poll, a new boot or
  * a pending restart starts the stable window again.
  */
 export function observeBoot(
@@ -1099,8 +1101,8 @@ export const HOST_METHODS = {
   },
   waitHost: {
     description: "Read-only: wait until the host has booted after " +
-      "sinceBootTime, kept the same boot time for stableSec, and reports " +
-      "no pending restart. Safe to run again.",
+      "sinceBootTime, kept the same boot time for stableSec, and " +
+      "no readable restart signal is set. Safe to run again.",
     arguments: WaitHostArgsSchema,
     execute: logged("waitHost", waitHost),
   },

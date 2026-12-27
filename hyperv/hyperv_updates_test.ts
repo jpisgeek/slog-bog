@@ -8,8 +8,8 @@
  *   and it cleans up after a failure.
  * - restartHost refuses before any change unless the boot order, the install
  *   task and every VM allow it.
- * - waitHost is done only after a new boot that stays the same, with no
- *   restart pending, also when Windows restarts a second time.
+ * - waitHost is done only after a new boot that stays the same and
+ *   no readable restart signal is set, also when Windows restarts a second time.
  */
 import {
   assert,
@@ -1093,6 +1093,7 @@ Deno.test("restartHost that fails after stopping VMs records them, then fails", 
           { stdout: JSON.stringify(PRE) },
           {
             stdout: JSON.stringify({
+              expiredUploadMarkers: [],
               restartIssued: false,
               failure: "restart-refused",
               vmsStopped: ["vm1"],
@@ -1129,6 +1130,7 @@ Deno.test("restartHost that cannot read VM states after a failure says so", asyn
           { stdout: JSON.stringify(PRE) },
           {
             stdout: JSON.stringify({
+              expiredUploadMarkers: [],
               restartIssued: false,
               failure: "something-new",
               vmsStopped: [],
@@ -1327,6 +1329,7 @@ Deno.test("an install reply that fails its checks says to scan again", async () 
 
 Deno.test("restartHost's failure must be present and a string", () => {
   const base = {
+    expiredUploadMarkers: [],
     restartIssued: false as const,
     vmsStopped: [] as string[],
     vmStateKnown: true,
@@ -1583,6 +1586,7 @@ Deno.test("a restart marker that could not be removed is recorded and said", asy
           { stdout: JSON.stringify(PRE) },
           {
             stdout: JSON.stringify({
+              expiredUploadMarkers: [],
               restartIssued: false,
               failure: "restart-refused",
               vmsStopped: ["vm1"],
