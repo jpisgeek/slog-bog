@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/hyperv",
+  "version": "2026.12.26.3",
+  "reviewedAt": "2026-12-27T09:42:35Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "This report comes from the cross part only. It saw the type roots, shared code and argument excerpts. See reviews/hyperv/bb7449b351ee1a2ad4248b694436706fd9baa70ad4b83891b07ad8a32df608a7.md for the other parts and their verdicts."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "issue",
+      "note": "hyperv/host.ts:773: The README says restartHost and waitHost have not run on a real host."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": ""
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "pass",
+      "note": ""
+    }
+  ]
+}
