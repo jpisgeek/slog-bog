@@ -46,18 +46,17 @@ globalArguments:
 
 **Renamed or changed arguments.** For `buildWindowsImage` with `rebuild: true`,
 add `confirmReplace` and copy `outputPath` exactly, including case. A mismatch
-or omission stops the build (`image-replace-confirmation-required`). Reuse
-trusts that nobody changed the file at `outputPath`, so use `rebuild` with
-`confirmReplace` when in doubt. image only after dismount, size and validity
-checks and a fresh attachment check. Allow space for both files. A failure,
-timeout or cut session can leave a temporary `<guid>.vhdx` (possibly mounted)
-and a `<guid>.bak` beside the target. Wait for the build to stop. Identify its
-files on the host. If the target is missing, restore the backup to the target
-path. Keep the temporary disk until you verify the target. If necessary,
-dismount the temporary disk with `Dismount-VHD -Path`. Use
-`Remove-Item -LiteralPath` on each verified leftover. Reuse trusts that nobody
-changed the file at `outputPath`, so use `rebuild` with `confirmReplace` when in
-doubt.
+or omission stops the build (`image-replace-confirmation-required`). The host
+builds a temporary VHDX beside the target. It replaces the old image only after
+dismount, size and validity checks and a fresh attachment check. Allow space for
+both files. A failure, timeout or cut session can leave a temporary
+`<guid>.vhdx` (possibly mounted) and a `<guid>.bak` beside the target. Wait for
+the build to stop. Identify its files on the host. If the target is missing,
+restore the backup to the target path. Keep the temporary disk until you verify
+the target. If necessary, dismount the temporary disk with `Dismount-VHD -Path`.
+Use `Remove-Item -LiteralPath` on each verified leftover. Reuse trusts that
+nobody changed the file at `outputPath`, so use `rebuild` with `confirmReplace`
+when in doubt.
 
 The global arguments user and timeoutSec are now sshUser and sshTimeoutSec;
 Swamp moves stored values by itself (upgrade to 2026.12.26.3). The upgrade
