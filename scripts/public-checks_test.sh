@@ -32,7 +32,12 @@ TMPDIR="$tmp/link-tmp" scripts/public-checks.sh verdicts
 mkdir -p "$tmp/noread-tmp" "$tmp/nowrite-tmp"
 chmod 300 "$tmp/noread-tmp"
 chmod 500 "$tmp/nowrite-tmp"
-for bad in missing-tmp noread-tmp nowrite-tmp; do
+# Command substitution drops a trailing newline: "ro<newline>" must not
+# become its writable sibling "ro".
+mkdir -p "$tmp/ro" "$tmp/ro"$'\n'
+chmod 500 "$tmp/ro"$'\n'
+ln -s "$tmp/ro"$'\n' "$tmp/ro-link"
+for bad in missing-tmp noread-tmp nowrite-tmp ro$'\n' ro-link; do
   rm -f tmpdir checked
   if TMPDIR="$tmp/$bad" scripts/public-checks.sh verdicts 2>/dev/null; then
     echo "accepted TMPDIR $bad" >&2; exit 1
@@ -40,7 +45,7 @@ for bad in missing-tmp noread-tmp nowrite-tmp; do
   [ ! -e tmpdir ] && [ ! -e checked ] ||
     { echo "a check ran with TMPDIR $bad" >&2; exit 1; }
 done
-chmod 700 "$tmp/noread-tmp" "$tmp/nowrite-tmp"
+chmod 700 "$tmp/noread-tmp" "$tmp/nowrite-tmp" "$tmp/ro"$'\n'
 # "link/.." must follow the physical parent, not the logical one.
 mkdir -p "$tmp/phys/sub" "$tmp/logical"
 ln -s "$tmp/phys/sub" "$tmp/logical/link"

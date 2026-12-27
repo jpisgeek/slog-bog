@@ -5,8 +5,15 @@ cd "$(dirname "$0")/.."
 # Every check gets a temp folder without symlinks in its path. On macOS the
 # default TMPDIR is under /var, a symlink, and imagegen refuses symlinked paths
 # on purpose. Resolve it here; do not loosen that rule in the extension.
-TMPDIR="$(CDPATH= cd -P -- "${TMPDIR:-/tmp}" && pwd -P)" ||
+# The trailing "x" keeps any newline at the end of the resolved path; a
+# symlink can point to such a name, so the resolved path is checked too.
+TMPDIR="$(CDPATH= cd -P -- "${TMPDIR:-/tmp}" && pwd -P && echo x)" ||
   { echo "cannot resolve TMPDIR" >&2; exit 1; }
+TMPDIR=${TMPDIR%x}
+TMPDIR=${TMPDIR%$'\n'}
+case "$TMPDIR" in
+  *[[:cntrl:]]*) echo "TMPDIR resolves to a path with a control character" >&2; exit 1 ;;
+esac
 [ -d "$TMPDIR" ] && [ -r "$TMPDIR" ] && [ -w "$TMPDIR" ] && [ -x "$TMPDIR" ] ||
   { echo "TMPDIR is not a readable, writable folder: $TMPDIR" >&2; exit 1; }
 export TMPDIR
