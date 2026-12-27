@@ -416,7 +416,10 @@ creation and cleanup.
 
 **Delete.** If you rename a VM, `delete` keeps the folder because its name no
 longer matches the VM name. Remove it by hand after you check that it holds no
-disk you want to keep.
+disk you want to keep. `delete` with `deleteDisks` refuses a differencing VM
+whose parent is a base disk (`base-disk-in-chain`), so the base is never removed
+by mistake. To remove such a VM: `delete` with `deleteDisks` false, then
+`deleteDisk` on its own disk, then remove its empty folder by hand.
 
 **Host work.** `createVm`, `provisionWindows`, `provisionLinux`, `resizeDisk`,
 `attachIso`, `delete` and the three checkpoint methods hold a slot in a

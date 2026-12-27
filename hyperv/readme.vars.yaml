@@ -955,6 +955,10 @@ typeCaveats:
     **Delete.** If you rename a VM, `delete` keeps the folder because its
     name no longer matches the VM name. Remove it by hand after you check that it
     holds no disk you want to keep.
+    `delete` with `deleteDisks` refuses a differencing VM whose parent is a base
+    disk (`base-disk-in-chain`), so the base is never removed by mistake. To
+    remove such a VM: `delete` with `deleteDisks` false, then `deleteDisk` on its
+    own disk, then remove its empty folder by hand.
 
     **Host work.** `createVm`, `provisionWindows`, `provisionLinux`, `resizeDisk`, `attachIso`, `delete` and
     the three checkpoint methods hold a slot in a host-wide count while they run,
@@ -1055,6 +1059,8 @@ typeCaveats:
     rights on the root (`upload-root-unsafe`). The host refuses an existing
     staging name, an unsafe staging access list or unexpected contents.
     `upload-root-check-failed` means the host could not check the root.
+    `upload-staging-check-failed` means the host could not check the staging
+    folder or file.
     `upload-partial-exists` means the file name was taken during reservation.
 
     The host checks identity, size and SHA-256 before it checks the destination
@@ -1063,7 +1069,10 @@ typeCaveats:
     It cannot prove the destination folder stayed unchanged.
     An uploaded image keeps its own access list (SYSTEM and Administrators).
     It does not take its folder's rights. Tools without administrator rights
-    can no longer open an uploaded image.
+    can no longer open an uploaded image. When a differencing VM is created on
+    it, Hyper-V adds read access for virtual machines to that base disk; a copy
+    made from it takes the VM folder's rights, and Hyper-V gives the VM access
+    to its own disk.
 
     **Retries and cleanup.** A lost reply can leave a staging folder and marker.
     Wait for the transfer to stop. Check whether `destPath` already exists.

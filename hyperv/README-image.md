@@ -82,15 +82,19 @@ have a readable access list. Other accounts must not have delete-child,
 change-permissions, take-ownership or full-control rights on the root
 (`upload-root-unsafe`). The host refuses an existing staging name, an unsafe
 staging access list or unexpected contents. `upload-root-check-failed` means the
-host could not check the root. `upload-partial-exists` means the file name was
-taken during reservation.
+host could not check the root. `upload-staging-check-failed` means the host
+could not check the staging folder or file. `upload-partial-exists` means the
+file name was taken during reservation.
 
 The host checks identity, size and SHA-256 before it checks the destination
 again and moves the file without copying or replacing another file. The final
 check detects a visible reparse point or a different file identity. It cannot
 prove the destination folder stayed unchanged. An uploaded image keeps its own
 access list (SYSTEM and Administrators). It does not take its folder's rights.
-Tools without administrator rights can no longer open an uploaded image.
+Tools without administrator rights can no longer open an uploaded image. When a
+differencing VM is created on it, Hyper-V adds read access for virtual machines
+to that base disk; a copy made from it takes the VM folder's rights, and Hyper-V
+gives the VM access to its own disk.
 
 **Retries and cleanup.** A lost reply can leave a staging folder and marker.
 Wait for the transfer to stop. Check whether `destPath` already exists. A
