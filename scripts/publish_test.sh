@@ -200,8 +200,10 @@ if part:
     if mode.startswith("cross-") and part[1] == part[2]:
         assert "LIVE ORIGIN SUMMARY" in prompt and "DELETED: models/pubtest.ts 4-4" in prompt
         assert "CHANGED 2-2" in prompt and "NEW 5-" in prompt
-        line = {"cross-same": 1, "cross-new": 5, "cross-changed": 2, "cross-deleted": 1}[mode]
+        line = {"cross-same": 1, "cross-new": 5, "cross-changed": 2, "cross-before": 2, "cross-deleted": 1}[mode]
         quote = "export const removed = true;" if mode == "cross-deleted" else "export const first = true;"
+        if mode == "cross-before":
+            quote = "export const before = true;"
         text = text.replace("none", f"| 1 | old-fault | pubtest/pubtest.ts:{line} | {mode} | `{quote}` | fix |")
     if mode in ("moved", "false", "new", "worse", "leak") and part[1] == "2":
         assert "LIVE ORIGIN: pubtest/pubtest_test.ts" in prompt
@@ -235,6 +237,8 @@ if m:
     for d in rep["dimensions"]:
         d["verdict"] = "pass"
     mode = env("STUB_REPORT", "pass")
+    if mode == "prior-note":
+        rep["dimensions"][0]["note"] = "Keep this review note."
     if mode == "issue":
         rep["dimensions"][1].update(verdict="issue", note="x.ts:1 a low item")
     elif mode == "pending":
@@ -602,10 +606,44 @@ def check_quote(location, quote, evidence, accepted=False):
     else:
         assert accepted, (location, quote)
 
+from review_parts import schema_context
+schema = b"export const Args = z.string().transform(x => {\n  const y = x.trim();\n  return y;\n});"
+assert schema_context(b"// header\n" + schema + b"\nconst unrelated = true;") == schema
+
+def test_place(path):
+    folder = root / path
+    old = folder / "live"
+    old.mkdir(parents=True)
+    (folder / "p").mkdir()
+    (old / "manifest.yaml").write_text("version: 1.0.0\n")
+    (old / "a.ts").write_text(first + "\nold\n" + last + "\n")
+    (old / "other.ts").write_text(second + "\n")
+    files = {"p/a.ts": (first + "\nnew\n" + last + "\n").encode()}
+    if path == "mapped":
+        files["p/b.ts"] = b"unmatched\n"
+    for name, raw in files.items():
+        (folder / name).write_bytes(raw)
+    if path == "single":
+        rules["single_prompt"]("K", old, folder, list(files))
+        proof = rules["single_evidence"](old)
+    else:
+        pin = folder / "digest"
+        pin.write_text(rules["source_digest"](rules["read_source"](old)))
+        buf, proof = next(prompts(b"H", "K", {"a": list(files)}, folder, files, old, b"T", "D", set(), pin))
+        assert (b"LIVE ORIGIN:" in buf) == (path == "mapped")
+    check_quote("p/a.ts:1", first, proof, True)
+    check_quote("p/a.ts:1", second, proof)
+    check_quote("p/a.ts:1", last, proof)
+    for loc in ("a.ts:2", "`a.ts:1`", "a.ts:1-2", "other.ts:1"):
+        check_quote(loc, first, proof)
+
+for path in ("single", "same", "mapped"):
+    test_place(path)
+
 weak = ["          });", "            }", "      } catch {", "............"]
 (source / "models/a.ts").write_text("\n".join(weak))
 for q in weak:
-    check_quote("a.ts:1", q, None)
+    check_quote("a.ts:1", q, ({"a.ts": [("SAME", 0, 4, "models/a.ts", 0, 4, None)]}, {"models/a.ts": weak}))
 (source / "models/a.ts").write_text(live["models/a.ts"])
 (source / "manifest.yaml").write_text("version: 1.0.0\n")
 pin = root / "live.sha256"
@@ -645,7 +683,7 @@ for name in ("pubtest.ts", "LICENSE"):
         f.write("// padding for this review only\n" * 900)
 PY
 }
-for kind in cross-same cross-new cross-changed cross-deleted; do
+for kind in cross-same cross-new cross-changed cross-before cross-deleted; do
   parts_case "$kind"
   sed -i.bak '1i\
 export const first = true;\
@@ -672,6 +710,14 @@ for kind in moved false new worse leak; do
     check "multipart rejects $kind" eval '[ "$rc" != 0 ] && grep -qx "verdict: FAIL" "$(verdict_file)" && grep -q "$kind" "$(verdict_file)"'
   fi
 done
+parts_case pass
+export STUB_REPORT=prior-note
+run_publish JP-GO
+check "scope preserves the original note" python3 - "$case_dir"/reviews/pubtest/swamp-extension-review/*.json <<'PYNOTE'
+import json, sys
+note = json.load(open(sys.argv[1]))["dimensions"][0]["note"]
+assert note.startswith("This report comes from the cross part only.") and note.endswith("\nKeep this review note.")
+PYNOTE
 parts_case pass
 run_publish JP-GO
 check "parts fit, include unchanged rules and live blocks, and pass both dry runs" \
@@ -1050,8 +1096,16 @@ done
 
 # Update rule: the live version is in the prompt, and old faults do not block.
 old_row='| 1 | old-fault | pubtest.ts:1 | same fault | `export const live = "code people have now";` | later |'
-new_case
-export STUB_INFO=live STUB_FINDING="$old_row"
+old_case() {
+  new_case
+  # The live line must still exist at the cited location in the new file.
+  sed -i.bak '1i\
+export const live = "code people have now";
+' "$STUB_NEW/pubtest.ts"
+  rm "$STUB_NEW/pubtest.ts.bak"
+  export STUB_INFO=live STUB_FINDING="$old_row"
+}
+old_case
 run_publish JP-GO
 check "an update passes with an old fault, and prints it for TASKS.md" \
   eval '[ $rc -eq 0 ] && pushed && has "review: PASS (update of live version 2026.1.1.0)" && has "Add each one to TASKS.md" && has "$old_row"'
@@ -1128,8 +1182,7 @@ done
 
 # The rule line of a cached PASS cannot be removed or changed to skip that check.
 for edit in '1d' '1s/.*/review-rule: full/' '1s/.*/review-rule: update/'; do
-  new_case
-  export STUB_INFO=live STUB_FINDING="$old_row"
+  old_case
   run_publish "" --review-only
   sed -i.bak "$edit" "$(verdict_file)"; rm -f "$case_dir"/reviews/pubtest/*.bak
   run_publish JP-GO
@@ -1217,7 +1270,7 @@ STUB_MODELS|fail|gives no context window
 STUB_WINDOW|null|gives no usable context window
 CASES
 
-near_row='| 1 | old-fault | pubtest.ts:1 | same fault | `      description: "Return fine",` | later |'
+near_row='| 1 | old-fault | pubtest.ts:1 | same fault | `/** Fixture model for the publish.sh tests. */` | later |'
 new_case
 export STUB_INFO=live STUB_PULL=near STUB_FINDING="$near_row"
 run_publish JP-GO

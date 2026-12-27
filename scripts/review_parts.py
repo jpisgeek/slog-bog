@@ -216,21 +216,55 @@ def origin_blocks(key, live, data, maps, deleted, copies):
     return blocks, f"=== {key} LIVE ORIGIN SUMMARY ===\n" + "".join(cross) + f"=== {key} END LIVE ORIGIN ===\n"
 
 
+def evidence_maps(snapshot, data):
+    targets = {p: {f for f in data if f.split("/", 1)[-1] in (p, p.split("/", 1)[-1])}
+               for p in snapshot}
+    return targets, origins(snapshot, data, targets)
+
+
+def schema_context(raw):
+    # Only end an excerpt at a top-level semicolon. Keep the rest of the
+    # file if we hit a template, possible regex or incomplete expression.
+    declaration = re.compile(rb"^(?:export )?const \w*(?:Args|Schema)\w*\s*=", re.M)
+    tokens = re.compile(rb"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[(){}\[\];/'"\x60]""", re.S)
+    chunks = []
+    end = 0
+    for start in declaration.finditer(raw):
+        if start.start() < end:
+            continue
+        stack = []
+        end = len(raw)
+        for match in tokens.finditer(raw, start.end()):
+            token = match[0]
+            if len(token) > 1:
+                continue
+            if token in b"({[":
+                stack.append(token)
+            elif token in b")}]":
+                if not stack or stack.pop() + token not in (b"()", b"{}", b"[]"):
+                    break
+            elif token != b";":
+                break
+            elif not stack:
+                end = match.end()
+                break
+        chunks.append(raw[start.start():end])
+    return b"\n".join(chunks)
+
+
 def prompts(header, key, plan, root, data, source, tail, digest, binaries, live_digest):
     live = {}
     blocks = None
     if source:
         snapshot = rules["read_source"](source)
-        for path in snapshot:
-            live[path] = {f for f in data if f.split("/", 1)[-1] in (path, path.split("/", 1)[-1])}
+        live, (maps, deleted, copies) = evidence_maps(snapshot, data)
+        live_lines = {p: text.split("\n") for p, text in snapshot.items()}
         if any(f.endswith(rules["CODE"]) for f in set(data).difference(*live.values())):
-            maps, deleted, copies = origins(snapshot, data, live)
             blocks, summary = origin_blocks(key, snapshot, data, maps, deleted, copies)
             version = rules["manifest_field"](snapshot["manifest.yaml"], "version")
             fingerprint = rules["source_digest"](snapshot)
             if fingerprint != live_digest.read_text():
                 stop("live source changed while building prompts")
-            live_lines = {p: text.split("\n") for p, text in snapshot.items()}
     for i, (label, names) in enumerate(plan.items(), 1):
         other = sorted((set(data) - set(names)) | (binaries if label != "cross" else set()))
         note = (f"Part {i} of {len(plan)}. This input is part {i} of {len(plan)} of one review "
@@ -267,8 +301,8 @@ def prompts(header, key, plan, root, data, source, tail, digest, binaries, live_
             # Method arguments can be declared in imported modules.
             for f in sorted(data.keys() - set(names)):
                 if f.endswith(".ts"):
-                    for schema in re.findall(rb"^(?:export )?const \w*(?:Args|Schema)\w*\s*=.*?;[ \t]*$",
-                                             data[f], re.M | re.S):
+                    schema = schema_context(data[f])
+                    if schema:
                         buf += ("=== %s SCHEMA EXCERPT: %s ===\n" % (key, f)).encode() + schema
                         buf += ("\n=== %s END SCHEMA EXCERPT ===\n" % key).encode()
         if blocks:
@@ -281,7 +315,7 @@ def prompts(header, key, plan, root, data, source, tail, digest, binaries, live_
             buf += live_text(key, source, root, names, data, paths) + b"\n"
         if label == "cross":
             buf += tail
-        evidence = ({f: maps[f] for f in names}, live_lines) if blocks is not None else None
+        evidence = ({f: maps[f] for f in names}, live_lines) if source else None
         yield buf, evidence
 
 

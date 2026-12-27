@@ -34,6 +34,7 @@ import difflib
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -339,6 +340,29 @@ def parse_findings(text):
 CODE = (".ts", ".tsx", ".js", ".mjs", ".py", ".sh", ".css", ".html")
 
 
+def single_prompt(key, source, root, files):
+    sys.dont_write_bytecode = True
+    from review_parts import evidence_maps
+    snapshot = read_source(source)
+    data = {f: (Path(root) / f).read_bytes() for f in files}
+    _, (maps, _, _) = evidence_maps(snapshot, data)
+    # The two CLI calls share the temporary pull directory. Keep the map
+    # outside the package, bound to the exact live snapshot.
+    with (Path(source).parent / "old-fault-map.json").open("x") as out:
+        json.dump([source_digest(snapshot), maps], out)
+    return live_blocks(key, source, root, files) + (
+        "\nFor old-fault use new path:line without backticks or a span. "
+        "Quote a full live code line from the same unchanged range.")
+
+
+def single_evidence(source):
+    snapshot = read_source(source)
+    digest, maps = json.loads((Path(source).parent / "old-fault-map.json").read_text())
+    if digest != source_digest(snapshot):
+        stop("live source changed after building the prompt")
+    return maps, {p: text.split("\n") for p, text in snapshot.items()}
+
+
 def same_range(location, evidence):
     maps, live_lines = evidence
     path, _, number = location.partition(":")
@@ -358,13 +382,11 @@ def old_faults(verdict, source=None, evidence=None):
     rows = [row for row in findings(verdict) if row[1] == "old-fault"]
     if rows and source is None:
         stop("the review used old-fault, but the full rule applies")
-    live = {line for path, text in (read_source(source).items() if rows and evidence is None else ())
-            if path.endswith(CODE) for line in text.split("\n")}
     for row in rows:
         if "MECHANICAL:" in " ".join(row):
             stop("a MECHANICAL failure always blocks, it cannot be an old fault: " + row[3])
         quotes = re.findall(r"`([^`]+)`", row[4])
-        eligible = same_range(row[2], evidence) if evidence is not None else live
+        eligible = same_range(row[2], evidence) if evidence is not None else ()
         if not any(len(q.strip()) >= 12 and any(c.isalpha() or c.isdigit() for c in q)
                    and q in eligible for q in quotes):
             stop("the evidence of an old-fault quotes no full line of the live code: " + row[3])
@@ -435,7 +457,7 @@ def main(args):
     elif args[:1] == ["live-source"] and len(args) == 4:
         print(live_source(*args[1:]))
     elif args[:1] == ["live-blocks"] and len(args) > 4:
-        sys.stdout.buffer.write((live_blocks(args[1], args[2], args[3], args[4:]) + "\n").encode())
+        sys.stdout.buffer.write((single_prompt(args[1], args[2], args[3], args[4:]) + "\n").encode())
     elif args[:1] == ["whole-fits"] and len(args) == 3:
         print(prompt_fits(*args[1:], split=True))
     elif args[:1] == ["prompt-fits"] and len(args) == 3:
@@ -443,7 +465,8 @@ def main(args):
     elif args[:1] == ["set-aside"] and len(args) == 2:
         print(set_aside(args[1]))
     elif args[:1] == ["old-faults"] and len(args) in (2, 3):
-        for row in old_faults(*args[1:]):
+        evidence = single_evidence(args[2]) if len(args) == 3 else None
+        for row in old_faults(*args[1:], evidence=evidence):
             print(row)
     elif args[:1] == ["rule"] and len(args) == 2:
         print(rule(args[1]))

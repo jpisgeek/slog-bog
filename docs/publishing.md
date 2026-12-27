@@ -3,6 +3,24 @@
 `scripts/publish.sh` is the release sequence. This file keeps the history that
 used to sit in its header comment.
 
+## Release order (decision, 2026-12-27)
+
+The final security review stays as strict as before. Rehearsals are optional.
+
+1. Limit each release to one group of features.
+2. Before you write code, prepare an attack note for each new method that
+   writes, deletes or runs something on a host. Say who could misuse the
+   method and what stops them. Have a different model family review the note.
+3. Have one reviewer check the new and changed code. Include the complete
+   functions, their callers and the shared code. Fix all known faults in
+   the new code.
+4. Run new host code on the real system. Record the version, what you tested,
+   what you did not test and which changes require another test.
+5. Run the same public scans and tests as GitHub. Include the test data.
+6. Review the whole release for security. Require one PASS for the exact
+   code. Every part must pass in the same review.
+7. Get Jason's approval. Then publish.
+
 ## Retirement and reopening
 
 - **2026-09-01, retired.** Most of what had been published was agent-driven
@@ -45,7 +63,8 @@ is why the cache is keyed on content rather than on version.
 
 ## Updates and republishing
 
-Decision, 2026-12-26 (operator): "I guess it's fine. Is there no way to fix the fault in the extension?"
+Decision, 2026-12-26 (operator):
+"I guess it's fine. Is there no way to fix the fault in the extension?"
 
 The question was whether an existing fault that reports wrong information can
 stop blocking an update if the update does not make it worse and no secret leaks.
@@ -91,8 +110,9 @@ its input was cut, and that FAIL then blocked the content for good. Two rules no
   file and the changes give back the live file exactly, so no evidence is lost.
 - `publish.sh` measures the prompt before the call. It refuses one that does not fit
   the model, and names the size and the limit. The estimate is high on purpose (2 bytes
-  for each token, 1 for base64 and the like; real runs used 3.6 to 3.9). The window comes from Codex's own model
-  list. A model that the list does not offer Daybreak for is refused too.
+  for each token, 1 for base64 and the like; real runs used 3.6 to 3.9).
+  The window comes from Codex's own model list. The gate also refuses a model
+  if the list does not offer Daybreak for it.
 
 The prompt is measured, so an incomplete input should not happen again. If it does, that
 review is a FAIL like any other. The hyperv review above is the one exception:
@@ -164,12 +184,17 @@ gaps, overlaps, changed bytes, a wrong live version or a part that does not
 fit before the first review call. Each mapped prompt names the live version
 and the SHA-256 digest of the source paths and text. The gate checks the pull
 again before each call. Updates with unchanged paths keep the previous prompt
-format. In every part, old-fault evidence must quote a full live code line,
-including its spaces. The reviewer still decides whether the fault got worse.
-The quote must contain a letter or digit and at least 12 characters after trimming outer whitespace.
-With a map, the cited line and the quote must belong to the same SAME range of a file in this part.
-The cross part shows and checks maps only for its own files and keeps the summary and deleted lines.
-In a moved file, SAME needs at least three consecutive lines, two with at least 12 characters after trimming outer whitespace.
+format. The cross part shows and checks maps only for its own files. It
+also shows the summary and deleted lines.
+
+For a single prompt or any part, cite one new code file as `path:line`.
+Use one line number without backticks or a span. The line must be in a
+SAME range. Quote a full live code line from that range, including its
+spaces. The quote must contain a letter or digit and at least 12 characters
+after you remove outer whitespace. In a moved file, SAME needs at least
+three consecutive lines. At least two must each have 12 or more characters
+after you remove outer whitespace. The reviewer still decides whether the
+fault got worse.
 
 ## Approval by file
 
