@@ -544,6 +544,7 @@ class FakeCommand {
  */
 async function run(c: Case, replies: unknown[], written: unknown[] = []) {
   const ids: string[] = [];
+  const specs: string[] = [];
   const real = Deno.Command;
   const clock = { ...waitClock };
   let fakeNow = 0;
@@ -563,6 +564,7 @@ async function run(c: Case, replies: unknown[], written: unknown[] = []) {
     logger: { info: silent, warning: silent, debug: silent, error: silent },
     writeResource: (spec: string, id: string, data: unknown) => {
       ids.push(id);
+      specs.push(spec);
       written.push(data);
       return Promise.resolve({ spec, id });
     },
@@ -580,7 +582,7 @@ async function run(c: Case, replies: unknown[], written: unknown[] = []) {
     );
     // deno-lint-ignore no-explicit-any
     await (def.execute as any)(args, ctx);
-    return { ids, written, left: queue.length };
+    return { ids, specs, written, left: queue.length };
   } finally {
     // deno-lint-ignore no-explicit-any
     (Deno as any).Command = real;
@@ -1056,7 +1058,12 @@ for (const method of ["setProcessor", "setMemory"] as const) {
     method + ": host guards precede all changes and read-back follows",
     async () => {
       sent = [];
-      const { written } = await run(c, c.replies);
+      const { written, specs } = await run(c, c.replies);
+      assertEquals(specs, ["vmSettings"]);
+      assertEquals(
+        model.resources.vmSettings.schema.parse(written[0]),
+        c.replies[0],
+      );
       assertEquals(sent.length, 1);
       const script = sent[0];
       const first = script.indexOf("Set-");
@@ -1303,7 +1310,26 @@ Deno.test("consoleThumbnail checks the running VM, CIM result and PNG before wri
   }]);
   // One byte over the limit has the same base64 length as the limit.
   const prefix = atob(String(c.replies[0].pngBase64));
-  const oversized = btoa(prefix.padEnd(2097153, "a"));
+  for (
+    const bytes of [
+      prefix.slice(1),
+      prefix.replace("IHDR", "IDAT"),
+      prefix.slice(0, -1),
+      prefix + "x",
+      prefix.slice(0, -12),
+    ]
+  ) {
+    const writes: unknown[] = [];
+    await assertRejects(
+      () => run(c, [{ ...c.replies[0], pngBase64: btoa(bytes) }], writes),
+      Error,
+      "invalid-png",
+    );
+    assertEquals(writes, []);
+  }
+  const oversized = btoa(
+    prefix.slice(0, -12).padEnd(2097153 - 12, "a") + prefix.slice(-12),
+  );
   for (
     const bad of [{ width: 641 }, { height: 481 }, { pngBase64: "invalid" }, {
       imageBytes: 614400,
@@ -1694,7 +1720,9 @@ Deno.test("VM records use the host spelling even when caller case differs", asyn
     assertEquals(actual.written.length, 1, method);
     const row = actual.written[0] as Json;
     assertEquals(row.vmName ?? row.name, hostName, method);
-    if (!("vmName" in row)) assertEquals(actual.ids, [vmId], method);
+    if (method === "setProcessor" || method === "setMemory") {
+      assert(actual.ids[0] !== vmId);
+    } else if (!("vmName" in row)) assertEquals(actual.ids, [vmId], method);
   }
 });
 

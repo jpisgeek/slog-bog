@@ -281,6 +281,7 @@ be used again.
 | `exec`             | 7d       | `vmName`, `output`, `exitStatus`, `truncated`                                                                                                                                                                                                                                                                                                  | PowerShell Direct status, and output only when storeOutput is set. Kept for seven days.                   |
 | `consoleThumbnail` | 7d       | `width`, `height`, `imageBytes`, `pngBase64`, `vmName`, `takenAt`                                                                                                                                                                                                                                                                              | The guest screen at capture time. Kept for seven days.                                                    |
 | `checkpoint`       | infinite | `vmName`, `name`, `checkpointType`, `createdAt`, `parentName`                                                                                                                                                                                                                                                                                  | One record per checkpoint. createdAt is normalised to ISO-8601 from the /Date(ms)/ form PowerShell emits. |
+| `vmSettings`       | infinite | `name`, `state`, `cpuCount`, `startupBytes`, `nestedVirtualization`, `automaticStopAction`                                                                                                                                                                                                                                                     | CPU and memory settings after a change.                                                                   |
 | `vm`               | infinite | `name`, `id`, `diskPaths`, `adapters`, `state`, `cpuCount`, `status`, `generation`, `memoryAssignedBytes`, `uptimeSeconds`, `startupBytes`, `automaticStopAction`, `diskPath`, `parentPath`, `ipv4`, `heartbeat`, `elapsedMs`, `addressSource`, `secureBoot`, `secureBootTemplate`, `nestedVirtualization`, `automaticCheckpoints`, `seedPath` | One record per virtual machine. Summary only -- no device contents, no console credentials.               |
 
 ## Notes
@@ -332,8 +333,9 @@ leave it behind and a retry with that name fails. Check the reported error and
 remove this run's leftovers by hand.
 
 **Console pictures.** `consoleThumbnail` captures the screen of a running VM as
-a PNG (up to 2 MiB). It checks only the PNG signature and size. The picture can
-show secrets typed on the guest console, so Swamp keeps it for only seven days.
+a PNG (up to 2 MiB). It checks the size, signature, first IHDR chunk header and
+final IEND chunk. It does not decode the whole picture. The picture can show
+secrets typed on the guest console, so Swamp keeps it for only seven days.
 `imageBytes` records the byte count from Hyper-V. The RGB565 frame contains
 `2 × width × height` bytes. In a live capture, Hyper-V returned four extra bytes
 at the start. The PNG uses the frame after this four-byte header.
@@ -421,8 +423,8 @@ whose parent is a base disk (`base-disk-in-chain`), so the base is never removed
 by mistake. To remove such a VM: `delete` with `deleteDisks` false, then
 `deleteDisk` on its own disk, then remove its empty folder by hand.
 
-**Host work.** `createVm`, `provisionWindows`, `provisionLinux`, `resizeDisk`,
-`attachIso`, `delete` and the three checkpoint methods hold a slot in a
-host-wide count while they run, so `restartHost` (in `@jpisgeek/hyperv/host`)
-refuses until they end. They refuse with `host-restart-running` while a restart
-is under way.
+**Host work.** `start`, `createVm`, `provisionWindows`, `provisionLinux`,
+`resizeDisk`, `attachIso`, `delete` and the three checkpoint methods hold a slot
+in a host-wide count while they run, so `restartHost` (in
+`@jpisgeek/hyperv/host`) refuses until they end. They refuse with
+`host-restart-running` while a restart is under way.

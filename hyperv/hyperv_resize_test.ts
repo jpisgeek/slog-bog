@@ -220,6 +220,16 @@ Deno.test("resizeDisk classifies host refusals and never writes on failure", asy
   assertEquals(writes, []);
 });
 
+Deno.test("resizeDisk records verified growth but reports a failed slot release", async () => {
+  const writes: unknown[] = [];
+  await assertRejects(
+    () => run("hyperv-host:work-release-failed", writes, { recovery: grown }),
+    Error,
+    "host-work-release-failed",
+  );
+  assertEquals(writes, [{ spec: "diskResize", data: record }]);
+});
+
 Deno.test("resizeDisk verifies a lost reply or timeout with a read-only call", async () => {
   for (const reply of [null, "timeout", "connection lost"]) {
     const writes: unknown[] = [];

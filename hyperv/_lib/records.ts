@@ -230,14 +230,15 @@ export async function writeProvisionVm(
   name: string,
   record: z.infer<typeof VmResultRecord> | z.infer<typeof SettingsRecord>,
   ctx: Ctx,
+  spec: "vm" | "vmSettings" = "vm",
 ) {
   if (!sameName(record.name, name)) {
     throw new Error("VM result target mismatch");
   }
   return [
     await ctx.writeResource(
-      "vm",
-      await resourceId(targetKey(g), "vm", record.name),
+      spec,
+      await resourceId(targetKey(g), spec, record.name),
       record,
       { tags: { state: safeState(record.state) } },
     ),

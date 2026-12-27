@@ -61,6 +61,7 @@ const CHECKPOINTS = {
 };
 
 const work: Case[] = [
+  { method: "start", args: { vmName: "vm1" }, before: [OFF] },
   {
     method: "createVm",
     args: {
@@ -381,9 +382,11 @@ for (const c of work) {
       "hyperv-host:restart-running",
       "host-restart-running",
     );
-    // runMutation sets the warning preference before the checkpoint scripts.
+    // runMutation sets the warning preference before start and checkpoint scripts.
     const prefix =
-      ["checkpoint", "restoreCheckpoint", "removeCheckpoint"].includes(c.method)
+      ["start", "checkpoint", "restoreCheckpoint", "removeCheckpoint"].includes(
+          c.method,
+        )
         ? "$WarningPreference = 'SilentlyContinue'\n"
         : "";
     assert(script.startsWith(prefix + WORK_START));

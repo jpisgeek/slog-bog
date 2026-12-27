@@ -7,6 +7,7 @@ import {
   CheckpointSchema,
   hostAnswersChecks,
   logged,
+  SettingsRecord,
   VM_RESOURCE,
   VmNameArgs,
 } from "./_lib/records.ts";
@@ -266,6 +267,12 @@ export const VM_RESOURCES = {
     description: "One record per checkpoint. createdAt is normalised to " +
       "ISO-8601 from the /Date(ms)/ form PowerShell emits.",
     schema: CheckpointSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 20,
+  },
+  vmSettings: {
+    description: "CPU and memory settings after a change.",
+    schema: SettingsRecord,
     lifetime: "infinite" as const,
     garbageCollection: 20,
   },

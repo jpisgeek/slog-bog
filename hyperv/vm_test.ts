@@ -50,6 +50,7 @@ Deno.test("vm: published model and live check scope", () => {
     "exec",
     "consoleThumbnail",
     "checkpoint",
+    "vmSettings",
     "vm",
   ]);
 });
@@ -96,4 +97,14 @@ Deno.test("vm: start accepts a valid reply and refuses an extra field", async ()
   } finally {
     Deno.Command = real;
   }
+});
+
+Deno.test("package README keeps waitReady and its address option in separate code spans", async () => {
+  const readme = await Deno.readTextFile(
+    new URL("./README.md", import.meta.url),
+  );
+  assertEquals(
+    /`waitReady`\s+with\s+`addressFrom: kvp-or-neighbor`/.test(readme),
+    true,
+  );
 });

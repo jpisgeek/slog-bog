@@ -236,10 +236,11 @@ export async function start(args: z.infer<typeof VmNameArgs>, ctx: Ctx) {
   }
   await runMutation(
     g,
-    `${resolveOneVm(args.vmName)}
-Start-VM -VM $vm`,
+    withHostWork(`${resolveOneVm(args.vmName)}
+Start-VM -VM $vm`),
     ctx.signal,
     "start",
+    true,
   );
   const after = await vmState(g, args.vmName, ctx.signal);
   if (after !== "Running") {

@@ -45,8 +45,8 @@ caveats: |
   `consoleThumbnail`, `setProcessor`, `setMemory`, `setNetworkAdapter`
   (MAC address spoofing), a read-only `gpuState`, more fields in `discover`
   (VM ID, disk paths, network adapters with MAC, spoofing and VLAN, nesting,
-  Secure Boot, free memory and free space of the VM volume), `waitReady
-  addressFrom: kvp-or-neighbor`, and `restartHost` refuses while a guarded VM
+  Secure Boot, free memory and free space of the VM volume), `waitReady` with
+  `addressFrom: kvp-or-neighbor`, and `restartHost` refuses while a guarded VM
   or image operation holds a host-work slot. See each type's page for details.
 
   **Live checks for this release.** On earlier builds of this release, we ran `discover`,
@@ -63,8 +63,7 @@ caveats: |
   spoofing or get an address with `kvp-or-neighbor`. We left nested
   virtualization off in `provisionLinux`.
 
-  `setProcessor` and `setMemory` replace the stored `vm` record with their
-  fields until the next `discover`.
+  `setProcessor` and `setMemory` write `vmSettings`. Run `discover` to refresh the `vm` inventory.
 
   **Linux images.** Use `uploadImage` in `@jpisgeek/hyperv/image` to put
   the `.vhdx` on the host before you run `provisionLinux`.
@@ -864,7 +863,8 @@ typeCaveats:
     Check the reported error and remove this run's leftovers by hand.
 
     **Console pictures.** `consoleThumbnail` captures the screen of a running VM
-    as a PNG (up to 2 MiB). It checks only the PNG signature and size.
+    as a PNG (up to 2 MiB). It checks the size, signature, first IHDR chunk header and final IEND chunk.
+    It does not decode the whole picture.
     The picture can show secrets typed on the guest console, so Swamp keeps it for only seven days.
     `imageBytes` records the byte count from Hyper-V.
     The RGB565 frame contains `2 × width × height` bytes. In a live capture,
@@ -960,7 +960,7 @@ typeCaveats:
     remove such a VM: `delete` with `deleteDisks` false, then `deleteDisk` on its
     own disk, then remove its empty folder by hand.
 
-    **Host work.** `createVm`, `provisionWindows`, `provisionLinux`, `resizeDisk`, `attachIso`, `delete` and
+    **Host work.** `start`, `createVm`, `provisionWindows`, `provisionLinux`, `resizeDisk`, `attachIso`, `delete` and
     the three checkpoint methods hold a slot in a host-wide count while they run,
     so `restartHost` (in `@jpisgeek/hyperv/host`) refuses until they end. They
     refuse with `host-restart-running` while a restart is under way.

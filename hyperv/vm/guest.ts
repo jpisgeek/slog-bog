@@ -428,7 +428,15 @@ export const ThumbnailReply = z.object({
     ) return false;
     const bytes = atob(value);
     return bytes.length <= PNG_LIMIT &&
-      bytes.startsWith(String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10));
+      bytes.length >= 45 &&
+      bytes.startsWith(
+        String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13) +
+          "IHDR",
+      ) &&
+      bytes.endsWith(
+        String.fromCharCode(0, 0, 0, 0) + "IEND" +
+          String.fromCharCode(174, 66, 96, 130),
+      );
   }),
 }).strict();
 
@@ -491,7 +499,7 @@ export async function consoleThumbnail(input: unknown, ctx: Ctx) {
   });
   const reply = parseRow(
     z.union([
-      ThumbnailReply.extend({ vmName: SafeName }),
+      ThumbnailReply.extend({ vmName: SafeName, pngBase64: z.string() }),
       z.object({ actualBytes: z.number().int().min(0).max(2147483647) })
         .strict(),
     ]),
@@ -509,6 +517,9 @@ export async function consoleThumbnail(input: unknown, ctx: Ctx) {
   }
   if (!sameName(reply.vmName, args.vmName)) {
     throw new Error("VM result target mismatch");
+  }
+  if (!ThumbnailReply.shape.pngBase64.safeParse(reply.pngBase64).success) {
+    throw new Error("consoleThumbnail: invalid-png");
   }
   if (reply.width !== args.width || reply.height !== args.height) {
     throw new Error("consoleThumbnail returned unexpected dimensions");

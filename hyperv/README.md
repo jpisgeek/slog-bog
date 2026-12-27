@@ -84,11 +84,9 @@ optional nested virtualization), `attachIso`, `detachIso`, `resizeDisk`,
 `uploadImage`, `consoleThumbnail`, `setProcessor`, `setMemory`,
 `setNetworkAdapter` (MAC address spoofing), a read-only `gpuState`, more fields
 in `discover` (VM ID, disk paths, network adapters with MAC, spoofing and VLAN,
-nesting, Secure Boot, free memory and free space of the VM volume),
-`waitReady
-addressFrom: kvp-or-neighbor`, and `restartHost` refuses while a
-guarded VM or image operation holds a host-work slot. See each type's page for
-details.
+nesting, Secure Boot, free memory and free space of the VM volume), `waitReady`
+with `addressFrom: kvp-or-neighbor`, and `restartHost` refuses while a guarded
+VM or image operation holds a host-work slot. See each type's page for details.
 
 **Live checks for this release.** On earlier builds of this release, we ran
 `discover`, `gpuState`, `uploadImage`, `provisionLinux` with Secure Boot on,
@@ -104,8 +102,8 @@ covered the restart guard's semaphore and mutex. We did not enable MAC spoofing
 or get an address with `kvp-or-neighbor`. We left nested virtualization off in
 `provisionLinux`.
 
-`setProcessor` and `setMemory` replace the stored `vm` record with their fields
-until the next `discover`.
+`setProcessor` and `setMemory` write `vmSettings`. Run `discover` to refresh the
+`vm` inventory.
 
 **Linux images.** Use `uploadImage` in `@jpisgeek/hyperv/image` to put the
 `.vhdx` on the host before you run `provisionLinux`.

@@ -259,6 +259,7 @@ export async function resizeDisk(
 
   // Keep a baseline across a lost SSH session. Only the changing call holds a slot.
   const before = await observe();
+  let releaseFailure: Error | undefined;
   let record: z.infer<typeof DiskResizeRecord>;
   try {
     const raw = await runPowerShell(
@@ -296,6 +297,10 @@ export async function resizeDisk(
       const reason = error instanceof Error ? error.message : "resize failed";
       throw new Error(reason + "; disk size " + state);
     }
+    if (
+      error instanceof Error &&
+      error.message.includes("host-work-release-failed")
+    ) releaseFailure = error;
     record = {
       vmName: after.vmName,
       diskPath: after.diskPath,
@@ -304,18 +309,18 @@ export async function resizeDisk(
       newSizeBytes: after.sizeBytes,
     };
   }
-  return [
-    await ctx.writeResource(
-      "diskResize",
-      await resourceId(
-        targetKey(g),
-        "disk-resize",
-        record.vmName,
-        foldWindowsPath(args.diskPath),
-      ),
-      record,
+  const handle = await ctx.writeResource(
+    "diskResize",
+    await resourceId(
+      targetKey(g),
+      "disk-resize",
+      record.vmName,
+      foldWindowsPath(args.diskPath),
     ),
-  ];
+    record,
+  );
+  if (releaseFailure) throw releaseFailure;
+  return [handle];
 }
 
 const StaticMemoryGuard = String.raw`
@@ -410,7 +415,7 @@ export async function setProcessor(
   if (args.nestedVirtualization && record.automaticStopAction !== "ShutDown") {
     throw new Error("automatic stop action read-back differs");
   }
-  return await writeProvisionVm(g, args.vmName, record, ctx);
+  return await writeProvisionVm(g, args.vmName, record, ctx, "vmSettings");
 }
 
 export async function setMemory(
@@ -428,7 +433,7 @@ export async function setMemory(
   if (record.startupBytes !== args.memoryGb * 2 ** 30) {
     throw new Error("static memory read-back differs");
   }
-  return await writeProvisionVm(g, args.vmName, record, ctx);
+  return await writeProvisionVm(g, args.vmName, record, ctx, "vmSettings");
 }
 
 export const IsoPath = WindowsPath.refine((path) => /\.iso$/i.test(path));

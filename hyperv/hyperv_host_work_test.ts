@@ -52,6 +52,7 @@ function scripts(name: string): string[] {
 }
 
 const WORK = [
+  "start",
   "createVm",
   "provisionWindows",
   "provisionLinux",
