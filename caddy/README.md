@@ -227,7 +227,8 @@ takes down every site. Remove the route first. A `plan` or `apply` without
 **Response streaming (optional):** `streamResponses: true` sets
 `flush_interval -1`, so Caddy passes on every part of every response at once.
 Caddy already does this for event streams and for responses without a length.
-`false` is the same as leaving the key out.
+`false` renders the same route as leaving the key out, but any value of this key
+needs the helper that this version emits.
 
 A route without `rootRedirect`, `basicAuth` and `streamResponses` renders
 exactly as it did in 2026.10.15.1.
