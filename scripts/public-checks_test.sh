@@ -28,7 +28,16 @@ ln -s "$tmp/real-tmp" "$tmp/link-tmp"
 TMPDIR="$tmp/link-tmp" scripts/public-checks.sh verdicts
 [ "$(cat tmpdir)" = "$(cd "$tmp/real-tmp" && pwd -P)" ] ||
   { echo "TMPDIR not resolved: $(cat tmpdir)" >&2; exit 1; }
-if TMPDIR="$tmp/missing-tmp" scripts/public-checks.sh verdicts 2>/dev/null; then
-  echo "accepted a missing TMPDIR" >&2; exit 1
-fi
+# A missing, unreadable or read-only TMPDIR stops the run before any check.
+mkdir -p "$tmp/noread-tmp" "$tmp/nowrite-tmp"
+chmod 300 "$tmp/noread-tmp"
+chmod 500 "$tmp/nowrite-tmp"
+for bad in missing-tmp noread-tmp nowrite-tmp; do
+  : > checked
+  if TMPDIR="$tmp/$bad" scripts/public-checks.sh verdicts 2>/dev/null; then
+    echo "accepted TMPDIR $bad" >&2; exit 1
+  fi
+  [ ! -s checked ] || { echo "a check ran with TMPDIR $bad" >&2; exit 1; }
+done
+chmod 700 "$tmp/noread-tmp" "$tmp/nowrite-tmp"
 echo "pending review checks passed"

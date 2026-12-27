@@ -7,6 +7,8 @@ cd "$(dirname "$0")/.."
 # on purpose. Resolve it here; do not loosen that rule in the extension.
 TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)" ||
   { echo "cannot resolve TMPDIR" >&2; exit 1; }
+[ -d "$TMPDIR" ] && [ -r "$TMPDIR" ] && [ -w "$TMPDIR" ] && [ -x "$TMPDIR" ] ||
+  { echo "TMPDIR is not a readable, writable folder: $TMPDIR" >&2; exit 1; }
 export TMPDIR
 checks=(scanner identifiers apps fmt tests schema evidence publish coverage readmes verdicts)
 usage() {
