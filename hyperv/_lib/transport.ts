@@ -612,7 +612,7 @@ export function classifyRemote(stderr: string): string {
     new RegExp(`hyperv-updates:(${UPDATE_REFUSALS.join("|")})\\b`),
   );
   if (update) return update[1];
-  // Long VM and image work names its two refusals the same way.
+  // Long VM and image work names its refusals the same way.
   const work = stderr.match(
     new RegExp(`hyperv-host:(${HOST_REFUSALS.join("|")})\\b`),
   );
@@ -695,7 +695,11 @@ export const UPDATE_REFUSALS = [
 ] as const;
 
 /** The fixed refusals of long VM and image work (see HOST_WORK). */
-export const HOST_REFUSALS = ["work-full", "restart-running"] as const;
+export const HOST_REFUSALS = [
+  "work-full",
+  "restart-running",
+  "vm-cleanup-failed",
+] as const;
 
 export const UPLOAD_REFUSALS = [
   "destination-exists",

@@ -221,11 +221,12 @@ try {
     [void][IO.Directory]::CreateDirectory($folder)
     $temp = Join-Path $folder ([Guid]::NewGuid().ToString('N') + '.vhdx')
     $stage = 'create-vhd'
-    New-VHD -Path $temp -Dynamic -SizeBytes ($Data.sizeGb * 1GB) | Out-Null
+    if (Test-Present $temp) { throw 'temporary path exists' }
     $created = $true
+    New-VHD -Path $temp -Dynamic -SizeBytes ($Data.sizeGb * 1GB) | Out-Null
     $stage = 'mount-vhd'
-    $vhd = Mount-VHD -Path $temp -PassThru
     $mountedVhd = $true
+    $vhd = Mount-VHD -Path $temp -PassThru
     $number = $vhd.DiskNumber
     if ($null -eq $number) { throw 'disk number unreadable' }
     $stage = 'partition-vhd'
@@ -427,10 +428,6 @@ catch { throw 'hyperv-upload:rename-failed' }
 
 const CleanUpload = String.raw`
 $markerGone = $false
-try {
-` + RemoveUploadMarker + String.raw`
-  $markerGone = $true
-} catch { <# Still attempt to remove the partial. #> }
 $gone = $false
 $inPlace = $false
 try {
@@ -452,6 +449,12 @@ if ($Data.finishing -and $gone -and (Test-Present $dest)) {
     (Test-SameText (Get-FileIdentity $dest) $Data.fileId)
 }
 } catch { <# Report only confirmed results. #> }
+if ($gone) {
+  try {
+` + RemoveUploadMarker + String.raw`
+    $markerGone = $true
+  } catch { <# Keep markerGone false. #> }
+}
 @{ markerGone = $markerGone; gone = $gone; inPlace = $inPlace } | ConvertTo-Json -Compress
 `;
 

@@ -237,6 +237,9 @@ export async function updatesScan(
     oneEnvelope(raw, "updatesScan"),
     "updatesScan reply",
   );
+  if (noneReadable(scan.host.restartPending)) {
+    throw new Error("updatesScan: restart-signal-unknown");
+  }
   const record = UpdateScanSchema.parse(
     {
       ...shapeScanRecord(scan, new Date().toISOString()),
@@ -291,6 +294,8 @@ export const InstallItem = z.object({
  * each combination), and hresult only when error is null.
  */
 export const TaskResult = z.object({
+  overallCode: z.number().int().nullable().optional(),
+  overallHresult: z.number().int().nullable().optional(),
   error: z.literal("install-failed").nullable(),
   hresult: z.number().int().nullable(),
   // Null: the install began and its result (with the restart need) was not
@@ -349,7 +354,7 @@ $items = New-Object System.Collections.Specialized.OrderedDictionary ([StringCom
 foreach ($a in $approved) {
   $items[$a.id] = [ordered]@{ updateId = $a.id; revision = $a.rev; outcome = 'unchecked'; offeredRevision = $null; resultCode = $null; hresult = $null; rebootRequired = $false }
 }
-$reply = [ordered]@{ error = $null; hresult = $null; rebootRequired = $false; items = @() }
+$reply = [ordered]@{ overallCode = $null; overallHresult = $null; error = $null; hresult = $null; rebootRequired = $false; items = @() }
 $installStarted = $false
 try {
   $session = New-Object -ComObject Microsoft.Update.Session
@@ -394,6 +399,8 @@ try {
     # Unknown until the installer's result is read.
     $reply.rebootRequired = $null
     $result = $installer.Install()
+    if ($null -ne $result.ResultCode) { $reply.overallCode = [int]$result.ResultCode }
+    if ($null -ne $result.HResult) { $reply.overallHresult = [int]$result.HResult }
     if ($null -eq $result.RebootRequired) { throw 'result' }
     $reply.rebootRequired = [bool]$result.RebootRequired
     for ($i = 0; $i -lt $selected.Count; $i++) {
@@ -462,6 +469,7 @@ function Remove-WorkFolder([string]$path) {
     Remove-Item -LiteralPath $f.FullName -Force
   }
   Remove-Item -LiteralPath $path -Force
+  if (Test-Present $path) { throw "hyperv-updates:leftover-untrusted" }
 }
 # 0. Hold the host-wide lock for the whole install, so no other install,
 #    cleanup or restart can act at the same time.
@@ -808,6 +816,8 @@ export const HistoricalUpdateInstall = z.object({
   notOffered: z.array(UpdateRef),
   unchecked: z.array(UpdateRef),
   unknown: z.array(UpdateRef),
+  overallCode: z.number().int().nullable().optional(),
+  overallHresult: z.number().int().nullable().optional(),
   error: z.literal("install-failed").nullable(),
   hresult: z.number().int().nullable(),
   rebootRequired: z.boolean().nullable(),
@@ -879,6 +889,12 @@ export async function updatesInstall(
   const result = afterTask(() =>
     checkInstallResult(args.updates, reply.resultJson)
   );
+  const overallFailed =
+    (result.items.some((i) =>
+      i.resultCode !== null || i.outcome === "unknown"
+    ) ||
+      result.overallCode != null || result.overallHresult != null) &&
+    (result.overallCode !== 2 || result.overallHresult !== 0);
   const summary = summariseInstall(result.items);
   const facts = restartFacts(reply.host.restartPending);
   const record = UpdateInstallSchema.parse({
@@ -887,7 +903,9 @@ export async function updatesInstall(
     approved: args.updates,
     items: result.items,
     ...summary,
-    error: result.error,
+    overallCode: result.overallCode ?? null,
+    overallHresult: result.overallHresult ?? null,
+    error: overallFailed ? "install-failed" : result.error,
     hresult: result.hresult,
     rebootRequired: result.rebootRequired,
     ...facts,
@@ -930,7 +948,7 @@ export async function updatesInstall(
       "updatesInstall: the task or work folder could not be removed",
     );
   }
-  if (result.error !== null) {
+  if (overallFailed || result.error !== null) {
     throw new Error(
       "updatesInstall: the install failed on the host; the record lists " +
         "each update's outcome. " + SCAN_AGAIN,

@@ -118,6 +118,8 @@ const BOOT_ORDER: Json = {
 };
 const UPDATE_ID = "0b8b1e4c-1d2e-4f3a-9b8c-7d6e5f4a3b2c";
 const TASK_RESULT = {
+  overallCode: 2,
+  overallHresult: 0,
   error: null,
   hresult: null,
   rebootRequired: true,
@@ -1729,18 +1731,15 @@ Deno.test("SSH restart signals retain null and require a readable signal", async
     }
     for (const s of signals) for (const key of Object.keys(s)) s[key] = null;
     const writes: unknown[] = [];
-    if (method === "updatesScan") {
-      await run(c, replies, writes);
-    } else {
-      await assertRejects(
-        () => run(c, replies, writes),
-        Error,
-        method === "waitHost"
-          ? "waitHost: restart-signal-unknown"
-          : "restart-signal-unknown",
-      );
-    }
-    if (method.startsWith("updates")) {
+    await assertRejects(
+      () => run(c, replies, writes),
+      Error,
+      method === "waitHost"
+        ? "waitHost: restart-signal-unknown"
+        : "restart-signal-unknown",
+    );
+    if (method === "updatesScan") assertEquals(writes, []);
+    if (method === "updatesInstall") {
       assertEquals(writes.length, 1);
       const saved = writes[0] as Json;
       assertEquals(saved.restartPending, false);

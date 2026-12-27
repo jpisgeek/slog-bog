@@ -276,8 +276,13 @@ Deno.test("image build checks the dismounted temporary disk before replacement",
   let pos = -1;
   for (
     const token of [
+      "Mount-DiskImage -ImagePath",
+      "$mountedIso = $true",
       "Join-Path $folder ([Guid]::NewGuid()",
+      "if (Test-Present $temp)",
+      "$created = $true",
       "New-VHD -Path $temp",
+      "$mountedVhd = $true",
       "Mount-VHD -Path $temp",
       "Dismount-VHD -Path $temp",
       "Test-VHD -Path $temp",

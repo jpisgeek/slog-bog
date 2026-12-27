@@ -80,8 +80,9 @@ async function readRecord<T>(
   spec: string,
   schema: z.ZodType<T>,
 ): Promise<T | null> {
-  const handle = step.dataHandles.find((h) => (h.specName ?? spec) === spec);
-  if (!handle) return null;
+  const handles = step.dataHandles.filter((h) => (h.specName ?? spec) === spec);
+  if (handles.length !== 1) return null;
+  const [handle] = handles;
   let value: unknown = handle.attributes;
   if (value === undefined) {
     let bytes: Uint8Array | null;
@@ -186,8 +187,10 @@ function restartState(a: Scan): boolean | null {
 
 /** A fresh scan lists every pending update once in each of its lists. */
 function countsAgree(s: Scan): boolean {
-  return s.pendingCount === s.updates.length &&
-    s.approvable.length === s.updates.length;
+  const pairs = new Set(s.updates.map(key));
+  return s.pendingCount === s.updates.length && pairs.size === s.pendingCount &&
+    s.approvable.length === s.pendingCount &&
+    s.approvable.every((r) => pairs.delete(key(r)));
 }
 
 /**
@@ -249,6 +252,10 @@ export function judgeClean(
   if (inst) {
     const approved = new Set(inst.approved.map(key));
     const installed = new Set(inst.installed.map(key));
+    if (
+      approved.size !== inst.approved.length ||
+      installed.size !== inst.installed.length
+    ) why.push("duplicate update pairs");
     if (approved.size === 0) why.push("no update was approved");
     if ([...approved].some((k) => !installed.has(k))) {
       why.push("an approved update was not installed");
@@ -279,6 +286,9 @@ export function judgeClean(
       )
     ) {
       why.push("the install's restart need was not read");
+    }
+    if (inst.overallCode !== 2 || inst.overallHresult !== 0) {
+      why.push("overall install success is unconfirmed");
     }
     if (inst.error !== null) why.push("the install reported an error");
     if (!inst.cleanupComplete) {
@@ -380,6 +390,7 @@ export function summarise(
   const installedKeys = new Set((install?.installed ?? []).map(key));
   const approvedAllInstalled = install !== null && approved.length > 0 &&
     approved.every((r) => installedKeys.has(key(r))) &&
+    install.overallCode === 2 && install.overallHresult === 0 &&
     install.error === null && install.failed.length === 0 &&
     install.installedWithErrors.length === 0 &&
     install.notOffered.length === 0 && install.unchecked.length === 0 &&
@@ -578,7 +589,7 @@ export const report = {
   execute: async (ctx: WorkflowContext) => {
     ctx.signal?.throwIfAborted();
     // One host per report: the model of the install step, or of the first
-    // scan. Steps of any other model in the same run are left out.
+    // scan. Other definitions must identify a different update target.
     // A skipped step did not run, so it is no install, restart or scan. What
     // a missing step means is still judged: a needed restart that was skipped
     // is not clean.
@@ -688,7 +699,7 @@ export const report = {
     }
     // The step handles have fixed names and no connection arguments.
     // Compare the targets captured at execution, including the final scan.
-    if (split && hostIds.length === 1) {
+    if (installStep) {
       const target = (install ?? before)?.targetDigest;
       const records: ({ targetDigest?: string } | null)[] = [
         ...restarts,
@@ -696,7 +707,27 @@ export const report = {
       ];
       if (after) records.push(after);
       if (before) records.push(before);
-      facts.targetUnverified = !target ||
+      for (const step of ours) {
+        if (
+          step === installStep || step === beforeStep?.s ||
+          step === afterStep?.s
+        ) continue;
+        const record = step.methodName === "updatesInstall"
+          ? await readRecord(ctx, step, "updateInstall", UpdateInstallSchema)
+          : step.methodName === "updatesScan"
+          ? await readRecord(ctx, step, "updateScan", UpdateScanSchema)
+          : !mine.includes(step) && step.methodName === "restartHost"
+          ? await readRecord(ctx, step, "hostRestart", HostRestartSchema)
+          : !mine.includes(step) && step.methodName === "waitHost"
+          ? await readRecord(ctx, step, "hostBoot", HostBootSchema)
+          : undefined;
+        if (record === undefined) continue;
+        if (mine.includes(step)) records.push(record);
+        else if (!record?.targetDigest || record.targetDigest === target) {
+          facts.targetUnverified = true;
+        }
+      }
+      facts.targetUnverified ||= !target ||
         records.some((r) => r?.targetDigest !== target);
     }
     const restart = restarts.at(-1) ?? null;

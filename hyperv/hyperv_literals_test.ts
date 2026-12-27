@@ -251,7 +251,10 @@ Deno.test("hasControlChar matches the C0 and C1 ranges exactly", () => {
 
 Deno.test("SSH key validation reads the length prefix without NUL literals", () => {
   const blob = (type: string, prefix: number[]) =>
-    btoa(String.fromCharCode(...prefix) + type + "\u0001key");
+    btoa(
+      String.fromCharCode(...prefix) + type + String.fromCharCode(0, 0, 0, 32) +
+        "x".repeat(32),
+    );
   const key = (type: string, prefix: number[]) =>
     `${type} ${blob(type, prefix)}`;
   const ed = "ssh-ed25519";
@@ -274,4 +277,36 @@ Deno.test("SSH key validation reads the length prefix without NUL literals", () 
   assert(!SshPublicKey.safeParse(mismatched).success);
   const bare = `${ed} ${btoa(String.fromCharCode(0, 0, 0, ed.length) + ed)}`;
   assert(!SshPublicKey.safeParse(bare).success);
+});
+
+Deno.test("OpenSSH keys require complete fields and no trailing bytes", () => {
+  const field = (v: string) =>
+    String.fromCharCode(0, 0, v.length >> 8, v.length & 255) + v;
+  for (
+    const [type, ...parts] of [
+      ["ssh-ed25519", "x".repeat(32)],
+      ["sk-ssh-ed25519@openssh.com", "x".repeat(32), "ssh:test"],
+      ["ssh-rsa", String.fromCharCode(1, 0, 1), "x".repeat(256)],
+      ...[256, 384, 521].map(
+        (n) => [
+          "ecdsa-sha2-nistp" + n,
+          "nistp" + n,
+          String.fromCharCode(4) + "x".repeat(2 * Math.ceil(n / 8)),
+        ],
+      ),
+    ]
+  ) {
+    const check = (v: string) =>
+      SshPublicKey.safeParse(type + " " + btoa(v)).success;
+    const body = [type, ...parts].map(field).join("");
+    assert(check(body), type);
+    for (
+      const bad of [
+        body.slice(0, -1),
+        body + "x",
+        field(type) + field("x"),
+        field(type) + String.fromCharCode(255, 255, 255, 255),
+      ]
+    ) assert(!check(bad), type);
+  }
 });

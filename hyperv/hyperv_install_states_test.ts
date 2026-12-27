@@ -48,6 +48,8 @@ const result = (
   error: boolean,
   rebootRequired: boolean | null,
 ) => ({
+  overallCode: error ? null : 2,
+  overallHresult: error ? null : 0,
   error: error ? "install-failed" : null,
   hresult: error ? -2145124329 : null,
   rebootRequired,

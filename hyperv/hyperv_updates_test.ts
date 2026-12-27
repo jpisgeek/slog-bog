@@ -566,7 +566,11 @@ async function runInstall(reply: unknown, written: unknown[]) {
 
 const DONE_REPLY = (result: unknown, acl = ["S-1-5-18", "S-1-5-32-544"]) => ({
   stillRunning: false,
-  resultJson: JSON.stringify(result),
+  resultJson: JSON.stringify({
+    overallCode: 2,
+    overallHresult: 0,
+    ...result as object,
+  }),
   host: HOST,
   cleaned: [],
   cleanupComplete: true,
@@ -852,6 +856,10 @@ Deno.test("leftover tasks are judged and removed from one list, each read again 
   // The install part only, after the shared functions.
   const s = code(InstallScript.slice(UPDATE_FUNCTIONS.length));
   assertStringIncludes(s, "$leftTasks = Get-UpdateTasks");
+  assertStringIncludes(
+    s,
+    'if (Test-Present $path) { throw "hyperv-updates:leftover-untrusted" }',
+  );
   assertEquals(s.match(/Get-UpdateTasks/g)!.length, 1);
   const reread = s.indexOf(
     "if (Test-TaskActive (Get-ScheduledTask -TaskName $t.TaskName",
@@ -945,6 +953,10 @@ Deno.test("a requested restart keeps installs out until the next boot", () => {
   const marker = r.indexOf("[Microsoft.Win32.RegistryOptions]::Volatile");
   const restart = r.indexOf("& shutdown.exe /r /t 20");
   assert(marker > 0 && marker < restart);
+  assert(
+    r.indexOf("$markerCreated = $true") > 0 &&
+      r.indexOf("$markerCreated = $true") < r.indexOf("$hklm.CreateSubKey"),
+  );
   assertStringIncludes(r, "$hklm.DeleteSubKey($restartMarker, $false)");
   // The install refuses while the key exists, under the lock, before cleanup.
   const i = code(InstallScript.slice(f.length));
@@ -1187,7 +1199,7 @@ Deno.test("the restart script reports stopped VMs on failure and removes its own
   // A marker that cannot be removed is reported, not swallowed.
   assertStringIncludes(
     tail,
-    "try { $hklm.DeleteSubKey($restartMarker, $false) } catch { $markerRemains = $true }",
+    "try { $hklm.DeleteSubKey($restartMarker, $false); $markerRemains = Test-Present ('HKLM:\\' + $restartMarker) } catch { $markerRemains = $true }",
   );
   assertStringIncludes(tail, "markerRemains = $markerRemains");
   assertStringIncludes(tail, "restartIssued = $false");
@@ -1461,6 +1473,14 @@ Deno.test("scan rows and install results check each COM field before its cast", 
   );
   assertFalse(/\[int\]\$u\.InstallationBehavior/.test(ScanScript));
   const task = renderInstallTaskScript(TASK, [{ updateId: ID_A, revision: 1 }]);
+  assertStringIncludes(
+    task,
+    "if ($null -ne $result.ResultCode) { $reply.overallCode = [int]$result.ResultCode }",
+  );
+  assertStringIncludes(
+    task,
+    "if ($null -ne $result.HResult) { $reply.overallHresult = [int]$result.HResult }",
+  );
   assertStringIncludes(
     task,
     "if ($null -eq $result.RebootRequired) { throw 'result' }",
@@ -1799,5 +1819,33 @@ Deno.test("install and restart require a readable signal before changes", () => 
       script,
       'throw "hyperv-updates:restart-signal-unknown"',
     );
+  }
+});
+
+Deno.test("overall install failure or unread status is stored before refusal", async () => {
+  for (
+    const [overallCode, overallHresult] of [[3, 0], [2, -1], [null, 0], [
+      2,
+      null,
+    ], [undefined, undefined]]
+  ) {
+    const written: unknown[] = [];
+    const reply = DONE_REPLY({
+      overallCode,
+      overallHresult,
+      error: null,
+      hresult: null,
+      rebootRequired: false,
+      items: [item(ID_A, "installed")],
+    });
+    await assertRejects(
+      () => runInstall(reply, written),
+      Error,
+      "install failed on the host",
+    );
+    const record = written[0] as Record<string, unknown>;
+    assertEquals(record.error, "install-failed");
+    assertEquals(record.overallCode, overallCode ?? null);
+    assertEquals(record.overallHresult, overallHresult ?? null);
   }
 });

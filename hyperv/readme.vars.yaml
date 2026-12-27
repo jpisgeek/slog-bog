@@ -60,6 +60,9 @@ caveats: |
   virtualization off in `provisionLinux` here. A separate microVM test
   ran with nested virtualization on.
 
+  `setProcessor` and `setMemory` replace the stored `vm` record with their
+  fields until the next `discover`.
+
   **Linux images.** Use `uploadImage` in `@jpisgeek/hyperv/image` to put
   the `.vhdx` on the host before you run `provisionLinux`.
 
@@ -154,6 +157,10 @@ security: |
   buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and
   the hash steps of attachIso and uploadImage. Do not start the same method
   again at once; run discover first.
+
+  Design decision, 2026-12-26: `restartPending` is true when at least one
+  readable restart signal is set. `restartSignalsUnread` lists unread signals.
+  Never treat them as false.
 
   **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
   identity ssh selects — an agent identity, or an identity file your own ssh
@@ -951,7 +958,7 @@ typeCaveats:
     `HKLM:\SOFTWARE\swamp-hyperv-uploads`. Its name is a random 32-digit hex ID.
     It contains only version 1, that ID and the host UTC time at reservation
     plus `timeoutSec` plus 120 seconds. Finish and failure cleanup remove
-    only that value. A lost session can leave it behind.
+    only that value after they confirm the partial is gone.
     `restartHost` checks before work and again under the restart gate.
     It refuses with `upload-running:<id>` until expiry. It ignores expired
     values and lists their IDs in `expiredUploadMarkers` in the restart record.
@@ -1016,7 +1023,7 @@ typeCaveats:
     `HKLM:\SOFTWARE\swamp-hyperv-uploads`. Its name is a random 32-digit hex ID.
     It contains only version 1, that ID and the host UTC time at reservation
     plus `timeoutSec` plus 120 seconds. Finish and failure cleanup remove
-    only that value. A lost session can leave it behind.
+    only that value after they confirm the partial is gone.
     `restartHost` checks before work and again under the restart gate.
     It refuses with `upload-running:<id>` until expiry. It ignores expired
     values and lists their IDs in `expiredUploadMarkers` in the restart record.
@@ -1079,8 +1086,8 @@ typeCaveats:
        reason `install result unreadable`. A false `restartPending` leaves
        that result unknown. The list is empty when all were read. Windows can deny access to
        `updateAgent` over SSH. The methods use the readable signals.
-       If none can be read, `updatesScan` records false (no readable signal set)
-       and lists all unread signals. `updatesInstall` records the result first.
+       If none can be read, `updatesScan` stops with `restart-signal-unknown`.
+       `updatesInstall` records the result first.
        Only a true `rebootRequired` sets the flag in this case. Host install
        errors take priority. Otherwise install, restart and wait stop with
        `restart-signal-unknown`. The separate restart marker guard still applies.
@@ -1134,7 +1141,9 @@ typeCaveats:
     For a run that only scans, the `@jpisgeek/windows-updates` report gives a
     `scan only` result and no clean verdict. For every other run it says clean
     only in one state:
-    exactly one install ran, its step succeeded and its record was read; every approved update
+    exactly one install ran on this target. Its step succeeded and its record
+    shows `overallCode` 2 and `overallHresult` 0. Other update definitions
+    must prove a different target. Every approved update
     was installed, none failed, installed with errors, was no longer
     offered, or was left unchecked or unknown, and the install task and folder were removed; a final scan after
     every change succeeded and lists no pending update at all (approved or

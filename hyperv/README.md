@@ -91,6 +91,9 @@ or get an address with `kvp-or-neighbor`. We left nested virtualization off in
 `provisionLinux` here. A separate microVM test ran with nested virtualization
 on.
 
+`setProcessor` and `setMemory` replace the stored `vm` record with their fields
+until the next `discover`.
+
 **Linux images.** Use `uploadImage` in `@jpisgeek/hyperv/image` to put the
 `.vhdx` on the host before you run `provisionLinux`.
 
@@ -186,6 +189,10 @@ or reach their own timeout: updatesInstall, provisionWindows, waitReady,
 buildWindowsImage, resizeDisk, createVm and provisionLinux (copy mode), and the
 hash steps of attachIso and uploadImage. Do not start the same method again at
 once; run discover first.
+
+Design decision, 2026-12-26: `restartPending` is true when at least one readable
+restart signal is set. `restartSignalsUnread` lists unread signals. Never treat
+them as false.
 
 **Transport.** SSH to the host's OpenSSH server, authenticated by whatever
 identity ssh selects — an agent identity, or an identity file your own ssh

@@ -82,8 +82,8 @@ belongs to it. Delete the leftover file by hand on the host before retrying.
 **Upload markers.** Each reservation writes one string value under
 `HKLM:\SOFTWARE\swamp-hyperv-uploads`. Its name is a random 32-digit hex ID. It
 contains only version 1, that ID and the host UTC time at reservation plus
-`timeoutSec` plus 120 seconds. Finish and failure cleanup remove only that
-value. A lost session can leave it behind. `restartHost` checks before work and
+`timeoutSec` plus 120 seconds. Finish and failure cleanup remove only that value
+after they confirm the partial is gone. `restartHost` checks before work and
 again under the restart gate. It refuses with `upload-running:<id>` until
 expiry. It ignores expired values and lists their IDs in `expiredUploadMarkers`
 in the restart record. A readable stale marker can expire on its own. An

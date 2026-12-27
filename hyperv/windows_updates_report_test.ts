@@ -49,6 +49,8 @@ const scan = (updates: ReturnType<typeof upd>[], build: string) => ({
   restartCheck: { bootOrder: "windowsFirst", vmsNotOff: [] },
 });
 const install = {
+  overallCode: 2,
+  overallHresult: 0,
   restartSignalsUnread: [],
   installedAt: "2026-12-23T10:20:00Z",
   approved: [{ updateId: A, revision: 1 }, { updateId: B, revision: 1 }, {
@@ -119,9 +121,10 @@ const step = (
     name: specName,
     specName,
     version: 1,
-    attributes: specName === "updateInstall"
-      ? withItems(attributes)
-      : attributes,
+    attributes: {
+      targetDigest: "a".repeat(64),
+      ...(specName === "updateInstall" ? withItems(attributes) : attributes),
+    },
   }],
 });
 
@@ -753,7 +756,10 @@ Deno.test("a wait that ran before the restart does not make the run clean", asyn
     osBuild: "26100.2",
     stableSec: 180,
   };
-  const install = { ...ONE, rebootRequired: true };
+  const install = {
+    ...ONE,
+    rebootRequired: true,
+  };
   const good = [
     step("updatesInstall", "updateInstall", install),
     step("restartHost", "hostRestart", restart),
@@ -1235,7 +1241,7 @@ Deno.test("split types: two host instances restarting in one run are not judged"
   );
 });
 
-Deno.test("split types: an old-type run ignores host-type steps, as before", async () => {
+Deno.test("split types: an old-type run flags overlapping host-type steps", async () => {
   const out = await run([
     step("updatesInstall", "updateInstall", { ...ONE, rebootRequired: true }),
     as(step("restartHost", "hostRestart", SPLIT_RESTART), H, "h1"),
@@ -1245,7 +1251,7 @@ Deno.test("split types: an old-type run ignores host-type steps, as before", asy
   // deno-lint-ignore no-explicit-any
   const j = out.json as any;
   assertEquals(j.clean, false);
-  assertEquals(j.ambiguous, false);
+  assertEquals(j.ambiguous, true);
 });
 
 Deno.test("split types: an ambiguous run is never clean, also without a needed restart", async () => {
@@ -1325,4 +1331,55 @@ Deno.test("clean names unread signals and requires the final scan list", async (
   const legacy = await check({ restartSignalsUnread: undefined });
   assertEquals(legacy.json.clean, false);
   assert(legacy.json.after);
+});
+
+Deno.test("other update definitions must prove a distinct target", async () => {
+  const base = [
+    as(step("updatesInstall", "updateInstall", ONE), U, "u"),
+    as(step("updatesScan", "updateScan", scan([], "26100.2")), U, "u"),
+  ];
+  const doubled = structuredClone(base);
+  doubled[0].dataHandles.push(doubled[0].dataHandles[0]);
+  assertEquals((await run(doubled)).json.clean, false);
+  for (const targetDigest of [undefined, "a".repeat(64), "b".repeat(64)]) {
+    for (
+      const extra of [
+        step("restartHost", "hostRestart", SPLIT_RESTART, "other"),
+        step("updatesScan", "updateScan", scan([], "26100.2"), "other"),
+        step("updatesInstall", "updateInstall", ONE, "other"),
+      ]
+    ) {
+      Object.assign(extra.dataHandles[0].attributes, { targetDigest });
+      assertEquals(
+        (await run([...base, extra])).json.clean,
+        targetDigest === "b".repeat(64),
+      );
+    }
+  }
+});
+Deno.test("successful items cannot hide a failed or unread overall result", () => {
+  for (
+    const change of [{ overallCode: 3 }, { overallCode: undefined }, {
+      overallHresult: null,
+    }, { overallHresult: -1 }]
+  ) {
+    assertEquals(judgeClean(inst(NO_RESTART, change)).clean, false);
+  }
+});
+
+Deno.test("a scan must list the same unique update pairs in both lists", async () => {
+  for (
+    const rows of [[upd(A, 1, "KB1")], [upd(A, 1, "KB1"), upd(A, 1, "KB1")]]
+  ) {
+    const record = scan(rows, "26100.2");
+    if (rows.length === 1) record.approvable[0].revision = 2;
+    const out = await run([step("updatesScan", "updateScan", record)]);
+    assertStringIncludes(out.markdown, "disagrees with itself");
+  }
+  assertEquals(
+    judgeClean(
+      inst(NO_RESTART, { approved: [REF, REF], installed: [REF, REF] }),
+    ).clean,
+    false,
+  );
 });

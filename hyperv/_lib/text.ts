@@ -192,16 +192,47 @@ export const SshPublicKey = z.string().max(16384).refine((key) => {
       .exec(key);
   if (!fields || fields[0] !== key) return false;
   try {
-    // The key blob opens with a big-endian uint32 length and then the key
-    // type, which must match the type named in front of it. The prefix is
-    // read by code point rather than compared with a literal of NULs.
     const bytes = atob(fields[2]);
-    const type = fields[1];
-    if (bytes.length <= 4 + type.length) return false;
-    const declared = ((bytes.charCodeAt(0) << 24) |
-      (bytes.charCodeAt(1) << 16) | (bytes.charCodeAt(2) << 8) |
-      bytes.charCodeAt(3)) >>> 0;
-    return declared === type.length && bytes.slice(4, 4 + type.length) === type;
+    if (btoa(bytes) !== fields[2]) return false;
+    let pos = 0;
+    const field = () => {
+      if (pos + 4 > bytes.length) throw new Error();
+      let size = 0;
+      for (let i = 0; i < 4; i++) size = size * 256 + bytes.charCodeAt(pos++);
+      const start = pos;
+      pos += size;
+      if (pos > bytes.length) throw new Error();
+      return bytes.slice(start, pos);
+    };
+    const type = field();
+    if (type !== fields[1]) return false;
+    if (type === "ssh-rsa") {
+      // Canonical positive mpints, with a sign byte only when required.
+      const positive = (x: string) =>
+        x.charCodeAt(0) < 128 &&
+        (x.charCodeAt(0) !== 0 || x.charCodeAt(1) >= 128);
+      const e = field(), n = field();
+      if (
+        !positive(e) || !positive(n) || e.length > 9 ||
+        n.length - Number(n.charCodeAt(0) === 0) < 128
+      ) return false;
+    } else if (type.startsWith("ecdsa-")) {
+      const curve = field(), point = field();
+      if (
+        curve !== type.slice(11) || point.charCodeAt(0) !== 4 ||
+        point.length !== 1 + 2 * Math.ceil(Number(curve.slice(5)) / 8)
+      ) return false;
+    } else {
+      if (field().length !== 32) return false;
+      if (type.startsWith("sk-")) {
+        const application = field();
+        if (
+          !application.startsWith("ssh:") ||
+          application.includes(String.fromCharCode(0))
+        ) return false;
+      }
+    }
+    return pos === bytes.length;
   } catch {
     return false;
   }

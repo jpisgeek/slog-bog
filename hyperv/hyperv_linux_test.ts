@@ -314,6 +314,16 @@ Deno.test("a failure removes the VM, both disks and an empty folder, never the b
   assertStringIncludes(cleanup, "Remove-Item -LiteralPath $diskPath");
   assertStringIncludes(cleanup, "[IO.Directory]::Delete($folder, $false)");
   assertFalse(cleanup.includes("baseImage"));
+  assertStringIncludes(cleanup, "hyperv-host:vm-cleanup-failed");
+  assertStringIncludes(
+    cleanup,
+    "(Test-Present $diskPath) -or (Test-Present $folder)",
+  );
+  assert(
+    script.indexOf("$seedMounted = $true") > 0 &&
+      script.indexOf("$seedMounted = $true") <
+        script.indexOf("Mount-VHD -Path $seedPath"),
+  );
   // Each disk flag is set before its disk is made, so a disk whose creation
   // or first read failed is still removed.
   assert(

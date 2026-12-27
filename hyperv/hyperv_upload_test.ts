@@ -254,8 +254,8 @@ Deno.test("scp failure and cancellation report the cleanup result", async () => 
   }], "upload cancelled; partial gone");
   assertEquals(cancelled.calls, ["ssh", "ssh"]);
   await exercise(
-    [reserved, "failed", { markerGone: true, gone: false, inPlace: false }],
-    "scp failed",
+    [reserved, "failed", { markerGone: false, gone: false, inPlace: false }],
+    "partial not confirmed gone; marker not confirmed gone",
     "abc",
     false,
   );
@@ -352,6 +352,11 @@ Deno.test("two reservations use distinct markers and finish or clean only their 
     const remove = end.script.indexOf(
       "$key.DeleteValue($Data.markerId, $false)",
     );
+    if (end.script.includes("$markerGone = $false")) {
+      const gone = end.script.indexOf("$gone = -not (Test-Present $partial)");
+      const guard = end.script.indexOf("if ($gone)");
+      assert(gone > 0 && guard > gone && remove > guard);
+    }
     assert(
       remove > 0 &&
         remove > end.script.indexOf("[IO.File]::Move($partial, $dest)"),

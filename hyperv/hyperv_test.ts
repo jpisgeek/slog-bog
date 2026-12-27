@@ -1512,14 +1512,30 @@ Deno.test("failed VM creation removes only the empty directory it created", () =
     script,
     "New-Item -Path $folder -ItemType Directory | Out-Null\n  $folderCreated = $true",
   );
+  assert(
+    script.indexOf("$created = $true") > 0 &&
+      script.indexOf("$created = $true") <
+        script.indexOf("New-VHD -Path $diskPath") &&
+      script.indexOf("$created = $true") <
+        script.indexOf("Copy-Item -LiteralPath $Data.baseImage"),
+  );
+  assertStringIncludes(
+    script,
+    "try {\n      $mounted = Mount-VHD -Path $diskPath",
+  );
+  assertStringIncludes(script, "hyperv-host:vm-cleanup-failed");
+  assertStringIncludes(
+    script,
+    "(Test-Present $diskPath) -or (Test-Present $folder)",
+  );
   const rollback = unwrapHostWork(script).split("} catch {")[1];
   assertStringIncludes(
     rollback,
-    "if ($created) { Remove-Item -LiteralPath $diskPath }\n  if ($folderCreated",
+    "if ($created -and (Test-Present $diskPath)) { Remove-Item -LiteralPath $diskPath }\n    if ($folderCreated",
   );
   assertStringIncludes(
     rollback,
-    "Test-Path -LiteralPath $folder -PathType Container",
+    "Test-Present $folder",
   );
   assertStringIncludes(
     rollback,

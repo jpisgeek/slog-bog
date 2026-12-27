@@ -26,6 +26,8 @@ const INTERNAL = [
   "displayorder",
   "fwbootmgr",
   "identity",
+  "leftover",
+  "temporary path exists",
   "result",
   "eula",
   "revision",
@@ -63,6 +65,10 @@ Deno.test("each fixed refusal is classified, and only its code escapes", () => {
   assertEquals(
     classifyRemote("switch does not exist"),
     "switch-does-not-exist",
+  );
+  assertEquals(
+    classifyRemote("hyperv-host:vm-cleanup-failed secret"),
+    "host-vm-cleanup-failed",
   );
   assertEquals(refusalCode("VM must be Off"), "vm-must-be-off");
   assertEquals(classifyRemote("something else entirely"), "unclassified");

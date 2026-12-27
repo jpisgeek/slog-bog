@@ -611,8 +611,8 @@ try {
   # The lock ends with this session, before Windows shuts down; the volatile
   # marker keeps installs out until the next boot removes it.
   $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
-  $marker = $hklm.CreateSubKey($restartMarker, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
   $markerCreated = $true
+  $marker = $hklm.CreateSubKey($restartMarker, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
   $marker.Close()
   & shutdown.exe /r /t 20 /d p:2:17 /c 'Restart requested by swamp restartHost' | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "hyperv-updates:restart-refused" }
@@ -622,7 +622,7 @@ try {
   # Removal is attempted; if it fails, the reply says so (the key is
   # volatile, so installs are blocked only until the next boot).
   $markerRemains = $false
-  if ($markerCreated) { try { $hklm.DeleteSubKey($restartMarker, $false) } catch { $markerRemains = $true } }
+  if ($markerCreated) { try { $hklm.DeleteSubKey($restartMarker, $false); $markerRemains = Test-Present ('HKLM:\' + $restartMarker) } catch { $markerRemains = $true } }
   # Nothing was to be stopped and no marker is left: nothing changed, so
   # fail as before.
   if ($toStop.Count -eq 0 -and -not $markerRemains) { throw }

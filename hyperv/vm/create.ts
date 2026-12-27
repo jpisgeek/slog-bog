@@ -451,20 +451,19 @@ $vm = $null
 try {
   New-Item -Path $folder -ItemType Directory | Out-Null
   $folderCreated = $true
+  $created = $true
   if (Test-SameText $Data.diskMode 'differencing') {
     New-VHD -Path $diskPath -ParentPath $Data.baseImage -Differencing | Out-Null
-    $created = $true
     $parentPath = (Get-VHD -Path $diskPath).ParentPath
     if (-not $parentPath) { throw 'disk chain unreadable' }
   } else {
     Copy-Item -LiteralPath $Data.baseImage -Destination $diskPath
-    $created = $true
     $copyParent = (Get-VHD -Path $diskPath).ParentPath
     if ($copyParent -isnot [string] -or $copyParent) { throw 'copied system disk has a parent disk' }
   }
   if ($null -ne $Data.unattend) {
-    $mounted = Mount-VHD -Path $diskPath -PassThru
     try {
+      $mounted = Mount-VHD -Path $diskPath -PassThru
       if ($null -eq $mounted.DiskNumber) { throw 'disk number unreadable' }
       $windows = @(Get-Partition -DiskNumber $mounted.DiskNumber | Where-Object {
         $_.DriveLetter -and (Test-Present ($_.DriveLetter + ':\Windows\System32\config\SYSTEM'))
@@ -488,12 +487,15 @@ try {
   Enable-VMIntegrationService -VM $vm -Name 'Guest Service Interface'
   $vm = Get-VM -Id $vm.Id
 } catch {
-  if ($vm) { Remove-VM -Force -VM $vm }
-  if ($created) { Remove-Item -LiteralPath $diskPath }
-  if ($folderCreated -and (Test-Path -LiteralPath $folder -PathType Container) -and
-      @([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0) {
-    [IO.Directory]::Delete($folder, $false)
-  }
+  try {
+    if ($vm) { Remove-VM -Force -VM $vm }
+    if ($created -and (Test-Present $diskPath)) { Remove-Item -LiteralPath $diskPath }
+    if ($folderCreated -and (Test-Present $folder) -and
+        @([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0) {
+      [IO.Directory]::Delete($folder, $false)
+    }
+    if ($folderCreated -and ((Test-Present $diskPath) -or (Test-Present $folder))) { throw 'leftover' }
+  } catch { throw 'hyperv-host:vm-cleanup-failed' }
   throw
 }
 `;
@@ -962,8 +964,8 @@ try {
   }
   $seedCreated = $true
   New-VHD -Path $seedPath -SizeBytes 256MB -Dynamic | Out-Null
-  $mounted = Mount-VHD -Path $seedPath -NoDriveLetter -PassThru
   $seedMounted = $true
+  $mounted = Mount-VHD -Path $seedPath -NoDriveLetter -PassThru
   if ($null -eq $mounted.DiskNumber) { throw 'disk number unreadable' }
   Initialize-Disk -Number $mounted.DiskNumber -PartitionStyle MBR
   $partition = New-Partition -DiskNumber $mounted.DiskNumber -UseMaximumSize -AssignDriveLetter
@@ -1021,13 +1023,16 @@ try {
   }
 } catch {
   if ($seedMounted) { try { Dismount-VHD -Path $seedPath } catch { <# cleanup goes on; the first error is rethrown #> } }
-  if ($vm) { Remove-VM -Force -VM $vm }
-  if ($seedCreated -and (Test-Present $seedPath)) { Remove-Item -LiteralPath $seedPath }
-  if ($created -and (Test-Present $diskPath)) { Remove-Item -LiteralPath $diskPath }
-  if ($folderCreated -and (Test-Path -LiteralPath $folder -PathType Container) -and
-      @([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0) {
-    [IO.Directory]::Delete($folder, $false)
-  }
+  try {
+    if ($vm) { Remove-VM -Force -VM $vm }
+    if ($seedCreated -and (Test-Present $seedPath)) { Remove-Item -LiteralPath $seedPath }
+    if ($created -and (Test-Present $diskPath)) { Remove-Item -LiteralPath $diskPath }
+    if ($folderCreated -and (Test-Present $folder) -and
+        @([IO.Directory]::EnumerateFileSystemEntries($folder)).Count -eq 0) {
+      [IO.Directory]::Delete($folder, $false)
+    }
+    if ($folderCreated -and ((Test-Present $diskPath) -or (Test-Present $folder))) { throw 'leftover' }
+  } catch { throw 'hyperv-host:vm-cleanup-failed' }
   throw
 }
 $additional = @{
