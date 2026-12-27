@@ -232,6 +232,7 @@ export const model = {
     consoleThumbnail: VM_RESOURCES.consoleThumbnail,
     diskDelete: IMAGE_RESOURCES.diskDelete,
     vmHost: HOST_RESOURCES.vmHost,
+    vmReady: VM_RESOURCES.vmReady,
     vmSettings: VM_RESOURCES.vmSettings,
     vm: VM_RESOURCE,
     checkpoint: VM_RESOURCES.checkpoint,

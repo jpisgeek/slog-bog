@@ -50,6 +50,7 @@ Deno.test("vm: published model and live check scope", () => {
     "exec",
     "consoleThumbnail",
     "checkpoint",
+    "vmReady",
     "vmSettings",
     "vm",
   ]);
@@ -97,6 +98,16 @@ Deno.test("vm: start accepts a valid reply and refuses an extra field", async ()
   } finally {
     Deno.Command = real;
   }
+});
+
+Deno.test("package README lists start among operations that take a host slot", async () => {
+  const readme = await Deno.readTextFile(
+    new URL("./README.md", import.meta.url),
+  );
+  assertEquals(
+    /VM and image work\s*\(`start`,[^)]*\)\s+holds a slot/.test(readme),
+    true,
+  );
 });
 
 Deno.test("package README keeps waitReady and its address option in separate code spans", async () => {

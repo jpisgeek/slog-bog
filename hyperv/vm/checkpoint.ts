@@ -234,14 +234,27 @@ export async function start(args: z.infer<typeof VmNameArgs>, ctx: Ctx) {
     ctx.logger.info(`${args.vmName} already running`);
     return [];
   }
-  await runMutation(
-    g,
-    withHostWork(`${resolveOneVm(args.vmName)}
+  try {
+    await runMutation(
+      g,
+      withHostWork(`${resolveOneVm(args.vmName)}
 Start-VM -VM $vm`),
-    ctx.signal,
-    "start",
-    true,
-  );
+      ctx.signal,
+      "start",
+      true,
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes("host-work-release-failed")
+    ) {
+      throw new Error(
+        "The VM was started, but the host work slot was not released (host-work-release-failed).",
+        { cause: error },
+      );
+    }
+    throw error;
+  }
   const after = await vmState(g, args.vmName, ctx.signal);
   if (after !== "Running") {
     throw new Error(

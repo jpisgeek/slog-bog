@@ -10,6 +10,7 @@ import {
   SettingsRecord,
   VM_RESOURCE,
   VmNameArgs,
+  VmReadyRecord,
 } from "./_lib/records.ts";
 import { SafeName } from "./_lib/text.ts";
 import { GlobalArgsSchema, SSH_ARGUMENTS_UPGRADE } from "./_lib/transport.ts";
@@ -267,6 +268,12 @@ export const VM_RESOURCES = {
     description: "One record per checkpoint. createdAt is normalised to " +
       "ISO-8601 from the /Date(ms)/ form PowerShell emits.",
     schema: CheckpointSchema,
+    lifetime: "infinite" as const,
+    garbageCollection: 20,
+  },
+  vmReady: {
+    description: "Guest readiness and IPv4 address from waitReady.",
+    schema: VmReadyRecord,
     lifetime: "infinite" as const,
     garbageCollection: 20,
   },

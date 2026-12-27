@@ -230,7 +230,7 @@ export async function writeProvisionVm(
   name: string,
   record: z.infer<typeof VmResultRecord> | z.infer<typeof SettingsRecord>,
   ctx: Ctx,
-  spec: "vm" | "vmSettings" = "vm",
+  spec: "vm" | "vmSettings" | "vmReady" = "vm",
 ) {
   if (!sameName(record.name, name)) {
     throw new Error("VM result target mismatch");

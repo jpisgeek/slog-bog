@@ -325,7 +325,7 @@ Deno.test("host work takes a slot and refuses a held restart gate", () => {
     HOST_WORK.indexOf("function Exit-HostWork"),
   );
   const slot = enter.indexOf("$count.WaitOne(0)");
-  const gate = enter.indexOf("$gateHeld = $gate.WaitOne(0)");
+  const gate = enter.indexOf("$gateHeld = $gate.WaitOne(5000)");
   const refusal = enter.indexOf(
     'if (-not $gateHeld) { throw "hyperv-host:restart-running" }',
   );
@@ -373,6 +373,15 @@ Deno.test("only image stages that can leave a temporary VHD warn about it", asyn
       stage,
     );
   }
+});
+
+Deno.test("start reports a completed start when the slot release fails", async () => {
+  const { message } = await refuse(
+    { method: "start", args: { vmName: "vm1" }, before: [OFF] },
+    "hyperv-host:work-release-failed",
+    "host-work-release-failed",
+  );
+  assert(message.includes("The VM was started"));
 });
 
 for (const c of work) {

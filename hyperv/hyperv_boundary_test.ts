@@ -1012,12 +1012,15 @@ Deno.test("provisionLinux sends the seed in data, never as script text", async (
 Deno.test("waitReady stores where a neighbour-table address came from", async () => {
   const c = ALT("waitReady");
   const written: unknown[] = [];
-  await run(
+  const { specs } = await run(
     { ...c, args: { vmName: "vm1", addressFrom: "kvp-or-neighbor" } },
     [{ ...VM_READY, addressSource: "neighbor" }],
     written,
   );
   assertEquals(written.length, 1);
+  assertEquals(specs, ["vmReady"]);
+  assertEquals(model.resources.vmReady.schema.parse(written[0]), written[0]);
+  model.resources.vm.schema.parse(written[0]);
   assertStringIncludes(JSON.stringify(written), '"addressSource":"neighbor"');
 });
 
@@ -1720,7 +1723,10 @@ Deno.test("VM records use the host spelling even when caller case differs", asyn
     assertEquals(actual.written.length, 1, method);
     const row = actual.written[0] as Json;
     assertEquals(row.vmName ?? row.name, hostName, method);
-    if (method === "setProcessor" || method === "setMemory") {
+    if (
+      method === "setProcessor" || method === "setMemory" ||
+      method === "waitReady"
+    ) {
       assert(actual.ids[0] !== vmId);
     } else if (!("vmName" in row)) assertEquals(actual.ids, [vmId], method);
   }

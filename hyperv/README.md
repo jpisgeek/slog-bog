@@ -102,8 +102,9 @@ covered the restart guard's semaphore and mutex. We did not enable MAC spoofing
 or get an address with `kvp-or-neighbor`. We left nested virtualization off in
 `provisionLinux`.
 
-`setProcessor` and `setMemory` write `vmSettings`. Run `discover` to refresh the
-`vm` inventory.
+`setProcessor` and `setMemory` write `vmSettings`. `waitReady` writes the
+guest's readiness and IPv4 address to `vmReady`. Older readiness records remain
+in `vm`. Run `discover` to refresh the `vm` inventory.
 
 **Linux images.** Use `uploadImage` in `@jpisgeek/hyperv/image` to put the
 `.vhdx` on the host before you run `provisionLinux`.
@@ -124,7 +125,7 @@ definition is its own Swamp instance with its own lock, so a long
 - **A query by record name returns records of both types**: the names are the
   same. Filter by definition or by type.
 - **Different instances can act on one host at the same time.** The host guards
-  the dangerous pair: long VM and image work (create, provision, delete,
+  the dangerous pair: VM and image work (`start`, create, provision, delete,
   checkpoints, image build, disk delete, `resizeDisk`, `attachIso` and all
   remote steps of `uploadImage`) holds a slot in a host-wide count, and
   `restartHost` refuses (`vm-work-running`) while a slot is taken. During scp,

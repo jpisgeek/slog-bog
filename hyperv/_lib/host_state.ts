@@ -336,7 +336,7 @@ function Enter-HostWork {
   $gateHeld = $false
   try {
     $gate = New-Object System.Threading.Mutex($false, $restartGateName)
-    try { $gateHeld = $gate.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $gateHeld = $true }
+    try { $gateHeld = $gate.WaitOne(5000) } catch [System.Threading.AbandonedMutexException] { $gateHeld = $true }
     if (-not $gateHeld) { throw "hyperv-host:restart-running" }
     # The gate ends with restartHost's session, but Windows shuts down about
     # 20 seconds later: the volatile marker that restartHost sets before it

@@ -110,7 +110,12 @@ Deno.test("work takes its slot first, then checks the gate, and gives the slot b
     HOST_WORK.indexOf("function Exit-HostWork"),
   );
   const slot = enter.indexOf("$count.WaitOne(0)");
-  const gate = enter.indexOf("$gateHeld = $gate.WaitOne(0)");
+  const gate = enter.indexOf("$gateHeld = $gate.WaitOne(5000)");
+  assertStringIncludes(
+    enter,
+    "$gate.WaitOne(5000) } catch [System.Threading.AbandonedMutexException] { $gateHeld = $true }",
+  );
+  assertStringIncludes(RESTART_GATE, "$held = $gate.WaitOne(0)");
   assert(slot > 0 && gate > slot, "the slot must be taken before the gate");
   assertStringIncludes(
     enter,
@@ -217,7 +222,7 @@ Deno.test("work refuses during the shutdown delay: the restart marker outlives t
     HOST_WORK.indexOf("function Enter-HostWork"),
     HOST_WORK.indexOf("function Exit-HostWork"),
   );
-  const gate = enter.indexOf("$gateHeld = $gate.WaitOne(0)");
+  const gate = enter.indexOf("$gateHeld = $gate.WaitOne(5000)");
   const marker = enter.indexOf(
     "if (Test-Present ('HKLM:\\' + $restartMarkerKey)) { throw \"hyperv-host:restart-running\" }",
   );

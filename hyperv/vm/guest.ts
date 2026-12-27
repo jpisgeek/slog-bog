@@ -222,7 +222,7 @@ if (-not $additional) { @{ timeout = $condition; heartbeat = $heartbeat } | Conv
         "IPv4 address for this VM's MAC address",
     );
   }
-  return await writeProvisionVm(g, args.vmName, result, ctx);
+  return await writeProvisionVm(g, args.vmName, result, ctx, "vmReady");
 }
 
 /** Prepare the PowerShell Direct request, carrying credentials only in data. */
