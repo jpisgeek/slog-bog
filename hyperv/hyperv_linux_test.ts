@@ -30,8 +30,23 @@ import {
   WaitReadyArgsSchema,
   WaitReadyResponse,
 } from "./hyperv.ts";
+import { VM_METHODS } from "./vm.ts";
 import { readHypervSource } from "./test_source.ts";
 import { unwrapHostWork } from "./_lib/host_state.ts";
+
+Deno.test("Linux creation help distinguishes cleanup from unconfirmed results", () => {
+  for (const methods of [model.methods, VM_METHODS]) {
+    const help = methods.provisionLinux.description;
+    assertStringIncludes(
+      help,
+      "the host tries to remove the VM and both disks",
+    );
+    assertStringIncludes(
+      help,
+      "reply is lost, the result is rejected or the record write fails, check the VM with discover",
+    );
+  }
+});
 
 const KEY_A =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV1K2ZLpIKGtS1ULVwlvdP1Q2kFqYn9+jfNIHVSzFJd fixture@example.invalid";

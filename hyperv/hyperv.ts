@@ -310,8 +310,10 @@ export const model = {
         "optional packages. secureBoot is required: on uses the " +
         "MicrosoftUEFICertificateAuthority template, off turns Secure Boot off " +
         "for this VM. nestedVirtualization exposes the processor's virtualization" +
-        " extensions. Memory is static and automatic checkpoints are off. A " +
-        "failure removes the VM, its system disk and its seed disk. With diskMode" +
+        " extensions. Memory is static and automatic checkpoints are off. " +
+        "If creation fails on the host, the host tries to remove the VM and " +
+        "both disks. If the reply is lost, the result is rejected or the " +
+        "record write fails, check the VM with discover. With diskMode" +
         " copy (the default; the base image must have no parent), delete with " +
         "deleteDisks removes both disks; with differencing, see the diskMode " +
         "argument.",

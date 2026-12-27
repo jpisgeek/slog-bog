@@ -1410,9 +1410,6 @@ Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv
       "192.0.2.1",
       "169.254.1.2",
       "::1",
-      "999.1.2.3",
-      "127.1",
-      "010.1.1.1",
     ],
   };
   const blank = {
@@ -1429,7 +1426,10 @@ Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv
   sent = [];
   const { written } = await run(
     c,
-    withAdapters([nic, blank, { ...blank, IPAddresses: null }, {
+    withAdapters([nic, blank, { ...blank, IPAddresses: ["2001:db8::1"] }, {
+      ...blank,
+      IPAddresses: null,
+    }, {
       ...blank,
       VlanMode: "Trunk",
       MacAddress: "000000000000",
@@ -1461,9 +1461,20 @@ Deno.test("discover normalises adapters and keeps only dotted non-link-local IPv
       ipv4: ["192.0.2.1"],
     },
     empty,
+    empty,
     { ...empty, ipv4: null },
     { ...empty, vlanMode: "Trunk" },
   ]);
+  for (const ip of ["not-ip", "999.1.2.3", "127.1", "010.1.1.1"]) {
+    const writes: unknown[] = [];
+    const error = await assertRejects(
+      () => run(c, withAdapters([{ ...nic, IPAddresses: [ip] }]), writes),
+      Error,
+      "invalid_union",
+    );
+    assert(!error.message.includes(ip));
+    assertEquals(writes, []);
+  }
   for (const count of [12, 68, 128]) {
     const result = await run(c, withAdapters(Array(count).fill(nic)));
     assertEquals(

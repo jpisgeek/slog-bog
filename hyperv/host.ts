@@ -103,7 +103,7 @@ export const PsVmRow = z.object({
       VlanMode: z.string().min(1).max(64),
       AccessVlanId: z.number().int().min(0).max(4094).nullable(),
       SwitchName: z.union([SafeName, z.literal("")]).nullable(),
-      IPAddresses: z.array(RemoteText(256)).nullable(),
+      IPAddresses: z.array(z.union([z.ipv4(), z.ipv6()])).nullable(),
     }).strict(),
   ).max(128),
   DiskPaths: z.array(RemoteText(4096).min(1)).max(256),

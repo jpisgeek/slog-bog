@@ -514,6 +514,7 @@ if (-not (Test-SameName $hash $Data.isoSha256)) { throw 'ISO hash mismatch' }
 $vm = Get-VM -Id $vm.Id
 if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
 if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }
+if ($Data.bootFirst -and @(Get-VMHardDiskDrive -VM $vm).Count -eq 0) { throw 'no hard disk for boot' }
 $dvds = @(Get-VMDvdDrive -VM $vm)
 if ($dvds.Count -gt 0) {
   if ($dvds.Count -ne 1 -or -not (Test-SameName $dvds[0].Path $path)) { throw 'VM already has a DVD drive' }
@@ -526,7 +527,6 @@ if ($dvds.Count -gt 0) {
 
 const AttachIsoScript = withHostWork(
   VerifyIso + String.raw`
-if ($Data.bootFirst -and @(Get-VMHardDiskDrive -VM $vm).Count -eq 0) { throw 'no hard disk for boot' }
 $order = @((Get-VMFirmware -VM $vm).BootOrder)
 if ($null -eq $order[0]) { throw 'boot-order-empty' }
 $dvd = $null

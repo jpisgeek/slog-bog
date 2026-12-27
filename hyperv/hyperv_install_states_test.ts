@@ -194,7 +194,7 @@ export const INSTALL_STATES: Row[] = [
   {
     state: "one update's result is unreadable (others read)",
     marker:
-      "if ($null -eq $r.ResultCode -or $null -eq $r.HResult -or $null -eq $r.RebootRequired) { throw 'result' }",
+      "if ($r.ResultCode -isnot [int] -or $r.HResult -isnot [int] -or $null -eq $r.RebootRequired) { throw 'result' }",
     approved: [A, B],
     host: {
       reply: done(

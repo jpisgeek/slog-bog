@@ -400,13 +400,14 @@ try {
     # Unknown until the installer's result is read.
     $reply.rebootRequired = $null
     $result = $installer.Install()
-    if ($null -ne $result.ResultCode) { $reply.overallCode = [int]$result.ResultCode }
-    if ($null -ne $result.HResult) { $reply.overallHresult = [int]$result.HResult }
+    # WUA returns 32-bit integers. Casting first would turn an empty HRESULT into zero.
+    if ($result.ResultCode -is [int]) { $reply.overallCode = [int]$result.ResultCode }
+    if ($result.HResult -is [int]) { $reply.overallHresult = [int]$result.HResult }
     if ($null -eq $result.RebootRequired) { throw 'result' }
     $reply.rebootRequired = [bool]$result.RebootRequired
     for ($i = 0; $i -lt $selected.Count; $i++) {
       $r = $result.GetUpdateResult($i)
-      if ($null -eq $r.ResultCode -or $null -eq $r.HResult -or $null -eq $r.RebootRequired) { throw 'result' }
+      if ($r.ResultCode -isnot [int] -or $r.HResult -isnot [int] -or $null -eq $r.RebootRequired) { throw 'result' }
       $item = $items[([string]$selected.Item($i).Identity.UpdateID).ToLowerInvariant()]
       $item.resultCode = [int]$r.ResultCode
       $item.hresult = [int]$r.HResult
@@ -944,13 +945,8 @@ export async function updatesInstall(
         },
       },
     );
-  } catch (e) {
-    // The updates are installed but not recorded: the scan is the record.
-    throw new Error(
-      `updatesInstall: the install record could not be written (${
-        e instanceof Error ? e.message : "unknown failure"
-      }). ${SCAN_AGAIN}`,
-    );
+  } catch {
+    throw new Error(`updatesInstall: record-write-failed. ${SCAN_AGAIN}`);
   }
   if (!reply.cleanupComplete) {
     ctx.logger.warning(

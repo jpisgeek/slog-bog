@@ -354,8 +354,9 @@ function Enter-HostWork {
 function Exit-HostWork($count) {
   # The session's end does not release a slot, so this release matters; a
   # failed one leaves the slot taken, which only makes restartHost refuse.
-  try { [void]$count.Release() } catch { <# restartHost refuses while the slot stays taken #> }
-  $count.Dispose()
+  try { [void]$count.Release() }
+  catch { throw "hyperv-host:work-release-failed" }
+  finally { $count.Dispose() }
 }
 `;
 

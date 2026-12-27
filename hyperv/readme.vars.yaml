@@ -273,10 +273,13 @@ security: |
     terminating error keeps none of its output, and a run that reaches its
     time limit returns no reply, so nothing is stored.
 
-  **What the identifiers themselves reveal.** Inventory resource IDs are not
-  opaque. (The four update resources are the exception: they have fixed
+  **What the identifiers themselves reveal.** The package contains no configured
+  host, login or address. At run time, the extension builds each inventory
+  resource ID from the target you configure. It writes the ID only to your
+  Swamp data. Anyone who can list that data can read your login and host.
+  Inventory IDs are readable by design. The four update resources have fixed
   names within the model, `updates-scan`, `updates-install`, `host-restart`
-  and `host-boot`, and carry no target in the ID.) The four records store
+  and `host-boot`, and carry no target in the ID. The four records store
   `targetDigest`, a SHA-256 digest of the configured host and port. It lets
   the report compare targets. Anyone can test a guessed address against it. Each inventory ID
   is built as `<kind>--<target>--<name>[--<name>]-<sha256>`, where `<target>`

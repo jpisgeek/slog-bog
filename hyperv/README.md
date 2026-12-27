@@ -301,32 +301,34 @@ logs as able to hold any script you run.
   error keeps none of its output, and a run that reaches its time limit returns
   no reply, so nothing is stored.
 
-**What the identifiers themselves reveal.** Inventory resource IDs are not
-opaque. (The four update resources are the exception: they have fixed names
-within the model, `updates-scan`, `updates-install`, `host-restart` and
-`host-boot`, and carry no target in the ID.) The four records store
-`targetDigest`, a SHA-256 digest of the configured host and port. It lets the
-report compare targets. Anyone can test a guessed address against it. Each
-inventory ID is built as `<kind>--<target>--<name>[--<name>]-<sha256>`, where
-`<target>` is the slugged `sshUser@host:port` you configured — **including the
-login user**, which is therefore readable in every inventory resource ID. The
-user is part of identity because Hyper-V shows an unprivileged account a subset
-of what a privileged one sees, so two configurations differing only by account
-see different inventories and must not overwrite each other. It is the reported
-machine name that is deliberately _not_ used, since two machines can answer to
-one hostname and would then share IDs. The remaining readable parts are
-lowercase-slugged VM, switch or checkpoint names; checkpoints carry two, the VM
-and the checkpoint. The host record is
-`vmhost--<target>--<reported-name>-<sha256>`: scoped by the target like
-everything else, with the name the host reports about itself as its subject. The
-digest exists to prevent collisions, not to conceal: anyone who can list
-resource IDs can read your host and VM names out of them. Tags carry inventory
-too: checkpoint resources have a `vm` tag holding the VM name, VM resources have
-a `state` tag, and the host resource has a `vmCount` tag. Tags are a queryable
-index rather than an opaque field, so they are part of this exposure and not a
-footnote to it. This is deliberate — IDs that cannot be read are IDs nobody can
-operate on — but it means the ID namespace is part of the inventory exposure
-described below, not a way around it.
+**What the identifiers themselves reveal.** The package contains no configured
+host, login or address. At run time, the extension builds each inventory
+resource ID from the target you configure. It writes the ID only to your Swamp
+data. Anyone who can list that data can read your login and host. Inventory IDs
+are readable by design. The four update resources have fixed names within the
+model, `updates-scan`, `updates-install`, `host-restart` and `host-boot`, and
+carry no target in the ID. The four records store `targetDigest`, a SHA-256
+digest of the configured host and port. It lets the report compare targets.
+Anyone can test a guessed address against it. Each inventory ID is built as
+`<kind>--<target>--<name>[--<name>]-<sha256>`, where `<target>` is the slugged
+`sshUser@host:port` you configured — **including the login user**, which is
+therefore readable in every inventory resource ID. The user is part of identity
+because Hyper-V shows an unprivileged account a subset of what a privileged one
+sees, so two configurations differing only by account see different inventories
+and must not overwrite each other. It is the reported machine name that is
+deliberately _not_ used, since two machines can answer to one hostname and would
+then share IDs. The remaining readable parts are lowercase-slugged VM, switch or
+checkpoint names; checkpoints carry two, the VM and the checkpoint. The host
+record is `vmhost--<target>--<reported-name>-<sha256>`: scoped by the target
+like everything else, with the name the host reports about itself as its
+subject. The digest exists to prevent collisions, not to conceal: anyone who can
+list resource IDs can read your host and VM names out of them. Tags carry
+inventory too: checkpoint resources have a `vm` tag holding the VM name, VM
+resources have a `state` tag, and the host resource has a `vmCount` tag. Tags
+are a queryable index rather than an opaque field, so they are part of this
+exposure and not a footnote to it. This is deliberate — IDs that cannot be read
+are IDs nobody can operate on — but it means the ID namespace is part of the
+inventory exposure described below, not a way around it.
 
 **What mutates, and what stops it.** `start` and `stop` change run state. The
 default stop is genuinely graceful — it asks the guest to shut down and passes

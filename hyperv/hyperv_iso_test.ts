@@ -162,6 +162,7 @@ Deno.test("attachIso checks the host and hash before adding a drive and rolls ba
     "$vm = Get-VM -Id $vm.Id",
     "if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }",
     "if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }",
+    "if ($Data.bootFirst -and @(Get-VMHardDiskDrive -VM $vm).Count -eq 0) { throw 'no hard disk for boot' }",
     "$dvds = @(Get-VMDvdDrive -VM $vm)",
     "if ($dvds.Count -gt 0) {",
     "if ($dvds.Count -ne 1 -or -not (Test-SameName $dvds[0].Path $path)) { throw 'VM already has a DVD drive' }",
@@ -169,7 +170,6 @@ Deno.test("attachIso checks the host and hash before adding a drive and rolls ba
     "if ($Data.bootFirst -and -not $firstBoot) { throw 'boot order read-back differs' }",
     "[pscustomobject]@{ firstBoot = $firstBoot } | ConvertTo-Json -Compress",
     "return",
-    "if ($Data.bootFirst -and @(Get-VMHardDiskDrive -VM $vm).Count -eq 0) { throw 'no hard disk for boot' }",
     "$order = @((Get-VMFirmware -VM $vm).BootOrder)",
     "if ($null -eq $order[0]) { throw 'boot-order-empty' }",
     "$dvd = $null",
@@ -305,6 +305,9 @@ Deno.test("attachIso uses its hash timeout and verifies a lost reply without cha
     ordered(scripts[3], [
       "$hostWork = Enter-HostWork",
       "Get-FileHash",
+      // Even an already-first ISO cannot confirm a diskless bootFirst retry.
+      "throw 'no hard disk for boot'",
+      "if ($dvds.Count -gt 0)",
       "Test-SameName $dvds[0].Path $path",
       "if ($Data.bootFirst -and -not $firstBoot)",
       "return",

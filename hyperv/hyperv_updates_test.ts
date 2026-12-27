@@ -1476,11 +1476,11 @@ Deno.test("scan rows and install results check each COM field before its cast", 
   const task = renderInstallTaskScript(TASK, [{ updateId: ID_A, revision: 1 }]);
   assertStringIncludes(
     task,
-    "if ($null -ne $result.ResultCode) { $reply.overallCode = [int]$result.ResultCode }",
+    "if ($result.ResultCode -is [int]) { $reply.overallCode = [int]$result.ResultCode }",
   );
   assertStringIncludes(
     task,
-    "if ($null -ne $result.HResult) { $reply.overallHresult = [int]$result.HResult }",
+    "if ($result.HResult -is [int]) { $reply.overallHresult = [int]$result.HResult }",
   );
   assertStringIncludes(
     task,
@@ -1488,7 +1488,7 @@ Deno.test("scan rows and install results check each COM field before its cast", 
   );
   assertStringIncludes(
     task,
-    "if ($null -eq $r.ResultCode -or $null -eq $r.HResult -or $null -eq $r.RebootRequired) { throw 'result' }",
+    "if ($r.ResultCode -isnot [int] -or $r.HResult -isnot [int] -or $null -eq $r.RebootRequired) { throw 'result' }",
   );
   assertStringIncludes(
     task,
@@ -1516,7 +1516,7 @@ Deno.test("an install whose record cannot be written says to scan again", async 
     }
   };
   try {
-    await assertRejects(
+    const error = await assertRejects(
       () =>
         // deno-lint-ignore no-explicit-any
         (model.methods.updatesInstall.execute as any)(
@@ -1531,6 +1531,8 @@ Deno.test("an install whose record cannot be written says to scan again", async 
       Error,
       "run updatesScan before you try again",
     );
+    assertStringIncludes(error.message, "record-write-failed");
+    assertEquals(error.message.includes("disk full"), false);
   } finally {
     // deno-lint-ignore no-explicit-any
     (Deno as any).Command = real;
@@ -1848,6 +1850,32 @@ Deno.test("overall install failure or unread status is stored before refusal", a
     assertEquals(record.error, "install-failed");
     assertEquals(record.overallCode, overallCode ?? null);
     assertEquals(record.overallHresult, overallHresult ?? null);
+  }
+});
+
+Deno.test("empty or fractional HRESULTs cannot confirm successful items", async () => {
+  for (const hresult of ["", 0.25]) {
+    const installed = item(ID_A, "installed");
+    for (
+      const fields of [
+        { overallHresult: hresult, items: [installed] },
+        { items: [{ ...installed, hresult }] },
+      ]
+    ) {
+      const written: unknown[] = [];
+      const reply = DONE_REPLY({
+        error: null,
+        hresult: null,
+        rebootRequired: false,
+        ...fields,
+      });
+      await assertRejects(
+        () => runInstall(reply, written),
+        Error,
+        "run updatesScan",
+      );
+      assertEquals(written, []);
+    }
   }
 });
 

@@ -125,6 +125,20 @@ Deno.test("work takes its slot first, then checks the gate, and gives the slot b
   assertStringIncludes(enter, 'throw "hyperv-host:work-full"');
 });
 
+Deno.test("a failed host work release reports a fixed code and disposes the handle", () => {
+  const exit = HOST_WORK.slice(HOST_WORK.indexOf("function Exit-HostWork"));
+  assertStringIncludes(
+    exit,
+    `try { [void]$count.Release() }
+  catch { throw "hyperv-host:work-release-failed" }
+  finally { $count.Dispose() }`,
+  );
+  assertEquals(
+    classifyRemote("hyperv-host:work-release-failed private detail"),
+    "host-work-release-failed",
+  );
+});
+
 Deno.test("restartHost takes the gate, then refuses while work runs, before it changes anything", () => {
   const body = RestartScript.slice(
     RestartScript.indexOf("$installLock = Enter-InstallLock"),

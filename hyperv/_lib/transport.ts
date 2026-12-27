@@ -702,6 +702,7 @@ export const UPDATE_REFUSALS = [
 /** The fixed refusals of long VM and image work (see HOST_WORK). */
 export const HOST_REFUSALS = [
   "work-full",
+  "work-release-failed",
   "restart-running",
   "vm-cleanup-failed",
 ] as const;
