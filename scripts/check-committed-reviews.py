@@ -162,8 +162,10 @@ class Checker:
         values = {name: self.verify_file(name, index) for name in sorted(expected)}
         return values, directories, {p: flags[p] for p in indexed}
 
-    def helper(self, manifest, listing=False, groups=False):
+    def helper(self, manifest, listing=False, groups=False, frozen=False):
         args = [self.deno, "run", "--allow-read", "--allow-run", "scripts/content-hash.ts", manifest]
+        if frozen:
+            args[2:2] = ["--lock=deno.lock", "--frozen"]
         if groups:
             args.append("--review-groups")
         if listing:
@@ -172,7 +174,7 @@ class Checker:
         require(p.returncode == 0, "content-hash helper failed: " + p.stderr.decode(errors="replace").strip())
         return p.stdout.decode("utf-8")
 
-    def check(self, manifests):
+    def check(self, manifests, pending=None):
         before_index = self.index()
         before_reviews = self.review_snapshot(before_index)
         helper = "scripts/content-hash.ts"
@@ -181,7 +183,7 @@ class Checker:
         # Explicit manifest checks (review/release) always require exact PASS.
         allowed = set()
         baseline = "reviews/KNOWN-NOT-PASS.txt"
-        if not manifests and baseline in self.tree:
+        if not manifests and not pending and baseline in self.tree:
             raw = self.verify_file(baseline, before_index)[1].decode("utf-8")
             for line in raw.splitlines():
                 name = line.strip()
@@ -193,6 +195,8 @@ class Checker:
             present = {p.relative_to(self.root).as_posix() for p in self.root.glob("*/manifest.yaml")}
             manifests = sorted(tracked | present)
         require(manifests, "no committed extension manifests found")
+        if pending:
+            require(pending + "/manifest.yaml" in manifests, "unknown pending extension")
         reports = []
         resolved = {}
         for manifest in manifests:
@@ -211,16 +215,26 @@ class Checker:
                 digest.update(("=== " + name + " (" + str(len(data)) + ") ===\n").encode())
                 digest.update(data)
                 digest.update(b"\n")
-            content_hash = self.helper(manifest).strip()
+            name = PurePosixPath(manifest).parent.name
+            content_hash = self.helper(manifest, frozen=name == pending).strip()
             require(re.fullmatch(r"[0-9a-f]{64}", content_hash) and digest.hexdigest() == content_hash,
                     "content hash does not match captured committed bytes")
             resolved[manifest] = (files, content_hash)
-            name = PurePosixPath(manifest).parent.name
             verdict = "reviews/" + name + "/" + content_hash + ".md"
+            if name == pending and verdict not in self.tree:
+                reports.append("Awaiting first review of " + name + " at " + content_hash)
+                continue
             if verdict not in self.tree and name in allowed:
                 reports.append("DEBT     " + name + "  missing exact-hash verdict  HEAD=" + self.head + "  [CI baseline; no release authority]")
                 continue
             verdict_bytes = self.verify_file(verdict, before_index)[1]
+            if name == pending:
+                lines = verdict_bytes.split(b"\n")
+                if not any(line.startswith(b"review-parts:") for line in lines):
+                    require([line for line in lines if line.startswith(b"content-hash:")] ==
+                            [b"content-hash: " + content_hash.encode()], "wrong content hash in " + verdict)
+                require([line for line in lines if line.startswith(b"verdict:")] ==
+                        [b"verdict: PASS"], "review did not PASS: " + verdict)
             # Keep the existing anchored PASS rule and content-hash reuse policy.
             passed = any(re.fullmatch(rb"verdict:\s*PASS\s*", line) for line in verdict_bytes.splitlines())
             if b"review-parts:" in verdict_bytes or b'"partIndex":' in verdict_bytes:
@@ -262,7 +276,13 @@ class Checker:
 def main():
     try:
         root = Path(__file__).resolve().parent.parent
-        Checker(root).check(sys.argv[1:])
+        args = sys.argv[1:]
+        if args[:1] == ["--pending"]:
+            require(len(args) == 2 and re.fullmatch(r"[A-Za-z0-9_-]+", args[1]),
+                    "expected --pending extension")
+            Checker(root).check([], pending=args[1])
+        else:
+            Checker(root).check(args)
     except (Rejected, OSError, ValueError, UnicodeError, subprocess.SubprocessError) as e:
         print("check-review-verdicts: REFUSING: " + str(e), file=sys.stderr)
         return 1

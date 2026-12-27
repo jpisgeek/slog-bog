@@ -579,7 +579,7 @@ PY
 }
 check "the fitting prompt is byte-identical to the original format" single_prompt
 
-# Pin the concatenated prompts from the pre-map builder, with fixed borders.
+# Update the same-path prompt pin to include the old-fault location and quote rule.
 python3 -B - "$here" "$work" <<'PY'
 import hashlib, sys
 from pathlib import Path
@@ -593,7 +593,7 @@ source = root / "live"
 (root / "p/a.ts").write_bytes(b"code\n")
 plan = {"a": ["p/a.ts"], "cross": ["p/a.ts"]}
 raw = b"".join(buf for buf, _ in prompts(b"H", "K", plan, root, {"p/a.ts": b"code\n"}, source, b"T", "D", set(), None))
-assert hashlib.sha256(raw).hexdigest() == "de2a44d0ade84db3b4649aa004979c1f4c0d81e64a9fe878522d1b73e6239c72"
+assert hashlib.sha256(raw).hexdigest() == "9cc72a37f250ad0625ecf51824dc9e233f9a04f34e71ddd09cccccaf15a3a822"
 
 from review_parts import rules
 first = "export const first = 1;"
@@ -649,13 +649,19 @@ def test_place(path):
     for name, raw in files.items():
         (folder / name).write_bytes(raw)
     if path == "single":
-        rules["single_prompt"]("K", old, folder, list(files))
+        buf = rules["single_prompt"]("K", old, folder, list(files)).encode()
         proof = rules["single_evidence"](old)
     else:
         pin = folder / "digest"
         pin.write_text(rules["source_digest"](rules["read_source"](old)))
         buf, proof = next(prompts(b"H", "K", {"a": list(files)}, folder, files, old, b"T", "D", set(), pin))
         assert (b"LIVE ORIGIN:" in buf) == (path == "mapped")
+    if path == "mapped":
+        assert (b"For an old-fault row, file:line is one line number of the new file inside a SAME range, "
+                b"written as path:line with no backticks and no line span, and the evidence quotes a full line from that same range.") in buf
+    else:
+        assert (b"For old-fault use new path:line without backticks or a span. "
+                b"Quote a full live code line from the same unchanged range.") in buf
     check_quote("p/a.ts:1", first, proof, True)
     check_quote("p/a.ts:1", second, proof)
     check_quote("p/a.ts:1", last, proof)

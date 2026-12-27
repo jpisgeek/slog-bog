@@ -26,6 +26,7 @@ class CommittedReviewsTest(unittest.TestCase):
         for name in ("check-review-verdicts.sh", "check-committed-reviews.py", "content-hash.ts", "classify.ts"):
             shutil.copy2(ROOT / "scripts" / name, cls.template / "scripts" / name)
         (cls.template / "scripts/check-review-verdicts.sh").chmod(0o755)
+        shutil.copy2(ROOT / "deno.lock", cls.template / "deno.lock")
         (cls.template / "feature").mkdir()
         (cls.template / "feature/manifest.yaml").write_text(json.dumps({
             "manifestVersion": 1, "name": "@fixture/feature", "version": "1.0.0",
@@ -84,6 +85,42 @@ class CommittedReviewsTest(unittest.TestCase):
             self.assertIn("REFUSING", p.stderr)
             self.assertNotIn("PASS     ", p.stdout)
         return p
+
+    def pending(self, allowed=False):
+        p = self.command(self.repo, ["scripts/check-review-verdicts.sh", "--pending", "feature"], check=False)
+        self.assertEqual(p.returncode, 0 if allowed else 1, p.stdout + p.stderr)
+        return p
+
+    def remove_verdict(self):
+        self.git("rm", self.review)
+        self.git("commit", "-m", "Await first review")
+        self.assertIn("Awaiting first review", self.pending(True).stdout)
+
+    def test_pending_staged_source(self):
+        self.remove_verdict()
+        self.write("feature/thing.txt", "staged change")
+        self.git("add", "feature/thing.txt")
+        self.write("feature/thing.txt", "reviewed source\n")
+        self.assertIn("index differs from HEAD", self.pending().stderr)
+
+    def test_pending_hidden_manifest(self):
+        self.remove_verdict()
+        shutil.copytree(self.repo / "feature", self.repo / ".other")
+        self.git("add", ".other")
+        self.git("commit", "-m", "Hidden extension without review")
+        self.assertIn("reviews/.other/", self.pending().stderr)
+        (self.repo / ".other/manifest.yaml").unlink()
+        self.assertIn(".other/manifest.yaml", self.pending().stderr)
+
+    def test_pending_existing_record(self):
+        for digest, verdict, error in [(self.hash, "FAIL", "did not PASS"),
+                                       ("wrong", "PASS", "wrong content hash"),
+                                       (self.hash, "PASS", None)]:
+            self.write(self.review, f"content-hash: {digest}\nverdict: {verdict}\n")
+            self.git("commit", "-am", "Record review")
+            result = self.pending(error is None)
+            if error:
+                self.assertIn(error, result.stderr)
 
     def test_committed_pass_and_hash_reuse(self):
         self.check(allowed=True)

@@ -283,6 +283,8 @@ def prompts(header, key, plan, root, data, source, tail, digest, binaries, live_
                      "written as path:line with no backticks and no line span, and the evidence quotes a full line from that same range.")
         elif source:
             note += " In LIVE FILE replace each keyed COPY line with the named new file's exact lines (1-based inclusive)."
+            note += (" For old-fault use new path:line without backticks or a span. "
+                     "Quote a full live code line from the same unchanged range.")
         if label == "cross":
             note += (" Review only across parts: public types and arguments, host-wide locks,"
                      " credentials, the upload path and the upgrade step. Fill the report if requested.")

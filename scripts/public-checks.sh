@@ -74,31 +74,10 @@ schema() (
 
 verdicts() {
   if [ -n "$pending" ]; then
-    hash="$(deno run "${lock[@]}" --allow-read --allow-run=deno scripts/content-hash.ts "$pending/manifest.yaml")"
-    [[ $hash =~ ^[0-9a-f]{64}$ ]] || exit 1
-    record="reviews/$pending/$hash.md"
-    if [ ! -e "$record" ] && [ ! -L "$record" ]; then
-      echo "Awaiting first review of $pending at $hash"
-      # A disk glob alone would silently omit a deleted extension.
-      git diff --quiet HEAD -- ':(top,glob)*/manifest.yaml' ":(exclude)$pending/manifest.yaml" ||
-        { echo "another manifest differs from HEAD" >&2; exit 1; }
-      others=()
-      for m in */manifest.yaml; do
-        if [ "$m" != "$pending/manifest.yaml" ]; then others+=("$m"); fi
-      done
-      if [ "${#others[@]}" -gt 0 ]; then scripts/check-review-verdicts.sh "${others[@]}"; fi
-      return
-    fi
-    # The committed checker validates multipart records against their paths.
-    # Also bind a single review's header to the candidate hash.
-    if ! grep -q '^review-parts:' "$record"; then
-      [ "$(grep '^content-hash:' "$record")" = "content-hash: $hash" ] ||
-        { echo "wrong content hash in $record" >&2; exit 1; }
-    fi
-    [ "$(grep '^verdict:' "$record")" = "verdict: PASS" ] ||
-      { echo "review did not PASS: $record" >&2; exit 1; }
+    scripts/check-review-verdicts.sh --pending "$pending"
+  else
+    scripts/check-review-verdicts.sh
   fi
-  scripts/check-review-verdicts.sh
 }
 
 run_check() {
