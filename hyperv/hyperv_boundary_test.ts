@@ -33,7 +33,7 @@ type Case = {
 const MARK = "INJECTED-7f3a";
 
 const GLOBAL = {
-  host: "hv.example",
+  host: "hv.example.com",
   sshUser: "admin",
   port: 22,
   sshTimeoutSec: 30,
@@ -74,7 +74,7 @@ const VM_READY: Json = {
   state: "Running",
   memoryAssignedBytes: 4294967296,
   uptimeSeconds: 40,
-  ipv4: "10.0.0.9",
+  ipv4: "192.0.2.9",
   heartbeat: "OkApplicationsHealthy",
   elapsedMs: 1200,
 };
