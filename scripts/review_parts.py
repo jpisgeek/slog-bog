@@ -244,7 +244,9 @@ def prompts(header, key, plan, root, data, source, tail, digest, binaries, live_
             note += " This part also reviews the binary inventory, without binary bytes."
         if blocks:
             note += (f" Live version {version}, source SHA-256 {fingerprint}. "
-                     "LIVE ORIGIN shows which lines of these files are unchanged from the live version.")
+                     "LIVE ORIGIN shows which lines of these files are unchanged from the live version. "
+                     "For an old-fault row, file:line is one line number of the new file inside a SAME range, "
+                     "written as path:line with no backticks and no line span, and the evidence quotes a full line from that same range.")
         elif source:
             note += " In LIVE FILE replace each keyed COPY line with the named new file's exact lines (1-based inclusive)."
         if label == "cross":
@@ -270,7 +272,9 @@ def prompts(header, key, plan, root, data, source, tail, digest, binaries, live_
                         buf += ("=== %s SCHEMA EXCERPT: %s ===\n" % (key, f)).encode() + schema
                         buf += ("\n=== %s END SCHEMA EXCERPT ===\n" % key).encode()
         if blocks:
-            buf += (summary if label == "cross" else "".join(blocks[f] for f in names)).encode()
+            buf += "".join(blocks[f] for f in names).encode()
+            if label == "cross":
+                buf += summary.encode()
         elif source:
             paths = [p for p, targets in live.items() if targets.intersection(names) or
                      (not targets and label == "cross")]

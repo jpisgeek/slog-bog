@@ -56,6 +56,9 @@ if [ "$1 $2" = "extension pull" ]; then
   if [ -n "${STUB_PART:-}" ]; then
     printf 'export const adjacent = true;\n// end\n' >> "$d/models/pubtest.ts"
   fi
+  case "${STUB_PART:-}" in
+    cross-*) printf 'export const first = true;\nexport const before = true;\n// middle anchor\nexport const removed = true;\n// final anchor\n' > "$d/models/pubtest.ts" ;;
+  esac
   mkdir -p "$d/files"; printf '# Live README\n\nThe live README has this line.\n' > "$d/files/README.md"
   if [ "${STUB_PULL:-ok}" = near ]; then # the new files, with one line changed, and a second copy
     mkdir -p "$d/reports" "$d/files"; sed 's/Return ok/Return fine/' "$STUB_NEW"/pubtest.ts > "$d/models/pubtest.ts"
@@ -143,8 +146,16 @@ if part:
     assert "Judge only the files here. Use the other paths only to understand imports." in prompt
     assert "If a call to code not shown here matters for this part, name the call in a finding or a note." in prompt
     assert "LIVE ORIGIN shows which lines of these files are unchanged from the live version." in prompt
+    assert "For an old-fault row, file:line is one line number of the new file inside a SAME range, written as path:line with no backticks and no line span, and the evidence quotes a full line from that same range." in prompt
+    assert sorted(re.findall(r"^=== \w{32} LIVE ORIGIN: (.+) ===$", prompt, re.M)) == here
     assert re.search(r"Live version 2026\.1\.1\.0, source SHA-256 [a-f0-9]{64}", prompt)
     mode = env("STUB_PART")
+    if mode.startswith("cross-") and part[1] == part[2]:
+        assert "LIVE ORIGIN SUMMARY" in prompt and "DELETED: models/pubtest.ts 4-4" in prompt
+        assert "CHANGED 2-2" in prompt and "NEW 5-" in prompt
+        line = {"cross-same": 1, "cross-new": 5, "cross-changed": 2, "cross-deleted": 1}[mode]
+        quote = "export const removed = true;" if mode == "cross-deleted" else "export const first = true;"
+        text = text.replace("none", f"| 1 | old-fault | pubtest/pubtest.ts:{line} | {mode} | `{quote}` | fix |")
     if mode in ("moved", "false", "new", "worse", "leak") and part[1] == "2":
         assert "LIVE ORIGIN: pubtest/pubtest_test.ts" in prompt
         assert "SAME 8-10 = live models/pubtest.ts 1-3" in prompt
@@ -474,6 +485,23 @@ for name in ("pubtest.ts", "LICENSE"):
         f.write("// padding for this review only\n" * 900)
 PY
 }
+for kind in cross-same cross-new cross-changed cross-deleted; do
+  parts_case "$kind"
+  sed -i.bak '1i\
+export const first = true;\
+export const after = true;\
+// middle anchor\
+// final anchor\
+export const added = true;
+' "$STUB_NEW/pubtest.ts"
+  rm "$STUB_NEW/pubtest.ts.bak"
+  run_publish "" --review-only
+  if [ "$kind" = cross-same ]; then
+    check "cross accepts a SAME line" eval '[ "$rc" = 0 ] && has "old-fault" && [ "$(codex_calls)" = 3 ]'
+  else
+    check "cross rejects $kind" eval '[ "$rc" != 0 ] && grep -qx "verdict: FAIL" "$(verdict_file)" && grep -q "$kind" "$(verdict_file)"'
+  fi
+done
 for kind in moved false new worse leak; do
   parts_case "$kind"
   printf 'export const live = "code people have now";\nexport const adjacent = true;\n// end\nexport const newlyWrong = true;\n' >> "$STUB_NEW/pubtest_test.ts"

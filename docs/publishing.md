@@ -168,4 +168,5 @@ format. In every part, old-fault evidence must quote a full live code line,
 including its spaces. The reviewer still decides whether the fault got worse.
 The quote must contain a letter or digit and at least 12 characters after trimming outer whitespace.
 With a map, the cited line and the quote must belong to the same SAME range of a file in this part.
+The cross part shows and checks maps only for its own files and keeps the summary and deleted lines.
 In a moved file, SAME needs at least three consecutive lines, two with at least 12 characters after trimming outer whitespace.
