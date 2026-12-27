@@ -105,6 +105,17 @@ export const Route = Removal.extend({
   ).optional().describe(
     "Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it; every other request to / is proxied unchanged. Needs the helper this version emits",
   ),
+  basicAuth: z.object({
+    username: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/),
+    hashFile: z.string().regex(
+      /^\/etc\/caddy\/auth\/[a-zA-Z0-9_-]{1,64}\.hash$/,
+    ),
+  }).strict().optional().describe(
+    "Optional login for one user: username, and hashFile, the path of a root-owned bcrypt hash file on the proxy (never the hash itself). Off-allowlist clients still get 403 without a login prompt. Needs the helper this version emits",
+  ),
+  streamResponses: z.boolean().optional().describe(
+    "Optional. true sends every part of every response at once (flush_interval -1); Caddy already does this for event streams and responses without a length. Needs the helper this version emits",
+  ),
 }).refine(
   (route) =>
     route.upstreamScheme === "https"
@@ -248,15 +259,24 @@ export function expectedRoute(route: z.infer<typeof Route>): string {
       : address;
     return canonical + "/" + Number(prefix);
   });
-  const proxy = route.upstreamScheme === "https"
-    ? [
-      "        reverse_proxy https://" + route.upstream + " {",
-      "            transport http {",
-      "                tls_trust_pool file " + route.upstreamCaFile,
-      "            }",
-      "        }",
-    ]
-    : ["        reverse_proxy " + route.upstream];
+  const https = route.upstreamScheme === "https";
+  const login = route.basicAuth;
+  const options = [
+    ...(https
+      ? [
+        "            transport http {",
+        "                tls_trust_pool file " + route.upstreamCaFile,
+        "            }",
+      ]
+      : []),
+    ...(login ? ["            header_up -Authorization"] : []),
+    ...(route.streamResponses ? ["            flush_interval -1"] : []),
+  ];
+  const target = "        reverse_proxy " + (https ? "https://" : "") +
+    route.upstream;
+  const proxy = options.length
+    ? [target + " {", ...options, "        }"]
+    : [target];
   // Caddy orders redir before respond, so the redirect repeats the allowlist.
   const redirect = route.rootRedirect === undefined ? [] : [
     "        @root_" + route.name + " {",
@@ -268,14 +288,28 @@ export function expectedRoute(route: z.infer<typeof Route>): string {
     "        }",
     "        redir @root_" + route.name + " " + route.rootRedirect + " 302",
   ];
+  const deny = "        respond @outside_" + route.name + ' "Forbidden" 403';
+  // A route block keeps this order: 403 first, then login, then the rest.
+  const handlers = login
+    ? [
+      "        route {",
+      ...[
+        deny,
+        "        basic_auth {",
+        "            " + login.username + " {file." + login.hashFile + "}",
+        "        }",
+        ...redirect,
+        ...proxy,
+      ].map((line) => "    " + line),
+      "        }",
+    ]
+    : [deny, ...redirect, ...proxy];
   return [
     "    # BEGIN swamp-caddy " + route.name,
     "    @swamp_" + route.name + " host " + route.hostname,
     "    handle @swamp_" + route.name + " {",
     "        @outside_" + route.name + " not remote_ip " + networks.join(" "),
-    "        respond @outside_" + route.name + ' "Forbidden" 403',
-    ...redirect,
-    ...proxy,
+    ...handlers,
     "    }",
     "    # END swamp-caddy " + route.name,
     "",
@@ -288,12 +322,14 @@ export const helperSource =
   driver + helperMain;
 
 /**
- * Digest of the 2026.10.15.1 helper. A payload without rootRedirect is one
- * that helper renders byte-identically, so it stays accepted until the next
- * release; a payload with rootRedirect needs the helper this version emits.
+ * Digest of the 2026.12.08.1 helper. It renders a payload without the keys
+ * below byte-identically, so it stays accepted until the next release.
  */
 export const PREVIOUS_HELPER_SHA256 =
-  "4cc685480a65c397be89fb9f2519eeedb1beee4476d593639234859ac45a79d7";
+  "926ae74976f535e21c315e145f70743429014f3dbfce9cc217383b874ebea8c1";
+
+/** Route keys that only the helper this version emits can execute. */
+const NEW_HELPER_KEYS = ["basicAuth", "streamResponses"];
 
 /** Hex SHA-256 of the helper the host must carry. */
 export async function helperDigest(): Promise<string> {
@@ -307,13 +343,13 @@ export async function helperDigest(): Promise<string> {
 /**
  * Helper digests that may run this payload. The first entry is always the
  * helper this version emits. The previous helper is accepted only for
- * payloads it can execute with the same result: no rootRedirect key.
+ * payloads it can execute with the same result: none of the NEW_HELPER_KEYS.
  */
 export async function acceptedDigests(
   payload: Record<string, unknown>,
 ): Promise<string[]> {
   const current = await helperDigest();
-  return Object.hasOwn(payload, "rootRedirect")
+  return NEW_HELPER_KEYS.some((key) => Object.hasOwn(payload, key))
     ? [current]
     : [current, PREVIOUS_HELPER_SHA256];
 }
@@ -441,10 +477,13 @@ async function execute(
   if (!invocation.ok || invocation.resources.length !== 1) {
     throw new Error(
       "Swamp transport operation failed; inspect the SSH model method report. Raw diagnostics withheld." +
-        (route?.rootRedirect === undefined
-          ? ""
-          : " A rootRedirect needs the helper this version emits (sha256 " +
-            await helperDigest() + "); install it before retrying."),
+        (NEW_HELPER_KEYS.some((key) => Object.hasOwn(payload, key))
+          ? " basicAuth and streamResponses need the helper this version emits (sha256 " +
+            await helperDigest() + "); install it before retrying."
+          : "") +
+        (route?.basicAuth
+          ? " basicAuth also needs its hashFile on the proxy: root-owned, group caddy, mode 0640, one bcrypt hash."
+          : ""),
     );
   }
   const checked = ChildResource.safeParse(invocation.resources[0]);
@@ -514,7 +553,7 @@ async function execute(
 /** Own Caddy extension: preserves the existing service, wildcard TLS and other routes. */
 export const model = {
   type: "@jpisgeek/caddy",
-  version: "2026.12.08.1",
+  version: "2026.12.27.1",
   globalArguments: Global,
   upgrades: [
     {
@@ -562,6 +601,16 @@ export const model = {
         "run on the 2026.10.15.1 helper; a rootRedirect needs the newly " +
         "emitted helper. Global arguments and existing route blocks are unchanged. " +
         "Before a downgrade, apply every route without rootRedirect first.",
+      upgradeAttributes: (old: Record<string, unknown>) => ({ ...old }),
+    },
+    {
+      toVersion: "2026.12.27.1",
+      description:
+        "Add optional basicAuth and streamResponses to plan and apply. Routes " +
+        "without them still run on the 2026.12.08.1 helper; the 2026.10.15.1 " +
+        "helper is no longer accepted. Global arguments and existing route " +
+        "blocks are unchanged. Before a downgrade, remove every route that " +
+        "uses basicAuth, and apply the others without streamResponses.",
       upgradeAttributes: (old: Record<string, unknown>) => ({ ...old }),
     },
   ],

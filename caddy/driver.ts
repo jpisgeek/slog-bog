@@ -62,7 +62,7 @@ def bounded_process(argv,input=None,timeout=45,limit=16384):
 
 /** Remote Caddyfile transaction, executed by the existing Swamp SSH model. */
 export const driver = hostSafety + String.raw`
-import os,sys,json,re,hashlib,pathlib,tempfile,subprocess,fcntl,shutil,uuid,ipaddress
+import os,sys,json,re,hashlib,pathlib,tempfile,subprocess,fcntl,shutil,uuid,ipaddress,grp
 
 def digest(value): return hashlib.sha256(value).hexdigest()
 def file_identity(meta):
@@ -105,6 +105,41 @@ def root_redirect(value):
         raise RuntimeError('Root redirect must be one local absolute path without dot segments, query, placeholder or scheme')
     return value
 
+# Password hashes live only in files here; a route names one file, never a hash.
+LOGIN_DIR='/etc/caddy/auth'
+
+class LoginError(RuntimeError):
+    """Fixed text only: never file content, so the entry point may report it."""
+
+def basic_auth(value):
+    # Optional means absent: an explicit null is refused, never read as "no login".
+    if not isinstance(value,dict) or set(value)!={'username','hashFile'} or not all(isinstance(v,str) for v in value.values()):
+        raise LoginError('Basic login needs exactly a username and a hashFile')
+    if not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]{0,31}',value['username']): raise LoginError('Basic login username is not supported')
+    if not re.fullmatch(re.escape(LOGIN_DIR)+r'/[a-zA-Z0-9_-]{1,64}\.hash',value['hashFile']):
+        raise LoginError('Login hash file must be one .hash file directly under '+LOGIN_DIR)
+    return (value['username'],value['hashFile'])
+
+def caddy_group():
+    try: return grp.getgrnam('caddy').gr_gid
+    except KeyError: raise LoginError('Login hash file needs the caddy group on this host') from None
+
+def validate_hash_file(value):
+    # Caddy itself accepts plaintext that happens to be base64 and any string
+    # that starts with a dollar sign, so the exact bcrypt shape is checked here.
+    try:
+        protected_path(value,owner=os.geteuid())
+        fd=os.open(value,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as source:
+            meta=os.fstat(source.fileno());data=source.read(129)
+    except (OSError,RuntimeError):
+        raise LoginError('Login hash file must exist as a regular file without symlinks, writable only by root in every parent') from None
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.geteuid() or meta.st_gid!=caddy_group()
+            or stat.S_IMODE(meta.st_mode) not in (0o640,0o440)):
+        raise LoginError('Login hash file must be owned by root, group caddy, mode 0640')
+    if not re.fullmatch(rb'\$2[aby]\$1[0-6]\$[./A-Za-z0-9]{53}\n?',data):
+        raise LoginError('Login hash file must hold exactly one bcrypt hash of cost 10 to 16; content withheld')
+
 def render_redirect(name,networks,target):
     # Caddy sorts redir before respond inside a handle, so the allowlist is
     # repeated here: an excluded client never receives the redirect and still
@@ -115,15 +150,23 @@ def render_redirect(name,networks,target):
         '            remote_ip '+' '.join(networks),'        }',
         '        redir @root_'+name+' '+target+' 302']
 
-def render_block(name,host,upstream,networks,scheme='http',ca=None,redirect=None):
-    proxy=['        reverse_proxy '+upstream]
-    if scheme=='https':
-        proxy=['        reverse_proxy https://'+upstream+' {',
-            '            transport http {','                tls_trust_pool file '+ca,
-            '            }','        }']
+def render_block(name,host,upstream,networks,scheme='http',ca=None,redirect=None,login=None,stream=False):
+    options=[]
+    if scheme=='https': options+=['            transport http {','                tls_trust_pool file '+ca,'            }']
+    if login is not None: options+=['            header_up -Authorization']
+    if stream: options+=['            flush_interval -1']
+    proxy=['        reverse_proxy '+('https://' if scheme=='https' else '')+upstream+(' {' if options else '')]+options+(['        }'] if options else [])
+    deny=['        respond @outside_'+name+' "Forbidden" 403']
+    rest=(render_redirect(name,networks,redirect) if redirect is not None else [])+proxy
+    if login is not None:
+        # Caddy would sort redir and basic_auth before respond. A route keeps
+        # this written order: 403 off the allowlist, then login, then the rest.
+        # The file placeholder is resolved by Caddy when it loads the config.
+        auth=['        basic_auth {','            '+login[0]+' {file.'+login[1]+'}','        }']
+        rest=['        route {']+['    '+line for line in deny+auth+rest]+['        }'];deny=[]
     return '\n'.join(['    # BEGIN swamp-caddy '+name,'    @swamp_'+name+' host '+host,'    handle @swamp_'+name+' {',
         '        @outside_'+name+' not remote_ip '+' '.join(networks),
-        '        respond @outside_'+name+' "Forbidden" 403']+(render_redirect(name,networks,redirect) if redirect is not None else [])+proxy+['    }','    # END swamp-caddy '+name])+'\n'
+        ]+deny+rest+['    }','    # END swamp-caddy '+name])+'\n'
 
 def managed_blocks(text):
     # Only complete, canonical blocks immediately following a plain wildcard
@@ -140,25 +183,29 @@ def managed_blocks(text):
             else:
                 if opened is None or opened[0]!=name: raise RuntimeError('Malformed managed markers')
                 start=opened[1];stop=offset+len(line);body=text[start:stop];parts=body.splitlines()
-                match=re.fullmatch(r'    @swamp_'+re.escape(name)+r' host ([a-z0-9.-]+)',parts[1]) if len(parts) in (8,12,16,20) else None
+                match=re.fullmatch(r'    @swamp_'+re.escape(name)+r' host ([a-z0-9.-]+)',parts[1]) if len(parts)>=8 else None
                 if not match: raise RuntimeError('Malformed managed markers or block')
                 host=match[1]
                 networks=parts[3].removeprefix('        @outside_'+name+' not remote_ip ').split(' ')
                 try:
                     networks=client_networks(networks)
                 except (ValueError,RuntimeError): raise RuntimeError('Malformed managed markers or networks')
-                at=5;redirect=None
-                if len(parts) in (16,20):
-                    target=re.fullmatch(r'        redir @root_'+re.escape(name)+r' (\S+) 302',parts[12])
-                    if not target: raise RuntimeError('Malformed managed markers or redirect')
-                    try: redirect=root_redirect(target[1])
-                    except RuntimeError: raise RuntimeError('Malformed managed markers or redirect') from None
-                    at=13
-                proxy=re.fullmatch(r'        reverse_proxy (https://)?((?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5})( \{)?',parts[at])
+                # Read each optional value by its line shape; only the exact
+                # re-render below decides whether the block is canonical.
+                found=lambda pattern: re.search(r'^ +'+pattern+r'$',body,re.M)
+                target=found(r'redir @root_'+re.escape(name)+r' (\S+) 302')
+                user=found(r'(\S+) \{file\.(\S+)\}')
+                try:
+                    redirect=root_redirect(target[1]) if target else None
+                    login=basic_auth({'username':user[1],'hashFile':user[2]}) if user else None
+                except RuntimeError: raise RuntimeError('Malformed managed markers or route options') from None
+                proxy=found(r'reverse_proxy (https://)?((?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5})(?: \{)?')
                 if not proxy: raise RuntimeError('Malformed managed markers or proxy')
                 scheme='https' if proxy[1] else 'http'
-                ca=parts[at+2].removeprefix('                tls_trust_pool file ') if scheme=='https' and len(parts) in (12,20) else None
-                if body!=render_block(name,host,proxy[2],networks,scheme,ca,redirect): raise RuntimeError('Malformed managed markers or block')
+                ca=found(r'tls_trust_pool file (\S+)')
+                if scheme=='https' and not ca: raise RuntimeError('Malformed managed markers or proxy')
+                stream=found(r'flush_interval -1') is not None
+                if body!=render_block(name,host,proxy[2],networks,scheme,ca[1] if ca else None,redirect,login,stream): raise RuntimeError('Malformed managed markers or block')
                 anchors=list(re.finditer(r'^\*\.([a-z0-9.-]+)\s*\{[ \t]*\n',text[:start],re.M))
                 if not anchors: raise RuntimeError('Managed markers outside wildcard header')
                 anchor=anchors[-1];prefix=text[anchor.end():start]
@@ -176,7 +223,7 @@ def host_scan_text(text):
     # host reference, so it is masked before the collision scan. Every other
     # byte, including all text outside verified blocks, is still scanned.
     for start,stop,_,_ in sorted(managed_blocks(text).values(),reverse=True):
-        body=re.sub(r'^(        redir @root_[a-z][a-z0-9_]{0,31} )\S+( 302)$',lambda m:m[1]+'/'+m[2],text[start:stop],flags=re.M)
+        body=re.sub(r'^( +redir @root_[a-z][a-z0-9_]{0,31} )\S+( 302)$',lambda m:m[1]+'/'+m[2],text[start:stop],flags=re.M)
         text=text[:start]+body+text[stop:]
     return text
 
@@ -249,11 +296,15 @@ def transaction(p):
             elif ca is not None: raise RuntimeError('HTTP upstream must not specify a CA file')
             networks=client_networks(p.get('allowedCidrs'))
             redirect=root_redirect(p['rootRedirect']) if 'rootRedirect' in p else None
+            login=basic_auth(p['basicAuth']) if 'basicAuth' in p else None
+            if login is not None: validate_hash_file(login[1])
+            stream=p.get('streamResponses',False)
+            if not isinstance(stream,bool): raise RuntimeError('streamResponses must be true or false')
             if re.search(r'(?<![a-zA-Z0-9_.-])'+re.escape(host)+r'\.?(?![a-zA-Z0-9_.-])',host_scan_text(text),re.I): raise RuntimeError('Host already occurs outside this managed route')
             anchor=re.compile(r'^\*\.'+re.escape(zone)+r'\s*\{[ \t]*$',re.M)
             matches=list(anchor.finditer(text))
             if len(matches)!=1: raise RuntimeError('Expected exactly one plain wildcard site header; inspect layout before adapting')
-            block=render_block(name,host,upstream,networks,scheme,ca,redirect)
+            block=render_block(name,host,upstream,networks,scheme,ca,redirect,login,stream)
             insert=matches[0].end()+1
             if text[matches[0].end():insert]!='\n': raise RuntimeError('Wildcard header needs a newline')
             candidate=(text[:insert]+block+text[insert:]).encode()

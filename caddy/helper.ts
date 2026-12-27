@@ -15,7 +15,7 @@ export const helperMain = String.raw`
 # ---- swamp-caddy: root-owned helper entry ----
 ENVFILE='/etc/caddy/caddy.env'
 FIXED={'configPath':'/etc/caddy/Caddyfile','caddyBinary':'/usr/bin/caddy','systemctlBinary':'/usr/bin/systemctl'}
-ALLOWED={'action','requestId','name','hostname','wildcardDomain','upstream','upstreamScheme','upstreamCaFile','allowedCidrs','rootRedirect','expectedSha256'}|set(FIXED)
+ALLOWED={'action','requestId','name','hostname','wildcardDomain','upstream','upstreamScheme','upstreamCaFile','allowedCidrs','rootRedirect','basicAuth','streamResponses','expectedSha256'}|set(FIXED)
 
 def _load_env(path):
     try:
@@ -66,6 +66,8 @@ def main():
         _load_env(ENVFILE)
         if p.get('upstreamCaFile') is not None: protected_path(p['upstreamCaFile'])
         result=transaction(p)
+    except LoginError as error:
+        print(json.dumps({'error':str(error)})); return 1
     except Exception:
         print(json.dumps({'error':'Caddy operation refused or failed; inspect protected host state before retrying'})); return 1
     print(json.dumps(result)); return 0

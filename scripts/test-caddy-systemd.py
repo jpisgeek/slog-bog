@@ -5,6 +5,7 @@ Creates and removes fixed-path test resources; never run on a real proxy.
 No provider credentials, production service, or Swamp platform is used.
 """
 import base64
+import grp
 from contextlib import closing
 import hashlib
 import http.client
@@ -55,11 +56,14 @@ def main():
                            check=True, stdout=subprocess.PIPE, timeout=20)
     if set(state.stdout.splitlines()) != {b"LoadState=not-found", b"ActiveState=inactive"}:
         raise RuntimeError("Refusing preexisting or indeterminate Caddy unit state")
+    if any(entry.gr_name == "caddy" for entry in grp.getgrall()):
+        raise RuntimeError("Refusing preexisting caddy group")
     for port in (12019, 18443, 18444):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", port))
 
     backend = None
+    group_added = False
     root.mkdir(mode=0o700)
     try:
         config.mkdir(mode=0o755)
@@ -87,6 +91,8 @@ def main():
                     self.wfile.write(body)
 
             def do_GET(self):
+                if self.headers.get("Authorization") is not None:
+                    return self.reply(b"fixture-authorization-seen")
                 # Distinct bodies prove which requests reached the upstream unchanged.
                 self.reply(b"fixture-upgrade-seen" if self.headers.get("Upgrade") == "websocket"
                            else b"fixture-backend-ok")
@@ -168,6 +174,7 @@ def main():
                         received = response.read(4096)
                         if (response.status == status
                                 and (location is None or response.getheader("Location") == location)
+                                and (response.getheader("WWW-Authenticate") is not None) == (status == 401)
                                 and (body is None or received == body)):
                             return
                 except (OSError, http.client.HTTPException):
@@ -238,6 +245,45 @@ def main():
         run("apply", route())
         assert caddyfile.read_bytes() == good
         expect("GET", "/", html, 200, body=b"fixture-backend-ok")
+        # basicAuth under real Caddy: 403 first, then login, then the redirect.
+        command("groupadd", "--system", "caddy")
+        group_added = True
+        gid = grp.getgrnam("caddy").gr_gid
+        auth = config / "auth"
+        auth.mkdir(mode=0o750)
+        os.chown(auth, 0, gid)
+        password = uuid.uuid4().hex
+        hashed = subprocess.run([str(installed), "hash-password"], input=password.encode() + b"\n",
+                                check=True, capture_output=True, timeout=30).stdout
+        hash_file = auth / "notes.hash"
+
+        def write_hash(content, mode=0o640):
+            hash_file.write_bytes(content)
+            os.chown(hash_file, 0, gid)
+            hash_file.chmod(mode)
+
+        login = dict(basicAuth={"username": "owner", "hashFile": str(hash_file)},
+                     rootRedirect="/dashboard", streamResponses=True)
+        for content, mode in ((b"", 0o640), (password.encode(), 0o640), (hashed, 0o644)):
+            write_hash(content, mode)
+            refused = run("apply", dict(route(), **login), fail=True)
+            assert refused["error"].startswith("Login hash file") and password not in refused["error"]
+            assert caddyfile.read_bytes() == good
+        write_hash(hashed)
+        assert hashed.strip().decode() not in run("apply", dict(route(), **login))["route"]
+        assert hashed.strip() not in caddyfile.read_bytes()
+        known_user = {"Authorization": "Basic " + base64.b64encode(("owner:" + password).encode()).decode()}
+        wrong_user = {"Authorization": "Basic " + base64.b64encode(b"owner:wrong").decode()}
+        for headers in ({}, html, upgrade, wrong_user):
+            expect("GET", "/", headers, 401)
+        expect("GET", "/", dict(html, **known_user), 302, location="/dashboard")
+        expect("GET", "/dashboard", known_user, 200, body=b"fixture-backend-ok")
+        expect("GET", "/", dict(upgrade, **known_user), 200, body=b"fixture-upgrade-seen")
+        run("apply", dict(route(), **dict(login, allowedCidrs=["192.0.2.0/24"])))
+        for headers in ({}, html, known_user, dict(upgrade, **known_user)):
+            expect("GET", "/", headers, 403, body=b"Forbidden")
+        run("apply", route())
+        assert caddyfile.read_bytes() == good
         bad_trust = route()
         bad_trust["upstreamCaFile"] = "/etc/caddy/trust/unrelated.pem"
         run("apply", bad_trust)
@@ -261,7 +307,7 @@ def main():
         command("systemctl", "stop", "caddy")
         assert run("inspect")["serviceActive"] is False
         print("PASS: real Caddy/systemd plan, verified upstream TLS, wrong-CA rejection, "
-              "CIDR deny/allow and address-family isolation, root redirect allow/deny/pass-through, apply/idempotency, reload rollback, strict helper input, "
+              "CIDR deny/allow and address-family isolation, root redirect allow/deny/pass-through, basic login order and refusals, apply/idempotency, reload rollback, strict helper input, "
               "removal/idempotency and inactive inspection")
     finally:
         if unit.exists():
@@ -274,6 +320,8 @@ def main():
         installed.unlink(missing_ok=True)
         installed_helper.unlink(missing_ok=True)
         shutil.rmtree(config, ignore_errors=True)
+        if group_added:
+            command("groupdel", "caddy")
         shutil.rmtree(root, ignore_errors=True)
 
 

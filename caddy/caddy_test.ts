@@ -332,6 +332,106 @@ class Transactions(unittest.TestCase):
         self.assertEqual(sorted((n,len(text[a:b].splitlines())) for n,(a,b,_,_) in blocks.items()),[('notes',8),('tls_site',12)])
         self.p.update(action='apply',allowedCidrs=['192.0.2.0/24','2001:db8::/64'],expectedSha256=digest(text.encode()))
         r=transaction(self.p);self.assertFalse(r['changed']);self.assertEqual(self.path.read_text(),text)
+    def login_fixture(self,content=None):
+        # The disposable directory stands in for /etc/caddy/auth and this
+        # user's own group for the caddy group. The hash is synthetic.
+        folder=self.root/'auth';folder.mkdir(mode=0o750,exist_ok=True)
+        path=folder/'notes.hash';path.unlink(missing_ok=True)
+        path.write_bytes(('$2a$14$'+'x'*53+'\n').encode() if content is None else content)
+        os.chown(path,-1,os.getegid());path.chmod(0o640)
+        patcher=patch.dict(globals(),LOGIN_DIR=str(folder),caddy_group=os.getegid);patcher.start();self.addCleanup(patcher.stop)
+        return path
+    def login_block(self,path,redirect='',options=''):
+        return ('    # BEGIN swamp-caddy notes\n    @swamp_notes host notes.example.com\n    handle @swamp_notes {\n'
+            '        @outside_notes not remote_ip 192.0.2.0/24\n        route {\n'
+            '            respond @outside_notes "Forbidden" 403\n'
+            '            basic_auth {\n                owner {file.'+str(path)+'}\n            }\n'+redirect+
+            '            reverse_proxy 192.0.2.20:8000 {\n                header_up -Authorization\n'+options+
+            '            }\n        }\n    }\n    # END swamp-caddy notes\n')
+    def test_login_exact_block_and_round_trip(self):
+        path=self.login_fixture();self.p.update(action='apply',basicAuth={'username':'owner','hashFile':str(path)})
+        r=transaction(self.p);self.assertEqual(r['route'],self.login_block(path))
+        self.assertNotIn('xxxx',json.dumps(r));self.assertNotIn(b'xxxx',self.path.read_bytes())
+        self.assertEqual(self.path.read_bytes().replace(r['route'].encode(),b''),self.original)
+        self.p['expectedSha256']=r['afterSha256'];self.assertFalse(transaction(self.p)['changed'])
+        # With a redirect the login still comes first, and streaming is added.
+        self.p.update(rootRedirect='/dashboard',streamResponses=True);r=transaction(self.p)
+        redirect=''.join('    '+line+'\n' for line in render_redirect('notes',['192.0.2.0/24'],'/dashboard'))
+        self.assertEqual(r['route'],self.login_block(path,redirect,'                flush_interval -1\n'))
+        self.p['expectedSha256']=r['afterSha256'];self.assertFalse(transaction(self.p)['changed'])
+        p={k:self.p[k] for k in ['requestId','configPath','caddyBinary','systemctlBinary','name','hostname','wildcardDomain','expectedSha256']}
+        transaction(dict(p,action='remove'));self.assertEqual(self.path.read_bytes(),self.original)
+    def test_every_option_combination_reparses(self):
+        path=self.login_fixture();login=('owner',str(path))
+        for scheme,ca in [('http',None),('https','/etc/caddy/trust/example-root-ca.pem')]:
+            for redirect in [None,'/notes.example.com']:
+                for auth in [None,login]:
+                    for stream in [False,True]:
+                        block=render_block('other','other.example.com','192.0.2.20:8000',['192.0.2.0/24'],scheme,ca,redirect,auth,stream)
+                        text='*.example.com {\n'+block+'}\n'
+                        self.assertEqual(managed_blocks(text).keys(),{'other'})
+                        self.assertNotIn('notes.example.com',host_scan_text(text))
+    def test_login_refuses_bad_files_without_printing_them(self):
+        good=b'$2a$14$'+b'x'*53
+        def refused(pattern):
+            for action in ['plan','apply']:
+                with self.assertRaisesRegex(LoginError,pattern) as caught: transaction(self.p)
+                self.assertNotIn('xxx',str(caught.exception));self.assertNotIn('SENTINEL',str(caught.exception))
+                self.p['action']=action
+            self.assertEqual(self.path.read_bytes(),self.original)
+        path=self.login_fixture();self.p['basicAuth']={'username':'owner','hashFile':str(path)}
+        for content in [b'',b'\n',b'SENTINEL',b'cGFzc3dvcmQ=',b'$SENTINEL',good[:-1],good+b'x',good+b'\n\n',good+b' ',b' '+good,
+                        good+b'\n'+good,b'owner '+good,b'{env.SENTINEL}',good.replace(b'$14$',b'$04$'),good.replace(b'$14$',b'$31$'),
+                        b'$argon2id$v=19$m=47104,t=1,p=1$SENTINEL$SENTINEL',good+b'\r\n',b'\xff'*60,good*3]:
+            self.login_fixture(content);refused('exactly one bcrypt hash')
+        for content in [good,good+b'\n',b'$2y$10$'+b'x'*53,b'$2b$16$'+b'x'*53]:
+            self.login_fixture(content);self.assertTrue(transaction(dict(self.p,action='plan'))['validated'])
+        for mode in [0o644,0o660,0o600,0o400,0o641,0o750]:
+            path.chmod(mode);refused('must be owned|must exist')
+        path.chmod(0o640)
+        with patch.dict(globals(),caddy_group=lambda:os.getegid()+1): refused('group caddy')
+        path.parent.chmod(0o770);refused('must exist');path.parent.chmod(0o750)
+        real=path.with_name('real.hash');path.rename(real);refused('must exist')
+        path.symlink_to(real);refused('must exist');path.unlink()
+        path.mkdir();refused('must exist');path.rmdir()
+        os.mkfifo(path,0o640);refused('must exist');path.unlink()
+        moved=self.root/'elsewhere';path.parent.rename(moved);real=moved/'real.hash';real.rename(moved/'notes.hash')
+        path.parent.symlink_to(moved,target_is_directory=True);refused('must exist')
+    def test_login_refuses_bad_fields(self):
+        path=self.login_fixture();good={'username':'owner','hashFile':str(path)};folder=str(path.parent)
+        for value in [None,'',[],{},True,{'username':'owner'},{'hashFile':str(path)},dict(good,password='SENTINEL'),
+                      dict(good,username=''),dict(good,username='a b'),dict(good,username='a\n'),dict(good,username='{env.X}'),dict(good,username='a:b'),
+                      dict(good,username='notes.example.com'),dict(good,username='x'*33),dict(good,username=1),dict(good,hashFile=None),
+                      *[dict(good,hashFile=v) for v in ['notes.hash','/etc/passwd',folder+'/../auth/notes.hash',folder+'/sub/notes.hash',folder+'//notes.hash',
+                        folder+'/notes.txt',folder+'/.hash',folder+'/notes.hash\n',folder+'/a b.hash',folder+'/a}.hash',folder+'x/notes.hash','$2a$14$'+'x'*53]]]:
+            with self.assertRaises(LoginError) as caught: transaction(dict(self.p,basicAuth=value))
+            self.assertNotIn('SENTINEL',str(caught.exception));self.assertNotIn('xxx',str(caught.exception))
+        for value in [None,0,1,'true',[],{}]:
+            with self.assertRaisesRegex(RuntimeError,'true or false'): transaction(dict(self.p,streamResponses=value))
+        self.assertEqual(self.path.read_bytes(),self.original)
+        with patch.object(grp,'getgrnam',side_effect=KeyError('caddy')):
+            with self.assertRaisesRegex(LoginError,'caddy group'): self.real_caddy_group()
+    real_caddy_group=staticmethod(caddy_group)
+    def test_login_tampered_block_is_not_owned(self):
+        path=self.login_fixture();self.p.update(action='apply',streamResponses=True,rootRedirect='/dashboard',basicAuth={'username':'owner','hashFile':str(path)})
+        transaction(self.p);installed=self.path.read_bytes()
+        auth=b'            basic_auth {\n                owner {file.'+str(path).encode()+b'}\n            }\n'
+        for old,new in [(auth,b''),(b'                owner {file.',b'                guest x\n                owner {file.'),
+                        (b'                header_up -Authorization\n',b''),(b'flush_interval -1',b'flush_interval 5s'),
+                        (b'basic_auth {',b'basic_auth /x {'),(b'        route {\n',b'        handle {\n'),(b'notes.hash}',b'../x.hash}'),
+                        (b'            respond @outside_notes "Forbidden" 403\n',b'')]:
+            tampered=installed.replace(old,new);self.assertNotEqual(tampered,installed)
+            self.path.write_bytes(tampered);self.p['expectedSha256']=digest(tampered)
+            with self.assertRaisesRegex(RuntimeError,'Malformed managed markers'):transaction(self.p)
+            self.assertEqual(self.path.read_bytes(),tampered)
+    def test_streaming_alone_and_explicit_false(self):
+        self.p['action']='apply';r=transaction(self.p);plain=self.path.read_bytes()
+        self.p.update(streamResponses=False,expectedSha256=digest(plain));self.assertFalse(transaction(self.p)['changed'])
+        self.p['streamResponses']=True;r=transaction(self.p)
+        self.assertEqual(r['route'].encode(),plain[plain.index(b'    # BEGIN'):plain.index(b'    # END')].replace(
+            b'reverse_proxy 192.0.2.20:8000\n',b'reverse_proxy 192.0.2.20:8000 {\n            flush_interval -1\n        }\n')+b'    # END swamp-caddy notes\n')
+        self.p['expectedSha256']=r['afterSha256'];self.assertFalse(transaction(self.p)['changed'])
+        del self.p['streamResponses'];transaction(self.p);self.assertEqual(self.path.read_bytes(),plain)
 OLD_RENDER_BLOCK=r'''
 def render_block(name,host,upstream,networks,scheme='http',ca=None):
     proxy=['        reverse_proxy '+upstream]
@@ -396,7 +496,7 @@ Deno.test("the wrapper never elevates itself and pins the helper digest", () => 
   }
 });
 
-Deno.test("the previous helper is accepted only for payloads without rootRedirect", async () => {
+Deno.test("the previous helper is accepted only for payloads without the new keys", async () => {
   const current = await helperDigest();
   assertEquals(current === PREVIOUS_HELPER_SHA256, false);
   assertEquals(await acceptedDigests({ action: "inspect" }), [
@@ -407,10 +507,22 @@ Deno.test("the previous helper is accepted only for payloads without rootRedirec
     current,
     PREVIOUS_HELPER_SHA256,
   ]);
+  // The 2026.12.08.1 helper knows rootRedirect.
   assertEquals(
     await acceptedDigests({ action: "apply", rootRedirect: "/dashboard" }),
-    [current],
+    [current, PREVIOUS_HELPER_SHA256],
   );
+  for (
+    const added of [
+      { basicAuth: {} },
+      { streamResponses: true },
+      { streamResponses: false },
+    ]
+  ) {
+    assertEquals(await acceptedDigests({ action: "apply", ...added }), [
+      current,
+    ]);
+  }
   // Run the real wrapper against local fake helpers: the digest check runs
   // before sudo, so a refused helper never reaches the privileged step.
   const root = await Deno.makeTempDir({
@@ -507,6 +619,168 @@ print(json.dumps([render_block(r['name'],r['hostname'],r['upstream'],client_netw
   const previous: string[] = JSON.parse(new TextDecoder().decode(out.stdout));
   assertEquals(previous.length, 2);
   assertEquals(parsed.map((route) => expectedRoute(route)), previous);
+});
+
+Deno.test("routes without the new keys render exactly as the 2026.12.08.1 helper", async () => {
+  const old = String.raw`
+def old_render_block(name,host,upstream,networks,scheme='http',ca=None,redirect=None):
+    proxy=['        reverse_proxy '+upstream]
+    if scheme=='https':
+        proxy=['        reverse_proxy https://'+upstream+' {',
+            '            transport http {','                tls_trust_pool file '+ca,
+            '            }','        }']
+    return '\n'.join(['    # BEGIN swamp-caddy '+name,'    @swamp_'+name+' host '+host,'    handle @swamp_'+name+' {',
+        '        @outside_'+name+' not remote_ip '+' '.join(networks),
+        '        respond @outside_'+name+' "Forbidden" 403']+(render_redirect(name,networks,redirect) if redirect is not None else [])+proxy+['    }','    # END swamp-caddy '+name])+'\n'
+print(json.dumps([[render(r['name'],r['hostname'],r['upstream'],client_networks(r['allowedCidrs']),r['upstreamScheme'],r.get('upstreamCaFile'),r.get('rootRedirect'))
+    for r in json.loads(sys.argv[1])] for render in (old_render_block,render_block)]))
+`;
+  const base = {
+    name: "notes",
+    hostname: "notes.example.com",
+    wildcardDomain: "example.com",
+    upstream: "192.0.2.20:8000",
+    allowedCidrs: ["192.0.2.0/24", "2001:0DB8::/64"],
+    expectedSha256: "a".repeat(64),
+  };
+  const http = { ...base, upstreamScheme: "http" };
+  const https = {
+    ...base,
+    upstreamCaFile: "/etc/caddy/trust/example-root-ca.pem",
+  };
+  const routes = [http, https].flatMap((route) => [
+    Route.parse(route),
+    Route.parse({ ...route, rootRedirect: "/dashboard" }),
+  ]);
+  const out = await new Deno.Command("python3", {
+    args: ["-c", driver + old, JSON.stringify(routes)],
+    stdout: "piped",
+  }).output();
+  const [previous, current] = JSON.parse(new TextDecoder().decode(out.stdout));
+  assertEquals(previous.length, 4);
+  assertEquals(current, previous);
+  assertEquals(routes.map((route) => expectedRoute(route)), previous);
+  for (const route of routes) {
+    assertEquals(Object.hasOwn(route, "basicAuth"), false);
+    assertEquals(Object.hasOwn(route, "streamResponses"), false);
+  }
+});
+
+Deno.test("basicAuth and streamResponses are closed and render the same block as the helper", async () => {
+  const base = {
+    name: "notes",
+    hostname: "notes.example.com",
+    wildcardDomain: "example.com",
+    upstream: "192.0.2.20:8000",
+    allowedCidrs: ["192.0.2.0/24", "2001:db8::/64"],
+    expectedSha256: "a".repeat(64),
+  };
+  const http = { ...base, upstreamScheme: "http" };
+  const https = {
+    ...base,
+    upstreamCaFile: "/etc/caddy/trust/example-root-ca.pem",
+  };
+  const basicAuth = {
+    username: "owner",
+    hashFile: "/etc/caddy/auth/notes.hash",
+  };
+  for (
+    const bad of [
+      null,
+      {},
+      "owner",
+      { username: "owner" },
+      { hashFile: basicAuth.hashFile },
+      { ...basicAuth, password: "x" },
+      { ...basicAuth, username: "a b" },
+      { ...basicAuth, username: "a:b" },
+      { ...basicAuth, username: "{env.X}" },
+      { ...basicAuth, username: "notes.example.com" },
+      { ...basicAuth, username: "" },
+      { ...basicAuth, hashFile: "/etc/caddy/auth/../notes.hash" },
+      { ...basicAuth, hashFile: "/etc/caddy/auth/sub/notes.hash" },
+      { ...basicAuth, hashFile: "/etc/caddy/auth/notes.txt" },
+      { ...basicAuth, hashFile: "/etc/caddy/auth/notes.hash\n" },
+      { ...basicAuth, hashFile: "/etc/passwd" },
+      { ...basicAuth, hashFile: "$2a$14$" + "x".repeat(53) },
+    ]
+  ) {
+    for (const schema of [Route, Route.strip()]) {
+      assertEquals(
+        schema.safeParse({ ...http, basicAuth: bad }).success,
+        false,
+        JSON.stringify(bad),
+      );
+    }
+  }
+  for (const bad of [null, "true", 1]) {
+    assertEquals(
+      Route.safeParse({ ...http, streamResponses: bad }).success,
+      false,
+    );
+  }
+  const routes = [http, https].flatMap((route) =>
+    [undefined, "/dashboard"].flatMap((rootRedirect) =>
+      [undefined, basicAuth].flatMap((login) =>
+        [undefined, false, true].map((streamResponses) =>
+          Route.parse({
+            ...route,
+            ...(rootRedirect ? { rootRedirect } : {}),
+            ...(login ? { basicAuth: login } : {}),
+            ...(streamResponses === undefined ? {} : { streamResponses }),
+          })
+        )
+      )
+    )
+  );
+  const py = String.raw`
+print(json.dumps([render_block(r['name'],r['hostname'],r['upstream'],client_networks(r['allowedCidrs']),r['upstreamScheme'],r.get('upstreamCaFile'),r.get('rootRedirect'),
+    basic_auth(r['basicAuth']) if 'basicAuth' in r else None,r.get('streamResponses',False)) for r in json.loads(sys.argv[1])]))
+`;
+  const out = await new Deno.Command("python3", {
+    args: ["-c", driver + py, JSON.stringify(routes)],
+    stdout: "piped",
+  }).output();
+  const rendered = JSON.parse(new TextDecoder().decode(out.stdout));
+  assertEquals(rendered.length, 24);
+  assertEquals(routes.map((route) => expectedRoute(route)), rendered);
+  assertEquals(
+    expectedRoute(
+      Route.parse({
+        ...http,
+        rootRedirect: "/dashboard",
+        basicAuth,
+        streamResponses: true,
+      }),
+    ),
+    [
+      "    # BEGIN swamp-caddy notes",
+      "    @swamp_notes host notes.example.com",
+      "    handle @swamp_notes {",
+      "        @outside_notes not remote_ip 192.0.2.0/24 2001:db8::/64",
+      "        route {",
+      '            respond @outside_notes "Forbidden" 403',
+      "            basic_auth {",
+      "                owner {file./etc/caddy/auth/notes.hash}",
+      "            }",
+      "            @root_notes {",
+      "                path /",
+      "                method GET",
+      "                header Accept *text/html*",
+      "                not header Upgrade *",
+      "                remote_ip 192.0.2.0/24 2001:db8::/64",
+      "            }",
+      "            redir @root_notes /dashboard 302",
+      "            reverse_proxy 192.0.2.20:8000 {",
+      "                header_up -Authorization",
+      "                flush_interval -1",
+      "            }",
+      "        }",
+      "    }",
+      "    # END swamp-caddy notes",
+      "",
+    ].join("\n"),
+  );
 });
 
 Deno.test("rootRedirect is optional, local-path only, and renders the same block as the helper", async () => {
@@ -1124,6 +1398,8 @@ tree=ast.parse(request['script'])
 node=next(n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='payload' for t in n.targets))
 p=json.loads(ast.literal_eval(node.value.args[0]))
 p.update(configPath=str(path),caddyBinary=str(root/'caddy'),systemctlBinary=str(root/'systemctl'))
+# The protected hash file has its own tests; no file is read here.
+validate_hash_file=lambda path:None
 r=transaction(p)
 if r['backupPath'] is not None: r['backupPath']='/etc/caddy/.swamp-caddy-backups/'+pathlib.Path(r['backupPath']).name
 print(json.dumps(r))
@@ -1317,12 +1593,35 @@ print(json.dumps(r))
       (await Deno.readTextFile(root + "/Caddyfile")).includes("@swamp_notes"),
       false,
     );
+    // The new keys end to end, and an answer without the login is refused.
+    const login = {
+      ...route,
+      basicAuth: { username: "owner", hashFile: "/etc/caddy/auth/notes.hash" },
+      streamResponses: true,
+      expectedSha256: String(stored.at(-1)?.afterSha256),
+    };
+    await model.methods.apply.execute(login, ctx);
+    assertStringIncludes(
+      String(stored.at(-1)?.route),
+      "                owner {file./etc/caddy/auth/notes.hash}\n",
+    );
+    login.expectedSha256 = String(stored.at(-1)?.afterSha256);
+    tamper = {
+      route: expectedRoute(
+        Route.parse({ ...route, expectedSha256: login.expectedSha256 }),
+      ),
+    };
+    await assertRejects(
+      () => model.methods.plan.execute(login, ctx),
+      Error,
+      "contradicts the requested operation",
+    );
   } finally {
     await Deno.remove(root, { recursive: true });
   }
 });
 
-Deno.test("a refused rootRedirect transport names the helper to install", async () => {
+Deno.test("a refused transport for the new keys names the helper to install", async () => {
   const target = {
     definition: {
       id: "00000000-0000-4000-8000-000000000002",
@@ -1355,15 +1654,29 @@ Deno.test("a refused rootRedirect transport names the helper to install", async 
   const plain = await assertRejects(() =>
     model.methods.plan.execute(route, ctx)
   );
-  assertEquals(String(plain).includes("rootRedirect"), false);
-  const redirected = await assertRejects(() =>
-    model.methods.plan.execute({ ...route, rootRedirect: "/dashboard" }, ctx)
+  assertEquals(String(plain).includes("needs"), false);
+  const streamed = await assertRejects(() =>
+    model.methods.plan.execute({ ...route, streamResponses: true }, ctx)
   );
-  assertStringIncludes(String(redirected), await helperDigest());
-  assertEquals(String(redirected).includes("PRIVATE_TEST_SENTINEL"), false);
+  assertStringIncludes(String(streamed), await helperDigest());
+  assertEquals(String(streamed).includes("hashFile"), false);
+  const login = await assertRejects(() =>
+    model.methods.plan.execute({
+      ...route,
+      basicAuth: {
+        username: "owner",
+        hashFile: "/etc/caddy/auth/notes.hash",
+      },
+    }, ctx)
+  );
+  assertStringIncludes(String(login), await helperDigest());
+  assertStringIncludes(String(login), "group caddy, mode 0640");
+  for (const error of [plain, streamed, login]) {
+    assertEquals(String(error).includes("PRIVATE_TEST_SENTINEL"), false);
+  }
 });
 
-Deno.test("the helper entry admits rootRedirect only for plan and apply", async () => {
+Deno.test("the helper entry admits optional route keys only for plan and apply", async () => {
   // Root is simulated and the transaction is replaced, so this checks only
   // the entry's key admission, never a real Caddyfile or sudo.
   const harness = String.raw`
@@ -1372,15 +1685,18 @@ os.geteuid=lambda:0
 _load_env=lambda path:None
 seen=[]
 def transaction(p):
-    seen.append(p);return {'ok':True}
-cases=json.loads(sys.argv[1]);codes=[]
+    seen.append(p)
+    if p['name']=='login_error': raise LoginError('fixed login text')
+    if p['name']=='other_error': raise RuntimeError('PRIVATE_TEST_SENTINEL')
+    return {'ok':True}
+cases=json.loads(sys.argv[1]);codes=[];errors=[]
 for case in cases:
     sys.stdin=io.TextIOWrapper(io.BytesIO(json.dumps(case).encode()))
     out=io.StringIO();real=sys.stdout;sys.stdout=out
     try: code=main()
     finally: sys.stdout=real
-    codes.append(code)
-print(json.dumps({'codes':codes,'seen':[s.get('rootRedirect') for s in seen]}))
+    codes.append(code);errors.append(json.loads(out.getvalue()).get('error'))
+print(json.dumps({'codes':codes,'seen':[[s.get('rootRedirect'),s.get('basicAuth'),s.get('streamResponses')] for s in seen],'errors':errors[-2:]}))
 `;
   const requestId = "00000000-0000-4000-8000-000000000001";
   const route = {
@@ -1392,6 +1708,10 @@ print(json.dumps({'codes':codes,'seen':[s.get('rootRedirect') for s in seen]}))
     upstreamScheme: "http",
     allowedCidrs: ["192.0.2.0/24"],
     expectedSha256: "a".repeat(64),
+  };
+  const basicAuth = {
+    username: "owner",
+    hashFile: "/etc/caddy/auth/notes.hash",
   };
   const cases = [
     { ...route, action: "plan", rootRedirect: "/dashboard" },
@@ -1408,6 +1728,11 @@ print(json.dumps({'codes':codes,'seen':[s.get('rootRedirect') for s in seen]}))
       rootRedirect: "/dashboard",
     },
     { ...route, action: "plan", rootRedirectX: "/dashboard" },
+    { ...route, action: "plan", basicAuth, streamResponses: true },
+    { action: "inspect", requestId, basicAuth },
+    { action: "inspect", requestId, streamResponses: true },
+    { ...route, action: "plan", name: "login_error" },
+    { ...route, action: "plan", name: "other_error" },
   ];
   const source = helperSource.replace(
     "if __name__=='__main__':\n    sys.exit(main())",
@@ -1421,7 +1746,18 @@ print(json.dumps({'codes':codes,'seen':[s.get('rootRedirect') for s in seen]}))
   }).output();
   if (!out.success) throw new Error(new TextDecoder().decode(out.stderr));
   assertEquals(JSON.parse(new TextDecoder().decode(out.stdout)), {
-    codes: [0, 0, 0, 1, 1, 2],
-    seen: ["/dashboard", "/dashboard", null],
+    codes: [0, 0, 0, 1, 1, 2, 0, 1, 1, 1, 1],
+    seen: [
+      ["/dashboard", null, null],
+      ["/dashboard", null, null],
+      [null, null, null],
+      [null, basicAuth, true],
+      [null, null, null],
+      [null, null, null],
+    ],
+    errors: [
+      "fixed login text",
+      "Caddy operation refused or failed; inspect protected host state before retrying",
+    ],
   });
 });

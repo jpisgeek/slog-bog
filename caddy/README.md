@@ -7,8 +7,8 @@ wildcard site through an existing Swamp SSH model. Validate candidates, refuse
 drift, verify backend TLS, privately back up changes and roll back failed
 reloads without replacing unrelated routes or restarting the service.
 
-**Version** `2026.12.08.1` · **License** MIT · **Source**
-https://github.com/jpisgeek/slog-bog/tree/caddy-2026.12.08.1/caddy
+**Version** `2026.12.27.1` · **License** MIT · **Source**
+https://github.com/jpisgeek/slog-bog/tree/caddy-2026.12.27.1/caddy
 
 ## Install
 
@@ -45,34 +45,42 @@ No arguments.
 
 Render and validate one wildcard-host route without replacing live configuration
 
-| argument         | type                      | required | default   | description                                                                                                                                                                                             |
-| ---------------- | ------------------------- | -------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`           | string                    | yes      |           |                                                                                                                                                                                                         |
-| `hostname`       | string                    | yes      |           |                                                                                                                                                                                                         |
-| `wildcardDomain` | string                    | yes      |           |                                                                                                                                                                                                         |
-| `expectedSha256` | string                    | yes      |           | Digest returned by inspect; refuses changes on drift                                                                                                                                                    |
-| `upstream`       | string                    | yes      |           |                                                                                                                                                                                                         |
-| `upstreamScheme` | `http` \| `https`         | no       | `"https"` | Verified HTTPS by default; cleartext HTTP requires explicit operator opt-in                                                                                                                             |
-| `upstreamCaFile` | string                    | no       |           | Verified public CA PEM on the proxy; required for HTTPS backends                                                                                                                                        |
-| `allowedCidrs`   | array of string \| string | yes      |           |                                                                                                                                                                                                         |
-| `rootRedirect`   | string                    | no       |           | Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it; every other request to / is proxied unchanged. Needs the helper this version emits |
+| argument             | type                      | required | default   | description                                                                                                                                                                                                                          |
+| -------------------- | ------------------------- | -------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`               | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `hostname`           | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `wildcardDomain`     | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `expectedSha256`     | string                    | yes      |           | Digest returned by inspect; refuses changes on drift                                                                                                                                                                                 |
+| `upstream`           | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `upstreamScheme`     | `http` \| `https`         | no       | `"https"` | Verified HTTPS by default; cleartext HTTP requires explicit operator opt-in                                                                                                                                                          |
+| `upstreamCaFile`     | string                    | no       |           | Verified public CA PEM on the proxy; required for HTTPS backends                                                                                                                                                                     |
+| `allowedCidrs`       | array of string \| string | yes      |           |                                                                                                                                                                                                                                      |
+| `rootRedirect`       | string                    | no       |           | Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it; every other request to / is proxied unchanged. Needs the helper this version emits                              |
+| `basicAuth`          | object                    | no       |           | Optional login for one user: username, and hashFile, the path of a root-owned bcrypt hash file on the proxy (never the hash itself). Off-allowlist clients still get 403 without a login prompt. Needs the helper this version emits |
+| `basicAuth.username` | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `basicAuth.hashFile` | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `streamResponses`    | boolean                   | no       |           | Optional. true sends every part of every response at once (flush_interval -1); Caddy already does this for event streams and responses without a length. Needs the helper this version emits                                         |
 
 #### `apply`
 
 Validate, privately back up, atomically replace and reload one route; roll back
 on reload failure
 
-| argument         | type                      | required | default   | description                                                                                                                                                                                             |
-| ---------------- | ------------------------- | -------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`           | string                    | yes      |           |                                                                                                                                                                                                         |
-| `hostname`       | string                    | yes      |           |                                                                                                                                                                                                         |
-| `wildcardDomain` | string                    | yes      |           |                                                                                                                                                                                                         |
-| `expectedSha256` | string                    | yes      |           | Digest returned by inspect; refuses changes on drift                                                                                                                                                    |
-| `upstream`       | string                    | yes      |           |                                                                                                                                                                                                         |
-| `upstreamScheme` | `http` \| `https`         | no       | `"https"` | Verified HTTPS by default; cleartext HTTP requires explicit operator opt-in                                                                                                                             |
-| `upstreamCaFile` | string                    | no       |           | Verified public CA PEM on the proxy; required for HTTPS backends                                                                                                                                        |
-| `allowedCidrs`   | array of string \| string | yes      |           |                                                                                                                                                                                                         |
-| `rootRedirect`   | string                    | no       |           | Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it; every other request to / is proxied unchanged. Needs the helper this version emits |
+| argument             | type                      | required | default   | description                                                                                                                                                                                                                          |
+| -------------------- | ------------------------- | -------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`               | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `hostname`           | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `wildcardDomain`     | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `expectedSha256`     | string                    | yes      |           | Digest returned by inspect; refuses changes on drift                                                                                                                                                                                 |
+| `upstream`           | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `upstreamScheme`     | `http` \| `https`         | no       | `"https"` | Verified HTTPS by default; cleartext HTTP requires explicit operator opt-in                                                                                                                                                          |
+| `upstreamCaFile`     | string                    | no       |           | Verified public CA PEM on the proxy; required for HTTPS backends                                                                                                                                                                     |
+| `allowedCidrs`       | array of string \| string | yes      |           |                                                                                                                                                                                                                                      |
+| `rootRedirect`       | string                    | no       |           | Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it; every other request to / is proxied unchanged. Needs the helper this version emits                              |
+| `basicAuth`          | object                    | no       |           | Optional login for one user: username, and hashFile, the path of a root-owned bcrypt hash file on the proxy (never the hash itself). Off-allowlist clients still get 403 without a login prompt. Needs the helper this version emits |
+| `basicAuth.username` | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `basicAuth.hashFile` | string                    | yes      |           |                                                                                                                                                                                                                                      |
+| `streamResponses`    | boolean                   | no       |           | Optional. true sends every part of every response at once (flush_interval -1); Caddy already does this for event streams and responses without a length. Needs the helper this version emits                                         |
 
 #### `remove`
 
@@ -120,11 +128,11 @@ expectedSha256: REPLACE_WITH_INSPECTED_SHA256
 **Compatibility:** tested with Swamp `20261014.121640.0-sha.c5d1db96` (native
 `ctx.runModel` resource handles and definition UUID lookup),
 `@swamp/ssh@2026.10.13.1` (the `script` arguments it passes are unchanged
-through `@swamp/ssh@2026.10.23.1`), Python 3.9+ and Caddy 2.11.7. The declared
-platforms describe the Swamp controller, not a macOS systemd target. The target
-is Linux with an already active `caddy` service. This extension does not
-bootstrap the service, DNS or backend. Validation provisions real Caddy modules
-and can create module state, including local PKI keys and CAs; only use
+through `@swamp/ssh@2026.10.23.1`), Python 3.9+ and Caddy 2.11.7 and 2.11.9. The
+declared platforms describe the Swamp controller, not a macOS systemd target.
+The target is Linux with an already active `caddy` service. This extension does
+not bootstrap the service, DNS or backend. Validation provisions real Caddy
+modules and can create module state, including local PKI keys and CAs; only use
 configuration and modules reviewed by the privileged operator.
 
 **Install deliberately:** call `helper` to emit the pinned helper and its digest
@@ -143,19 +151,70 @@ off-allowlist requests are unchanged; off-allowlist clients still get 403,
 because the redirect matcher repeats the same `remote_ip` list. The value is one
 or more `/segment` parts of `A-Z a-z 0-9 . _ ~ -`, at most 128 characters, with
 no empty, `.` or `..` segment, no query, scheme, placeholder or trailing slash.
-A route without `rootRedirect` renders exactly as it did in 2026.10.15.1.
 
-**Upgrade from 2026.10.15.1:** pull this version first, then install the helper
-it emits (`helper` method). Until you install it, routes without `rootRedirect`
-still run on the 2026.10.15.1 helper (sha256
-`4cc685480a65c397be89fb9f2519eeedb1beee4476d593639234859ac45a79d7`); a `plan` or
-`apply` with `rootRedirect` is refused before sudo with a message to install the
-new helper. The next release drops the earlier digest. **Downgrade order:** the
-2026.10.15.1 helper cannot parse a block with a redirect. Its `inspect` still
-works, because it does not parse managed blocks, but its `plan`, `apply` and
-`remove` refuse every route in that file. First apply every route without
-`rootRedirect` using the new helper, then reinstall the old helper, then pin the
-old extension and run `inspect`.
+**Basic login (optional):** `basicAuth` puts one username and password in front
+of a site whose backend has no login of its own:
+
+```yaml
+basicAuth:
+  username: owner
+  hashFile: /etc/caddy/auth/notes.hash
+```
+
+The route holds only the path. The bcrypt hash stays in that file on the proxy,
+and Caddy reads it when it loads the configuration. An operator creates the file
+first, on the proxy. `caddy hash-password` asks for the password twice and does
+not show it, so it does not enter shell history:
+
+```sh
+sudo install -d -o root -g caddy -m 0750 /etc/caddy/auth
+sudo install -o root -g caddy -m 0640 /dev/null /etc/caddy/auth/notes.hash
+caddy hash-password | sudo tee /etc/caddy/auth/notes.hash >/dev/null
+```
+
+The file holds one line: one bcrypt hash of cost 10 to 16. `plan` and `apply`
+refuse a file that is missing, empty, plaintext or malformed, that is a symlink,
+or that is not owned by root, group `caddy`, mode 0640 (0440 also passes). The
+error never shows the content. The username is one letter, then up to 31 of
+`A-Z a-z 0-9 _ -`. The Caddy service must run in the group `caddy`.
+
+Order of checks: an off-allowlist client gets 403 and no login prompt, even with
+a correct password. Then every request needs the login, WebSocket upgrades and
+the `rootRedirect` included. The backend never receives the `Authorization`
+header, so do not use `basicAuth` for a backend that needs that header itself.
+There is no limit on login attempts; keep the allowlist narrow.
+
+To change the password, write the new hash to the file and run `apply` again.
+The old password works until Caddy reloads. The service's reload command must
+use `caddy reload --force`, as the official unit does; without `--force` Caddy
+sees no change and keeps the old password. Do not delete a hash file that a
+route still names: Caddy then refuses to reload or start, for every site. Remove
+the route first. A `plan` or `apply` without `basicAuth` removes the login from
+that route, so check the planned block.
+
+**Response streaming (optional):** `streamResponses: true` sets
+`flush_interval -1`, so Caddy passes on every part of every response at once.
+Caddy already does this for event streams and for responses without a length.
+`false` is the same as leaving the key out.
+
+A route without `rootRedirect`, `basicAuth` and `streamResponses` renders
+exactly as it did in 2026.10.15.1.
+
+**Upgrade from 2026.12.08.1:** pull this version first, then install the helper
+it emits (`helper` method). Until you install it, routes without `basicAuth` and
+`streamResponses` still run on the 2026.12.08.1 helper (sha256
+`926ae74976f535e21c315e145f70743429014f3dbfce9cc217383b874ebea8c1`). A `plan` or
+`apply` with one of these keys is refused before sudo with a message to install
+the new helper; it is never rendered without the login. The next release drops
+the earlier digest. The 2026.10.15.1 helper is no longer accepted: every method,
+`inspect` included, is refused until you install the new helper. **Downgrade
+order:** the 2026.12.08.1 helper cannot parse a block with a login or streaming.
+Its `inspect` still works, because it does not parse managed blocks, but its
+`plan`, `apply` and `remove` refuse every route in that file. First use the new
+helper to remove every route with `basicAuth` (applying it without the key would
+publish the backend without a login) and to apply the others without
+`streamResponses`. Then reinstall the old helper, pin the old extension and run
+`inspect`.
 
 The helper fixes `/etc/caddy/Caddyfile`, `/usr/bin/caddy`, and
 `/usr/bin/systemctl`; these paths cannot be overridden. Protected paths must not
@@ -238,15 +297,16 @@ must delete unwanted backups deliberately. Normal exits remove private staging
 directories; crashes/power loss can leave private staged copies requiring
 inspected operator cleanup. Neither is public output. Foreign files and symlinks
 are never pruned. Operation observations contain selected route
-host/upstream/CIDRs/CA path, digests, status, backup path and an exact
-child-evidence pointer; these can still be operationally sensitive. `inspect`,
-`plan`, `apply` and `remove` are per-model versioned result streams, not
-per-route inventory. Bind the current run's exact resource version and
-requestId, not a later latest-result lookup. Keeping these names stable also
-bounds version-stream cardinality instead of creating a stream per request. They
-declare a 7-day/20-version policy; helper files/digests declare 7-day/5-version
-policies. Actual deletion requires Swamp GC configuration and execution; expiry
-is not guaranteed immediate physical deletion.
+host/upstream/CIDRs/CA path, login username and hash file path, digests, status,
+backup path and an exact child-evidence pointer; these can still be
+operationally sensitive. `inspect`, `plan`, `apply` and `remove` are per-model
+versioned result streams, not per-route inventory. Bind the current run's exact
+resource version and requestId, not a later latest-result lookup. Keeping these
+names stable also bounds version-stream cardinality instead of creating a stream
+per request. They declare a 7-day/20-version policy; helper files/digests
+declare 7-day/5-version policies. Actual deletion requires Swamp GC
+configuration and execution; expiry is not guaranteed immediate physical
+deletion.
 
 The dependency `@swamp/ssh` is separately licensed (AGPL); this extension's MIT
 license does not relicense it. Its script runner records connection metadata,
