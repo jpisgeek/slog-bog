@@ -215,6 +215,15 @@ def managed_blocks(text):
     if opened is not None: raise RuntimeError('Malformed managed markers')
     return result
 
+def check_logins(text):
+    # One reload loads every login in the file, so each one that stays is
+    # checked, not only the submitted route. A removed route is not in text.
+    for start,stop,host,_ in managed_blocks(text).values():
+        login=re.search(r' \{file\.(\S+)\}$',text[start:stop],re.M)
+        if login:
+            try: validate_hash_file(login[1])
+            except LoginError as error: raise LoginError('Site '+host+': '+str(error)) from None
+
 def host_scan_text(text):
     # A redirect target in a verified managed block is a local path, never a
     # host reference, so it is masked before the collision scan. Every other
@@ -294,7 +303,6 @@ def transaction(p):
             networks=client_networks(p.get('allowedCidrs'))
             redirect=root_redirect(p['rootRedirect']) if 'rootRedirect' in p else None
             login=basic_auth(p['basicAuth']) if 'basicAuth' in p else None
-            if login is not None: validate_hash_file(login[1])
             stream=p.get('streamResponses',False)
             if not isinstance(stream,bool): raise RuntimeError('streamResponses must be true or false')
             if re.search(r'(?<![a-zA-Z0-9_.-])'+re.escape(host)+r'\.?(?![a-zA-Z0-9_.-])',host_scan_text(text),re.I): raise RuntimeError('Host already occurs outside this managed route')
@@ -306,6 +314,7 @@ def transaction(p):
             if text[matches[0].end():insert]!='\n': raise RuntimeError('Wildcard header needs a newline')
             candidate=(text[:insert]+block+text[insert:]).encode()
             result.update(afterSha256=digest(candidate),changed=candidate!=original,route=block)
+        check_logins(candidate.decode())
         with tempfile.TemporaryDirectory(prefix='.swamp-caddy-',dir=path.parent) as temp:
             staged=pathlib.Path(temp)/'Caddyfile'; staged.write_bytes(candidate); staged.chmod(0o600)
             # Validation requires real module provisioning, not only adaptation.

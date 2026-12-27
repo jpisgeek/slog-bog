@@ -162,21 +162,43 @@ basicAuth:
 ```
 
 The route holds only the path. The bcrypt hash stays in that file on the proxy,
-and Caddy reads it when it loads the configuration. An operator creates the file
-first, on the proxy. `caddy hash-password` asks for the password twice and does
-not show it, so it does not enter shell history:
+and Caddy reads it when it loads the configuration. An operator creates the
+folder once, on the proxy:
 
 ```sh
 sudo install -d -o root -g caddy -m 0750 /etc/caddy/auth
-sudo install -o root -g caddy -m 0640 /dev/null /etc/caddy/auth/notes.hash
-caddy hash-password | sudo tee /etc/caddy/auth/notes.hash >/dev/null
 ```
+
+Then set the password. Use the same command to create the file and to change the
+password later:
+
+```sh
+sudo sh -ec '
+  new=$(mktemp /etc/caddy/auth/.new.XXXXXX)
+  trap "rm -f $new" EXIT
+  caddy hash-password >"$new"
+  chown root:caddy "$new"
+  chmod 0640 "$new"
+  flock /etc/caddy/.swamp-caddy.lock mv -fT "$new" /etc/caddy/auth/notes.hash
+'
+```
+
+`caddy hash-password` asks for the password twice and does not show it, so it
+does not enter shell history. The complete file replaces the old one in one
+step, under the lock that the helper holds from its file check until the reload.
+Do not edit the file in place. The lock is cooperative: a root process that
+ignores it can still change the file between check and reload.
 
 The file holds one line: one bcrypt hash of cost 10 to 16. `plan` and `apply`
 refuse a file that is missing, empty, plaintext or malformed, that is a symlink,
 or that is not owned by root, group `caddy`, mode 0640 (0440 also passes). The
-error never shows the content. The username is one letter, then up to 31 of
-`A-Z a-z 0-9 _ -`. The Caddy service must run in the group `caddy`.
+error names the site and never shows the content; read it in the SSH model
+record. One reload loads every login, so `plan`, `apply` and `remove` check the
+file of every managed site that stays in the configuration, not only the
+submitted one. You can always remove a site whose own hash file is broken,
+unless another site's file is broken too; then repair that file first. The
+username is one letter, then up to 31 of `A-Z a-z 0-9 _ -`. The Caddy service
+must run in the group `caddy`.
 
 Order of checks: an off-allowlist client gets 403 and no login prompt, even with
 a correct password. Then every request needs the login, WebSocket upgrades and
@@ -184,13 +206,14 @@ the `rootRedirect` included. The backend never receives the `Authorization`
 header, so do not use `basicAuth` for a backend that needs that header itself.
 There is no limit on login attempts; keep the allowlist narrow.
 
-To change the password, write the new hash to the file and run `apply` again.
-The old password works until Caddy reloads. The service's reload command must
-use `caddy reload --force`, as the official unit does; without `--force` Caddy
-sees no change and keeps the old password. Do not delete a hash file that a
-route still names: Caddy then refuses to reload or start, for every site. Remove
-the route first. A `plan` or `apply` without `basicAuth` removes the login from
-that route, so check the planned block.
+To change the password, run the command above, then run `apply` again. The old
+password works until Caddy reloads. The service's reload command must use
+`caddy reload --force`, as the official unit does; without `--force` Caddy sees
+no change and keeps the old password. Do not delete or empty a hash file that a
+route still names. Tested on Caddy 2.11.7 and 2.11.9: a running Caddy refuses
+the reload and keeps the old login, but Caddy does not start again, so a restart
+takes down every site. Remove the route first. A `plan` or `apply` without
+`basicAuth` removes the login from that route, so check the planned block.
 
 **Response streaming (optional):** `streamResponses: true` sets
 `flush_interval -1`, so Caddy passes on every part of every response at once.

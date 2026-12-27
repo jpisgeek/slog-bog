@@ -375,9 +375,9 @@ class Transactions(unittest.TestCase):
         good=b'$2a$14$'+b'x'*53
         def refused(pattern):
             for action in ['plan','apply']:
-                with self.assertRaisesRegex(LoginError,pattern) as caught: transaction(self.p)
+                with self.assertRaisesRegex(LoginError,pattern) as caught: transaction(dict(self.p,action=action))
                 self.assertNotIn('xxx',str(caught.exception));self.assertNotIn('SENTINEL',str(caught.exception))
-                self.p['action']=action
+                self.assertIn('Site notes.example.com: ',str(caught.exception))
             self.assertEqual(self.path.read_bytes(),self.original)
         path=self.login_fixture();self.p['basicAuth']={'username':'owner','hashFile':str(path)}
         for content in [b'',b'\n',b'SENTINEL',b'cGFzc3dvcmQ=',b'$SENTINEL',good[:-1],good+b'x',good+b'\n\n',good+b' ',b' '+good,
@@ -397,6 +397,41 @@ class Transactions(unittest.TestCase):
         os.mkfifo(path,0o640);refused('must exist');path.unlink()
         moved=self.root/'elsewhere';path.parent.rename(moved);real=moved/'real.hash';real.rename(moved/'notes.hash')
         path.parent.symlink_to(moved,target_is_directory=True);refused('must exist')
+    def test_every_retained_login_is_checked(self):
+        path=self.login_fixture();login={'username':'owner','hashFile':str(path)}
+        fields=['requestId','configPath','caddyBinary','systemctlBinary','name','hostname','wildcardDomain']
+        # The login site sits below and above the plain one, so order is irrelevant.
+        for first,second in [('notes','other'),('other','notes')]:
+            self.path.write_bytes(self.original);path=self.login_fixture()
+            routes={'notes':dict(self.p,basicAuth=login),'other':dict(self.p,name='other',hostname='other.example.com')}
+            for name in [first,second]: transaction(dict(routes[name],action='apply',expectedSha256=digest(self.path.read_bytes())))
+            installed=self.path.read_bytes();expected=digest(installed)
+            reloads=self.root/'reloads';reloads.unlink(missing_ok=True)
+            self.systemctl.write_text('#!/bin/sh\nif [ "$1" = is-active ]; then echo active; else echo x >>"'+str(reloads)+'"; fi\n')
+            def breakage():
+                yield lambda:path.chmod(0o644)
+                yield lambda:path.write_bytes(b'SENTINEL')
+                yield lambda:path.write_bytes(b'')
+                yield lambda:path.unlink()
+            for damage in breakage():
+                self.login_fixture();damage()
+                for action in ['plan','apply','remove']:
+                    p=dict(routes['other'],action=action,expectedSha256=expected)
+                    if action=='remove': p=dict({k:p[k] for k in fields},action=action,expectedSha256=expected)
+                    with self.assertRaisesRegex(LoginError,'^Site notes.example.com: Login hash file') as caught: transaction(p)
+                    self.assertNotIn('SENTINEL',str(caught.exception))
+                self.assertEqual(self.path.read_bytes(),installed);self.assertFalse(reloads.exists())
+                # The way out: the broken site itself can still be removed.
+                out=transaction(dict({k:routes['notes'][k] for k in fields},action='remove',expectedSha256=expected))
+                self.assertTrue(out['changed']);self.assertEqual(managed_blocks(self.path.read_text()).keys(),{'other'})
+                self.path.write_bytes(installed);reloads.unlink()
+            self.login_fixture();self.assertTrue(transaction(dict(routes['other'],action='plan',expectedSha256=expected))['validated'])
+    def test_failed_reload_keeps_the_login_block(self):
+        path=self.login_fixture();self.p.update(action='apply',basicAuth={'username':'owner','hashFile':str(path)})
+        transaction(self.p);installed=self.path.read_bytes();self.p.update(streamResponses=True,expectedSha256=digest(installed))
+        (self.root/'fail').touch()
+        with self.assertRaisesRegex(RuntimeError,'restored and reloaded'): transaction(self.p)
+        self.assertEqual(self.path.read_bytes(),installed)
     def test_login_refuses_bad_fields(self):
         path=self.login_fixture();good={'username':'owner','hashFile':str(path)};folder=str(path.parent)
         for value in [None,'',[],{},True,{'username':'owner'},{'hashFile':str(path)},dict(good,password='SENTINEL'),
@@ -622,18 +657,73 @@ print(json.dumps([render_block(r['name'],r['hostname'],r['upstream'],client_netw
 });
 
 Deno.test("routes without the new keys render exactly as the 2026.12.08.1 helper", async () => {
-  const old = String.raw`
-def old_render_block(name,host,upstream,networks,scheme='http',ca=None,redirect=None):
-    proxy=['        reverse_proxy '+upstream]
-    if scheme=='https':
-        proxy=['        reverse_proxy https://'+upstream+' {',
-            '            transport http {','                tls_trust_pool file '+ca,
-            '            }','        }']
-    return '\n'.join(['    # BEGIN swamp-caddy '+name,'    @swamp_'+name+' host '+host,'    handle @swamp_'+name+' {',
-        '        @outside_'+name+' not remote_ip '+' '.join(networks),
-        '        respond @outside_'+name+' "Forbidden" 403']+(render_redirect(name,networks,redirect) if redirect is not None else [])+proxy+['    }','    # END swamp-caddy '+name])+'\n'
-print(json.dumps([[render(r['name'],r['hostname'],r['upstream'],client_networks(r['allowedCidrs']),r['upstreamScheme'],r.get('upstreamCaFile'),r.get('rootRedirect'))
-    for r in json.loads(sys.argv[1])] for render in (old_render_block,render_block)]))
+  // Literal output of the released 2026.12.08.1 helper. Never regenerate this
+  // from current code: http, http + redirect, https, https + redirect.
+  const frozen = [
+    `    # BEGIN swamp-caddy notes
+    @swamp_notes host notes.example.com
+    handle @swamp_notes {
+        @outside_notes not remote_ip 192.0.2.0/24 2001:db8::/64
+        respond @outside_notes "Forbidden" 403
+        reverse_proxy 192.0.2.20:8000
+    }
+    # END swamp-caddy notes
+`,
+    `    # BEGIN swamp-caddy notes
+    @swamp_notes host notes.example.com
+    handle @swamp_notes {
+        @outside_notes not remote_ip 192.0.2.0/24 2001:db8::/64
+        respond @outside_notes "Forbidden" 403
+        @root_notes {
+            path /
+            method GET
+            header Accept *text/html*
+            not header Upgrade *
+            remote_ip 192.0.2.0/24 2001:db8::/64
+        }
+        redir @root_notes /dashboard 302
+        reverse_proxy 192.0.2.20:8000
+    }
+    # END swamp-caddy notes
+`,
+    `    # BEGIN swamp-caddy notes
+    @swamp_notes host notes.example.com
+    handle @swamp_notes {
+        @outside_notes not remote_ip 192.0.2.0/24 2001:db8::/64
+        respond @outside_notes "Forbidden" 403
+        reverse_proxy https://192.0.2.20:8000 {
+            transport http {
+                tls_trust_pool file /etc/caddy/trust/example-root-ca.pem
+            }
+        }
+    }
+    # END swamp-caddy notes
+`,
+    `    # BEGIN swamp-caddy notes
+    @swamp_notes host notes.example.com
+    handle @swamp_notes {
+        @outside_notes not remote_ip 192.0.2.0/24 2001:db8::/64
+        respond @outside_notes "Forbidden" 403
+        @root_notes {
+            path /
+            method GET
+            header Accept *text/html*
+            not header Upgrade *
+            remote_ip 192.0.2.0/24 2001:db8::/64
+        }
+        redir @root_notes /dashboard 302
+        reverse_proxy https://192.0.2.20:8000 {
+            transport http {
+                tls_trust_pool file /etc/caddy/trust/example-root-ca.pem
+            }
+        }
+    }
+    # END swamp-caddy notes
+`,
+  ];
+  const py = String.raw`
+print(json.dumps([render_block(r['name'],r['hostname'],r['upstream'],client_networks(r['allowedCidrs']),r['upstreamScheme'],r.get('upstreamCaFile'),r.get('rootRedirect'))
+    for r in json.loads(sys.argv[1])]))
 `;
   const base = {
     name: "notes",
@@ -653,13 +743,11 @@ print(json.dumps([[render(r['name'],r['hostname'],r['upstream'],client_networks(
     Route.parse({ ...route, rootRedirect: "/dashboard" }),
   ]);
   const out = await new Deno.Command("python3", {
-    args: ["-c", driver + old, JSON.stringify(routes)],
+    args: ["-c", driver + py, JSON.stringify(routes)],
     stdout: "piped",
   }).output();
-  const [previous, current] = JSON.parse(new TextDecoder().decode(out.stdout));
-  assertEquals(previous.length, 4);
-  assertEquals(current, previous);
-  assertEquals(routes.map((route) => expectedRoute(route)), previous);
+  assertEquals(JSON.parse(new TextDecoder().decode(out.stdout)), frozen);
+  assertEquals(routes.map((route) => expectedRoute(route)), frozen);
   for (const route of routes) {
     assertEquals(Object.hasOwn(route, "basicAuth"), false);
     assertEquals(Object.hasOwn(route, "streamResponses"), false);

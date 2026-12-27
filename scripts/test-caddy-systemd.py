@@ -12,6 +12,7 @@ import http.client
 import http.server
 import json
 import os
+import pwd
 from pathlib import Path
 import shutil
 import socket
@@ -56,16 +57,29 @@ def main():
                            check=True, stdout=subprocess.PIPE, timeout=20)
     if set(state.stdout.splitlines()) != {b"LoadState=not-found", b"ActiveState=inactive"}:
         raise RuntimeError("Refusing preexisting or indeterminate Caddy unit state")
-    if any(entry.gr_name == "caddy" for entry in grp.getgrall()):
-        raise RuntimeError("Refusing preexisting caddy group")
+    if (any(entry.gr_name == "caddy" for entry in grp.getgrall())
+            or any(entry.pw_name == "caddy" for entry in pwd.getpwall())):
+        raise RuntimeError("Refusing preexisting caddy user or group")
     for port in (12019, 18443, 18444):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", port))
 
     backend = None
-    group_added = False
+    account_added = False
     root.mkdir(mode=0o700)
     try:
+        # The service runs as its own account, as the official package does, so
+        # a hash file that only root can read fails here as it would for real.
+        account_added = True
+        command("groupadd", "--system", "caddy")
+        command("useradd", "--system", "--gid", "caddy", "--no-create-home",
+                "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "caddy")
+        uid, gid = pwd.getpwnam("caddy").pw_uid, grp.getgrnam("caddy").gr_gid
+        os.chown(root, 0, gid)
+        root.chmod(0o750)
+        state_dir = root / "state"
+        state_dir.mkdir(mode=0o700)
+        os.chown(state_dir, uid, gid)
         config.mkdir(mode=0o755)
         (config / "trust").mkdir(mode=0o755)
         shutil.copyfile(binary, installed)
@@ -114,30 +128,32 @@ def main():
         caddyfile = config / "Caddyfile"
         original = ("{\n    admin 127.0.0.1:12019\n    https_port 18443\n"
                     "    auto_https disable_redirects\n    skip_install_trust\n"
-                    "    storage file_system {\n        root /run/caddy-publication-test/storage\n    }\n}\n"
+                    "    storage file_system {\n        root /run/caddy-publication-test/state/storage\n    }\n}\n"
                     "*.example.com {\n    bind 127.0.0.1\n    tls internal\n"
                     "    respond \"fixture-baseline\" 404\n}\n").encode()
         caddyfile.write_bytes(original)
+        os.chown(caddyfile, 0, gid)
         caddyfile.chmod(0o640)
         # A one-shot injected ExecReload failure exercises real systemd failure
         # and the helper's second, successful reload of the restored original.
         reloader = root / "reload.py"
         reloader.write_text("import os,pathlib,sys\n"
-                            "p=pathlib.Path('/run/caddy-publication-test/fail-next-reload')\n"
+                            "p=pathlib.Path('/run/caddy-publication-test/state/fail-next-reload')\n"
                             "if p.exists(): p.unlink();sys.exit(1)\n"
                             "os.execv('/usr/bin/caddy',['caddy','reload','--config',"
                             "'/etc/caddy/Caddyfile','--adapter','caddyfile',"
-                            "'--address','127.0.0.1:12019'])\n")
+                            "'--address','127.0.0.1:12019','--force'])\n")
+        reloader.chmod(0o644)
         unit.write_text("[Unit]\nDescription=Disposable publication integration fixture\n"
-                        "[Service]\nType=simple\n"
-                        "Environment=HOME=/run/caddy-publication-test\n"
-                        "Environment=XDG_CONFIG_HOME=/run/caddy-publication-test/config\n"
+                        "[Service]\nType=simple\nUser=caddy\nGroup=caddy\n"
+                        "Environment=HOME=/run/caddy-publication-test/state\n"
+                        "Environment=XDG_CONFIG_HOME=/run/caddy-publication-test/state/config\n"
                         "ExecStart=/usr/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile\n"
                         "ExecReload=/usr/bin/python3 /run/caddy-publication-test/reload.py\n"
                         "TimeoutStopSec=10\n")
         command("systemctl", "daemon-reload")
         command("systemctl", "start", "caddy")
-        ca = root / "storage/pki/authorities/local/root.crt"
+        ca = state_dir / "storage/pki/authorities/local/root.crt"
         for _ in range(100):
             if ca.exists():
                 break
@@ -246,9 +262,6 @@ def main():
         assert caddyfile.read_bytes() == good
         expect("GET", "/", html, 200, body=b"fixture-backend-ok")
         # basicAuth under real Caddy: 403 first, then login, then the redirect.
-        command("groupadd", "--system", "caddy")
-        group_added = True
-        gid = grp.getgrnam("caddy").gr_gid
         auth = config / "auth"
         auth.mkdir(mode=0o750)
         os.chown(auth, 0, gid)
@@ -267,7 +280,7 @@ def main():
         for content, mode in ((b"", 0o640), (password.encode(), 0o640), (hashed, 0o644)):
             write_hash(content, mode)
             refused = run("apply", dict(route(), **login), fail=True)
-            assert refused["error"].startswith("Login hash file") and password not in refused["error"]
+            assert refused["error"].startswith("Site notes.example.com: Login hash file") and password not in refused["error"]
             assert caddyfile.read_bytes() == good
         write_hash(hashed)
         assert hashed.strip().decode() not in run("apply", dict(route(), **login))["route"]
@@ -282,6 +295,47 @@ def main():
         run("apply", dict(route(), **dict(login, allowedCidrs=["192.0.2.0/24"])))
         for headers in ({}, html, known_user, dict(upgrade, **known_user)):
             expect("GET", "/", headers, 403, body=b"Forbidden")
+        run("apply", dict(route(), **login))
+        protected = caddyfile.read_bytes()
+        expect("GET", "/dashboard", {}, 401)
+        # A failed reload restores and keeps the login.
+        (state_dir / "fail-next-reload").touch()
+        run("apply", dict(route(), **dict(login, streamResponses=False)), fail=True)
+        assert not (state_dir / "fail-next-reload").exists() and caddyfile.read_bytes() == protected
+        expect("GET", "/dashboard", {}, 401)
+        expect("GET", "/dashboard", known_user, 200, body=b"fixture-backend-ok")
+        # Change the password with the documented command (stdin, not a terminal).
+        changed = uuid.uuid4().hex
+        new_user = {"Authorization": "Basic " + base64.b64encode(("owner:" + changed).encode()).decode()}
+        subprocess.run(["sh", "-ec", """
+            new=$(mktemp /etc/caddy/auth/.new.XXXXXX)
+            trap "rm -f $new" EXIT
+            caddy hash-password >"$new"
+            chown root:caddy "$new"
+            chmod 0640 "$new"
+            flock /etc/caddy/.swamp-caddy.lock mv -fT "$new" /etc/caddy/auth/notes.hash
+            """], input=changed.encode() + b"\n", check=True, timeout=30,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        assert [entry.name for entry in auth.iterdir()] == ["notes.hash"]
+        assert run("apply", dict(route(), **login))["changed"] is False
+        expect("GET", "/dashboard", known_user, 401)
+        expect("GET", "/dashboard", new_user, 200, body=b"fixture-backend-ok")
+        # Another site's operation checks this site's file; this site can leave.
+        other = dict(route(), name="other", hostname="other.example.com")
+        hash_file.chmod(0o644)
+        refused = run("apply", other, fail=True)
+        assert refused["error"].startswith("Site notes.example.com: Login hash file")
+        assert caddyfile.read_bytes() == protected
+        hash_file.chmod(0o640)
+        for damage in (lambda: None, hash_file.unlink):
+            damage()
+            run("remove", {key: route()[key] for key in ("name", "hostname", "wildcardDomain", "expectedSha256")})
+            assert caddyfile.read_bytes() == original
+            expect("GET", "/dashboard", new_user, 404)
+            if hash_file.exists():
+                run("apply", dict(route(), **login))
+                assert caddyfile.read_bytes() == protected
+                expect("GET", "/dashboard", {}, 401)
         run("apply", route())
         assert caddyfile.read_bytes() == good
         bad_trust = route()
@@ -290,7 +344,7 @@ def main():
         probe(502)  # A valid but wrong CA must NOT make the backend trusted.
         run("apply", route())
         probe(200, b"fixture-backend-ok")
-        (root / "fail-next-reload").touch()
+        (state_dir / "fail-next-reload").touch()
         run("apply", denied, fail=True)
         assert caddyfile.read_bytes() == good
         probe(200, b"fixture-backend-ok")
@@ -307,7 +361,7 @@ def main():
         command("systemctl", "stop", "caddy")
         assert run("inspect")["serviceActive"] is False
         print("PASS: real Caddy/systemd plan, verified upstream TLS, wrong-CA rejection, "
-              "CIDR deny/allow and address-family isolation, root redirect allow/deny/pass-through, basic login order and refusals, apply/idempotency, reload rollback, strict helper input, "
+              "CIDR deny/allow and address-family isolation, root redirect allow/deny/pass-through, basic login order, refusals, rotation, rollback and removal as a separate service user, apply/idempotency, reload rollback, strict helper input, "
               "removal/idempotency and inactive inspection")
     finally:
         if unit.exists():
@@ -320,8 +374,11 @@ def main():
         installed.unlink(missing_ok=True)
         installed_helper.unlink(missing_ok=True)
         shutil.rmtree(config, ignore_errors=True)
-        if group_added:
-            command("groupdel", "caddy")
+        if account_added:
+            subprocess.run(["userdel", "caddy"], timeout=20, check=False)
+            # userdel may already have removed the group of the same name.
+            if any(entry.gr_name == "caddy" for entry in grp.getgrall()):
+                command("groupdel", "caddy")
         shutil.rmtree(root, ignore_errors=True)
 
 
