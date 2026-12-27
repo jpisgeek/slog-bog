@@ -2,6 +2,12 @@
 # Shared CI and release checks. Run with no arguments for the full suite.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Every check gets a temp folder without symlinks in its path. On macOS the
+# default TMPDIR is under /var, a symlink, and imagegen refuses symlinked paths
+# on purpose. Resolve it here; do not loosen that rule in the extension.
+TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)" ||
+  { echo "cannot resolve TMPDIR" >&2; exit 1; }
+export TMPDIR
 checks=(scanner identifiers apps fmt tests schema evidence publish coverage readmes verdicts)
 usage() {
   echo "usage: $0 [all|${checks[*]}] [--pending extension]" >&2

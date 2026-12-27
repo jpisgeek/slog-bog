@@ -11,6 +11,7 @@ cd "$tmp"
 cat > scripts/check-review-verdicts.sh <<'STUB'
 #!/usr/bin/env bash
 printf "%s" "$*" > checked
+printf "%s" "$TMPDIR" > tmpdir
 exit "${CHECK_RC:-0}"
 STUB
 chmod +x scripts/check-review-verdicts.sh
@@ -21,4 +22,13 @@ pending
 if CHECK_RC=1 pending; then echo "ignored checker failure" >&2; exit 1; fi
 scripts/public-checks.sh verdicts
 [ ! -s checked ]
+# A symlinked TMPDIR reaches every check as its resolved path.
+mkdir -p "$tmp/real-tmp"
+ln -s "$tmp/real-tmp" "$tmp/link-tmp"
+TMPDIR="$tmp/link-tmp" scripts/public-checks.sh verdicts
+[ "$(cat tmpdir)" = "$(cd "$tmp/real-tmp" && pwd -P)" ] ||
+  { echo "TMPDIR not resolved: $(cat tmpdir)" >&2; exit 1; }
+if TMPDIR="$tmp/missing-tmp" scripts/public-checks.sh verdicts 2>/dev/null; then
+  echo "accepted a missing TMPDIR" >&2; exit 1
+fi
 echo "pending review checks passed"
