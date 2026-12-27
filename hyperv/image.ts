@@ -8,6 +8,7 @@ import { FindAttachedDisk } from "./_lib/ps.ts";
 import {
   DeleteDiskPath,
   foldWindowsPath,
+  psQuote,
   RemoteText,
   resourceId,
   SafeName,
@@ -357,6 +358,14 @@ export const UploadSchema = z.object({
   uploadedAt: z.iso.datetime(),
 }).strict();
 
+const UploadWalk = String
+  .raw`# Compare whole ancestors and refuse junctions and symbolic links.
+for ($cur = $folder; $cur; $cur = [IO.Path]::GetDirectoryName($cur)) {
+  if ((Get-Item -LiteralPath $cur -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'hyperv-upload:reparse-path' }
+  if (Test-SameName ($cur.TrimEnd('\')) $root) { $inside = $true }
+}
+`;
+
 const UploadFolder = String.raw`
 $dest = [IO.Path]::GetFullPath($Data.destPath)
 $dir = [IO.Path]::GetDirectoryName($dest)
@@ -366,11 +375,7 @@ Assert-CaseInsensitivePath $dir
 $root = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath (Get-VMHost).VirtualMachinePath).ProviderPath).TrimEnd('\')
 $folder = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $dir).ProviderPath)
 $inside = $false
-# Compare whole ancestors and refuse junctions and symbolic links.
-for ($cur = $folder; $cur; $cur = [IO.Path]::GetDirectoryName($cur)) {
-  if ((Get-Item -LiteralPath $cur -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'hyperv-upload:reparse-path' }
-  if (Test-SameName ($cur.TrimEnd('\')) $root) { $inside = $true }
-}
+` + UploadWalk + String.raw`
 if (-not $inside) { throw 'hyperv-upload:outside-root' }
 `;
 
@@ -390,22 +395,24 @@ if ($key) {
 }
 `;
 
-const Staging = FindAttachedDisk + String.raw`
+const StagePaths = FindAttachedDisk + String.raw`
 $driveRoot = [IO.Path]::GetPathRoot($Data.destPath)
 $stage = $driveRoot + 'swamp-hyperv-upload-' + $Data.markerId
 $partial = $stage + '\image.vhdx.partial'
-$admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+`;
+const StageChecks = String
+  .raw`$admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
 $owners = @($admins.Value, $systemSid.Value)
 function Assert-UploadRoot($acl) {
   $trusted = $owners + 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
   $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
   if (-not (Test-TextIn $raw.Owner.Value $trusted) -or $null -eq $raw.DiscretionaryAcl -or
-      -not ($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) {
+      -not ([int]$raw.ControlFlags -band [int][Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)) {
     throw 'hyperv-upload:root-unsafe'
   }
   foreach ($ace in $raw.DiscretionaryAcl) {
-    if ($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) { continue }
+    if ([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) { continue }
     # FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER (also in FullControl), GENERIC_ALL.
     if ($ace.AceQualifier.Equals([Security.AccessControl.AceQualifier]::AccessAllowed) -and -not (Test-TextIn $ace.SecurityIdentifier.Value $trusted) -and
         ($ace.AccessMask -band 0x100C0040)) { throw 'hyperv-upload:root-unsafe' }
@@ -442,12 +449,17 @@ function Assert-StageAcl($acl) {
     }
   }
 }
+`;
+const StageFiles = String.raw`
 function Get-StageFile($phase, $expectedId) {
   try {
     $directory = Get-Item -LiteralPath $stage -Force -ErrorAction Stop
     if ($directory -isnot [IO.DirectoryInfo] -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'hyperv-upload:staging-acl' }
     Assert-StageAcl ($directory.GetAccessControl())
-  } catch { throw 'hyperv-upload:staging-acl' }
+  } catch {
+    if (Test-SameText $_.Exception.Message 'hyperv-upload:staging-acl') { throw }
+    throw 'hyperv-upload:staging-check-failed'
+  }
   $entries = $directory.GetFileSystemInfos()
   if ($entries.Length.Equals(0) -and -not (Test-SameText $phase 'finish')) { return }
   if ((Test-SameText $phase 'reserve') -or -not $entries.Length.Equals(1) -or $entries[0] -isnot [IO.FileInfo] -or
@@ -466,11 +478,15 @@ function Remove-Stage($expectedId) {
 }
 `;
 
+const Staging = StagePaths + StageChecks + StageFiles;
 const ReserveUpload = Staging + UploadFolder + UploadChecks + String.raw`
 $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($folder))
 if ($volume.AvailableFreeSpace -lt ([long]$Data.sizeBytes + 1GB)) { throw 'hyperv-upload:space' }
 try { Assert-UploadRoot ([IO.Directory]::GetAccessControl($driveRoot)) }
-catch { throw 'hyperv-upload:root-unsafe' }
+catch {
+  if (Test-SameText $_.Exception.Message 'hyperv-upload:root-unsafe') { throw }
+  throw 'hyperv-upload:root-check-failed'
+}
 if (Test-Present $stage) { throw 'hyperv-upload:staging-exists' }
 $verified = $false
 $markerStarted = $false
@@ -487,8 +503,8 @@ try {
 }
 catch {
   # Win32 ERROR_FILE_EXISTS or ERROR_ALREADY_EXISTS.
-  $code = $_.Exception.GetBaseException().HResult -band 65535
-  if ($code.Equals(80) -or $code.Equals(183)) { throw 'hyperv-upload:partial-exists' }
+  $code = $_.Exception.GetBaseException().HResult
+  if ($code.Equals(0x80070050) -or $code.Equals(0x800700B7)) { throw 'hyperv-upload:partial-exists' }
   throw 'hyperv-upload:partial-create-failed'
 }
 $handle = [IntPtr]::Zero
@@ -567,6 +583,59 @@ if ($Data.finishing -and $gone) {
 }
 @{ markerGone = $markerGone; gone = $gone; inPlace = $inPlace } | ConvertTo-Json -Compress
 `;
+
+/** Step 0b. Parse the host requests as text. Only run read-only checks. */
+export function stagingProbe(): string {
+  const data = {
+    destPath: "C:\\source\\probe.vhdx",
+    markerId: "1".repeat(32),
+    sizeBytes: 3,
+    timeoutSec: 1800,
+    sha256: "a".repeat(64),
+  };
+  const finish = { ...data, fileId: "2".repeat(48) };
+  function parse(name: string, body: string, fields: object) {
+    const request = JSON.stringify({
+      script: withHostWork(body),
+      data: fields,
+    });
+    return `Test-Parse '${name}' ${psQuote(request)}`;
+  }
+  return String.raw`param([Parameter(Mandatory=$true)][string]$ExistingFile)
+$ErrorActionPreference = 'Stop'
+function Test-Parse($name, $json) {
+  $request = ConvertFrom-Json -InputObject $json
+  $errors = $null
+  [void][System.Management.Automation.Language.Parser]::ParseInput($request.script, [ref]$null, [ref]$errors)
+  if ($errors.Count) { "$name " + (($errors | ForEach-Object { $_.ErrorId + '@' + $_.Extent.StartLineNumber }) -join ',') }
+  else { "$name ok" }
+}
+${parse("reserve", ReserveUpload, data)}
+${parse("finish", FinishUpload, finish)}
+${parse("cleanup", CleanUpload, { ...finish, finishing: true })}
+function Test-Read($name, $body) {
+  try { $null = & $body; "$name ok" }
+  catch {
+    $reason = $_.Exception.Message
+    if (-not (Test-TextIn $reason @('hyperv-upload:root-unsafe','hyperv-upload:staging-acl','hyperv-upload:reparse-path','file identity unreadable'))) {
+      $reason = $_.Exception.GetBaseException().GetType().Name
+    }
+    "$name $reason"
+  }
+}
+$driveRoot = 'C:\'
+${FindAttachedDisk}
+${StageChecks}
+Test-Read root { Assert-UploadRoot ([IO.Directory]::GetAccessControl($driveRoot)) }
+$folder = 'C:\source'
+Test-Read folder { Assert-StageAcl ([IO.Directory]::GetAccessControl($folder)) }
+Test-Read reparse {
+  $root = $driveRoot.TrimEnd('\')
+  ${UploadWalk}
+}
+Test-Read identity { Get-FileIdentity $ExistingFile }
+`;
+}
 
 function checkUpload(signal: AbortSignal) {
   if (signal.aborted) {

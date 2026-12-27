@@ -5,7 +5,12 @@ import {
   assertStringIncludes,
   assertThrows,
 } from "jsr:@std/assert@1";
-import { model, UploadImageArgsSchema, UploadSchema } from "./image.ts";
+import {
+  model,
+  stagingProbe,
+  UploadImageArgsSchema,
+  UploadSchema,
+} from "./image.ts";
 import { model as old } from "./hyperv.ts";
 import { scpArgs, sshArgs } from "./_lib/transport.ts";
 
@@ -227,8 +232,10 @@ for (
   const reason of [
     "destination-exists",
     "root-unsafe",
+    "root-check-failed",
     "staging-exists",
     "staging-acl",
+    "staging-check-failed",
     "staging-contents",
     "partial-exists",
     "partial-create-failed",
@@ -279,6 +286,7 @@ for (
     "folder-missing",
     "staging-contents",
     "staging-acl",
+    "staging-check-failed",
     "hash-mismatch",
     "rename-failed",
     "destination-exists",
@@ -721,4 +729,51 @@ ${part(reserve, "$rights =", "$handle = [IntPtr]::Zero")}
     }).output();
     assert(run.success, new TextDecoder().decode(run.stderr));
   },
+});
+
+Deno.test("PS 5.1 probe parses all host scripts without running them", async () => {
+  const probe = stagingProbe();
+  const result = await exercise([reserved, {}, "folder-missing", {
+    markerGone: true,
+    gone: true,
+    inPlace: false,
+  }], "upload-folder-missing");
+  const rows = probe.split("\n").filter((line) =>
+    line.startsWith("Test-Parse ")
+  );
+  assertEquals(rows.length, 3);
+  for (const [index, row] of rows.entries()) {
+    const request = JSON.parse(
+      row.slice(row.indexOf("'{") + 1, -1).replaceAll("''", "'"),
+    );
+    assertEquals(request.script, JSON.parse(result.scripts[index]).script);
+  }
+  const reserve = JSON.parse(result.scripts[0]).script;
+  assertStringIncludes(
+    reserve,
+    "$code.Equals(0x80070050) -or $code.Equals(0x800700B7)",
+  );
+  assert(!reserve.includes("HResult -band 65535"));
+  for (const reason of ["root-unsafe", "staging-acl"]) {
+    assertStringIncludes(
+      reserve,
+      `if (Test-SameText $_.Exception.Message 'hyperv-upload:${reason}') { throw }`,
+    );
+  }
+  const checks = probe.slice(probe.indexOf("function Test-Read"));
+  assertStringIncludes(
+    checks,
+    "[int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly",
+  );
+  assertStringIncludes(
+    checks,
+    "[int]$raw.ControlFlags -band [int][Security.AccessControl.ControlFlags]::DiscretionaryAclPresent",
+  );
+  for (const name of ["root", "folder", "reparse", "identity"]) {
+    assertStringIncludes(checks, "Test-Read " + name + " {");
+  }
+  assert(
+    !/Remove-Stage|CreateDirectory|::MoveFileExW|Enter-HostWork|::Delete\(/
+      .test(checks),
+  );
 });

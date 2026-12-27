@@ -81,8 +81,9 @@ drive. The root must belong to SYSTEM, Administrators or TrustedInstaller and
 have a readable access list. Other accounts must not have delete-child,
 change-permissions, take-ownership or full-control rights on the root
 (`upload-root-unsafe`). The host refuses an existing staging name, an unsafe
-staging access list or unexpected contents. `upload-partial-exists` means the
-file name was taken during reservation.
+staging access list or unexpected contents. `upload-root-check-failed` means the
+host could not check the root. `upload-partial-exists` means the file name was
+taken during reservation.
 
 The host checks identity, size and SHA-256 before it checks the destination
 again and moves the file without copying or replacing another file. The final
