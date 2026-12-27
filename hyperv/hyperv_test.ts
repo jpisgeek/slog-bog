@@ -1472,7 +1472,7 @@ Deno.test("disk deletion script is pinned (base-disk guard, classified refusals)
   // removing the VM's own folder when that holds no file.
   assertEquals(
     await sha256Hex(unwrapHostWork(script)),
-    "436221a44ddd40b9063c78aba899756e3bf6c69c5ab2a54c80c42bc47ce75022",
+    "4999f388cb8142ae76a859428af3e7bd4e62beb5b0df6c9a26ce94140f83a116",
   );
 });
 
@@ -1548,7 +1548,7 @@ Deno.test("failed VM creation removes only the empty directory it created", () =
   );
   assertStringIncludes(
     script,
-    'throw "$firstError hyperv-host:vm-cleanup-failed"',
+    'throw "$firstError$([char]10)hyperv-host:vm-cleanup-failed"',
   );
   assertStringIncludes(script, "Sort-Object -Property Length -Descending");
   assertStringIncludes(script, "[IO.Directory]::Delete($d, $false)");
@@ -1556,7 +1556,7 @@ Deno.test("failed VM creation removes only the empty directory it created", () =
   assertStringIncludes(script, "-not $_.PSIsContainer");
   assertStringIncludes(script, "[IO.FileAttributes]::ReparsePoint");
   assertEquals(
-    classifyRemote("disk chain unreadable hyperv-host:vm-cleanup-failed"),
+    classifyRemote("disk chain unreadable\nhyperv-host:vm-cleanup-failed"),
     "disk-chain-unreadable; host-vm-cleanup-failed",
   );
 });
@@ -1606,7 +1606,7 @@ foreach ($left in @($false,$true)) {
   ${rollback}
   } catch {
     $expected = 'disk chain unreadable'
-    if ($left) { $expected += ' hyperv-host:vm-cleanup-failed' }
+    if ($left) { $expected += [string][char]10 + 'hyperv-host:vm-cleanup-failed' }
     if ($_.Exception.Message -ne $expected) { throw }
   }
   if ((Test-Present $folder) -ne $left) { throw 'wrong folder state' }

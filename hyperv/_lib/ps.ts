@@ -99,6 +99,7 @@ function Get-NativeFile {
   foreach ($s in @(
       @('CreateFileW', [IntPtr], @([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr])),
       @('GetFileInformationByHandleEx', [bool], @([IntPtr], [int], [byte[]], [uint32])),
+      @('SetFileInformationByHandle', [bool], @([IntPtr], [int], [byte[]], [uint32])),
       @('CloseHandle', [bool], @([IntPtr])))) {
     $m = $tb.DefineMethod($s[0], [Reflection.MethodAttributes]'Public, Static, PinvokeImpl', $s[1], [Type[]]$s[2])
     $m.SetCustomAttribute((New-Object Reflection.Emit.CustomAttributeBuilder($import.GetConstructor([Type[]]@([string])), [object[]]@('kernel32.dll'), $fields, [object[]]@($true, [Runtime.InteropServices.CharSet]::Unicode, $s[0]))))
@@ -120,12 +121,15 @@ function Get-FileIdentity([string]$path) {
   $native = Get-NativeFile
   $handle = Open-ForAttributes $path
   if ($null -eq $handle) { throw 'file identity unreadable' }
-  try {
-    # 18 FileIdInfo: 8-byte volume serial, then a 16-byte file ID.
-    $buffer = New-Object byte[] 24
-    if (-not $native::GetFileInformationByHandleEx($handle, 18, $buffer, 24)) { throw 'file identity unreadable' }
-    return ([BitConverter]::ToString($buffer) -replace '-', '')
-  } finally { [void]$native::CloseHandle($handle) }
+  try { return Get-HandleIdentity $handle }
+  finally { [void]$native::CloseHandle($handle) }
+}
+function Get-HandleIdentity([IntPtr]$handle) {
+  $native = Get-NativeFile
+  # 18 FileIdInfo: 8-byte volume serial, then a 16-byte file ID.
+  $buffer = New-Object byte[] 24
+  if (-not $native::GetFileInformationByHandleEx($handle, 18, $buffer, 24)) { throw 'file identity unreadable' }
+  return ([BitConverter]::ToString($buffer) -replace '-', '')
 }
 `;
 

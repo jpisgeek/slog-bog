@@ -169,7 +169,7 @@ Deno.test("attachIso checks the host and hash before adding a drive and rolls ba
     "$firstBoot = Test-FirstDevice $dvds[0]",
     "if ($Data.bootFirst -and -not $firstBoot) { throw 'boot order read-back differs' }",
     "[pscustomobject]@{ firstBoot = $firstBoot } | ConvertTo-Json -Compress",
-    "return",
+    "} else {",
     "$order = @((Get-VMFirmware -VM $vm).BootOrder)",
     "if ($null -eq $order[0]) { throw 'boot-order-empty' }",
     "$dvd = $null",
@@ -310,7 +310,7 @@ Deno.test("attachIso uses its hash timeout and verifies a lost reply without cha
       "if ($dvds.Count -gt 0)",
       "Test-SameName $dvds[0].Path $path",
       "if ($Data.bootFirst -and -not $firstBoot)",
-      "return",
+      "} else {",
       "throw 'DVD read-back differs'",
     ]);
     for (const script of scripts.slice(2)) {
@@ -363,6 +363,14 @@ Deno.test("ISO recovery distinguishes unchanged from unknown and fails closed on
       );
     }
   }
+  await assertRejects(
+    () =>
+      run(attachIso, [mounted, "hyperv-host:work-release-failed", mounted, {
+        firstBoot: true,
+      }], writes),
+    Error,
+    "host-work-release-failed",
+  );
   const rollback = "ISO rollback failed drive or boot order may have changed";
   const error = await assertRejects(
     () =>

@@ -122,7 +122,12 @@ async function exercise(
       return {
         status: Promise.resolve({ success, code: success ? 0 : 1 }),
         stdout: new Blob([JSON.stringify(reply)]).stream(),
-        stderr: new Blob(["PRIVATE hyperv-upload:" + String(reply)]).stream(),
+        stderr: new Blob([
+          "PRIVATE " +
+          (String(reply).startsWith("hyperv-host:")
+            ? reply
+            : "hyperv-upload:" + String(reply)),
+        ]).stream(),
         stdin: new WritableStream({
           write(chunk) {
             scripts.push(new TextDecoder().decode(chunk));
@@ -363,4 +368,113 @@ Deno.test("two reservations use distinct markers and finish or clean only their 
     );
   }
   assertEquals(ids.size, 2);
+});
+
+Deno.test("reservation reads and discards only the creating handle before retry", async () => {
+  const failed = await exercise(
+    ["file identity unreadable"],
+    "disk-identity-unreadable",
+  );
+  assertEquals(failed.calls, ["ssh"]);
+  const script = JSON.parse(failed.scripts[0]).script as string;
+  const start = script.indexOf("$rights =");
+  const marker = script.indexOf("$key = ", start);
+  assert(start > 0 && marker > start);
+  const reserve = script.slice(start, marker);
+  for (
+    const line of [
+      "'ReadWrite, Delete'",
+      "[IO.FileMode]::CreateNew, $rights",
+      "$handle = $file.SafeFileHandle.DangerousGetHandle()",
+      "$fileId = Get-HandleIdentity $handle",
+      "SetFileInformationByHandle($handle, 4, [byte[]]@(1), 1)",
+      "if (-not $removed) { throw 'hyperv-upload:partial-can-remain-remove-by-hand' }",
+      "$file.Dispose()",
+    ]
+  ) assertStringIncludes(reserve, line);
+  assert(!/Remove-Item|::Delete|Get-FileIdentity /.test(reserve));
+  assertStringIncludes(
+    script.slice(marker),
+    "Test-SameText (Get-FileIdentity $partial) $fileId",
+  );
+  assertEquals((await exercise([reserved, {}, { done: true }])).calls, [
+    "ssh",
+    "scp",
+    "ssh",
+  ]);
+});
+
+Deno.test("reservation reports unconfirmed removal and release without starting scp", async () => {
+  for (
+    const [reply, message] of [
+      [
+        "partial-can-remain-remove-by-hand",
+        "upload-partial-can-remain-remove-by-hand",
+      ],
+      [
+        "hyperv-host:work-release-failed",
+        "host-work-release-failed; .partial and marker can remain",
+      ],
+    ]
+  ) assertEquals((await exercise([reply], message)).calls, ["ssh"]);
+});
+
+Deno.test({
+  name:
+    "PowerShell: failed identity schedules deletion only on the creating handle and permits retry",
+  ignore: Deno.build.os !== "windows" && Deno.env.get("TEST_PWSH") !== "1",
+  fn: async () => {
+    const { scripts } = await exercise([reserved, {}, { done: true }]);
+    const script = JSON.parse(scripts[0]).script as string;
+    const body = script.slice(
+      script.indexOf("$handle = [IntPtr]::Zero\ntry {\n  $handle = $file"),
+      script.indexOf("try {\n  $key = ", script.indexOf("$rights =")),
+    );
+    assertStringIncludes(body, "SetFileInformationByHandle");
+    const test = `
+$ErrorActionPreference = 'Stop'
+class FakeNative {
+  static [bool] $allow
+  static [bool] $pending
+  static [bool] SetFileInformationByHandle([IntPtr]$h,[int]$kind,[byte[]]$b,[int]$len) {
+    if ($h.ToInt64() -ne 42 -or $kind -ne 4 -or $b[0] -ne 1 -or $len -ne 1) { throw 'wrong handle or disposition' }
+    [FakeNative]::pending = [FakeNative]::allow
+    return [FakeNative]::pending
+  }
+}
+function Get-NativeFile { return [FakeNative] }
+function Get-HandleIdentity($h) {
+  if ($fail) { throw 'read failed' }
+  return 'F' * 48
+}
+function Reserve {
+  if ($script:exists) { throw 'already exists' }
+  $script:exists = $true
+  $safe = [pscustomobject]@{}
+  $safe | Add-Member ScriptMethod DangerousGetHandle { [IntPtr]42 }
+  $file = [pscustomobject]@{SafeFileHandle=$safe}
+  $file | Add-Member ScriptMethod Dispose {
+    if ([FakeNative]::pending) { $script:exists = $false }
+    [FakeNative]::pending = $false
+  }
+  ${body}
+  return $fileId
+}
+$fail = $true
+[FakeNative]::allow = $true
+try { Reserve; throw 'unexpected success' } catch { if ($_.Exception.Message -ne 'file identity unreadable') { throw } }
+$fail = $false
+if ((Reserve) -ne ('F' * 48)) { throw 'retry failed' }
+$script:exists = $false
+$fail = $true
+[FakeNative]::allow = $false
+try { Reserve; throw 'unexpected success' } catch { if ($_.Exception.Message -ne 'hyperv-upload:partial-can-remain-remove-by-hand') { throw } }
+if (-not $script:exists) { throw 'unexpected removal' }
+`;
+    const result = await new Deno.Command(
+      Deno.build.os === "windows" ? "powershell.exe" : "pwsh",
+      { args: ["-NoProfile", "-NonInteractive", "-Command", test] },
+    ).output();
+    assert(result.success, new TextDecoder().decode(result.stderr));
+  },
 });

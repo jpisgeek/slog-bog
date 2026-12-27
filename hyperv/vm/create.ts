@@ -508,7 +508,7 @@ try {
     if ($vm) { Remove-VM -Force -VM $vm }
     if ($created -and (Test-Present $diskPath)) { Remove-Item -LiteralPath $diskPath }
     if ($folderCreated) { Remove-NewFolder }
-  } catch { throw "$firstError hyperv-host:vm-cleanup-failed" }
+  } catch { throw "$firstError$([char]10)hyperv-host:vm-cleanup-failed" }
   throw
 }
 `;
@@ -1036,7 +1036,7 @@ try {
     if ($seedCreated -and (Test-Present $seedPath)) { Remove-Item -LiteralPath $seedPath }
     if ($created -and (Test-Present $diskPath)) { Remove-Item -LiteralPath $diskPath }
     if ($folderCreated) { Remove-NewFolder }
-  } catch { throw "$firstError hyperv-host:vm-cleanup-failed" }
+  } catch { throw "$firstError$([char]10)hyperv-host:vm-cleanup-failed" }
   throw
 }
 $additional = @{

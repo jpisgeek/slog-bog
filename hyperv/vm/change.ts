@@ -521,8 +521,7 @@ if ($dvds.Count -gt 0) {
   $firstBoot = Test-FirstDevice $dvds[0]
   if ($Data.bootFirst -and -not $firstBoot) { throw 'boot order read-back differs' }
   [pscustomobject]@{ firstBoot = $firstBoot } | ConvertTo-Json -Compress
-  return
-}
+} else {
 `;
 
 const AttachIsoScript = withHostWork(
@@ -549,6 +548,7 @@ try {
     }
   } catch { throw 'ISO rollback failed drive or boot order may have changed' }
   throw
+}
 }
 `,
 );
@@ -643,10 +643,10 @@ export async function changeIso(input: unknown, ctx: Ctx, attach: boolean) {
     const sameVm = after && after.vmId === before.vmId;
     const rollback = reason.includes("iso-rollback-failed");
     let recovered: boolean | undefined;
-    if (sameVm && !rollback) {
+    if (sameVm && !rollback && !reason.includes("host-work-release-failed")) {
       if (iso && after.driveId) {
         recovered = await execute(
-          withHostWork(VerifyIso + "throw 'DVD read-back differs'"),
+          withHostWork(VerifyIso + "throw 'DVD read-back differs'\n}"),
         ).catch(() => undefined);
       } else if (!iso && !after.driveId && !after.path && !after.firstBoot) {
         recovered = false;

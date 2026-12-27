@@ -820,11 +820,16 @@ Deno.test("nested rows are closed: an unknown key at any depth is refused", asyn
 });
 
 Deno.test("buildWindowsImage records unverified reuse", async () => {
+  sent = [];
   const reuse = "reused, contents not verified";
   const { written } = await run(ALT("buildWindowsImage"), [{
     ...IMAGE,
     reuse,
   }]);
+  assertStringIncludes(
+    sent[0],
+    `$prior | Add-Member -NotePropertyName reuse -NotePropertyValue '${reuse}'`,
+  );
   assertEquals(written[0], { ...IMAGE, reuse });
 });
 

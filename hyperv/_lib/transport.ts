@@ -711,6 +711,7 @@ export const UPLOAD_REFUSALS = [
   "destination-exists",
   "partial-exists",
   "partial-create-failed",
+  "partial-can-remain-remove-by-hand",
   "reparse-path",
   "folder-missing",
   "outside-root",

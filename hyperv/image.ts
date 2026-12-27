@@ -391,15 +391,35 @@ const ReserveUpload = UploadFolder + UploadChecks + String.raw`
 if (Test-Present $partial) { throw 'hyperv-upload:partial-exists' }
 $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($folder))
 if ($volume.AvailableFreeSpace -lt ([long]$Data.sizeBytes + 1GB)) { throw 'hyperv-upload:space' }
-try { $file = [IO.File]::Open($partial, [IO.FileMode]::CreateNew) }
+# Windows PowerShell: disposition needs DELETE access, independent of sharing.
+$rights = [Security.AccessControl.FileSystemRights]'ReadWrite, Delete'
+try {
+  $file = [IO.FileStream]::new($partial, [IO.FileMode]::CreateNew, $rights, [IO.FileShare]'Read, Delete', 4096, [IO.FileOptions]::None)
+}
 catch {
   # Win32 ERROR_FILE_EXISTS or ERROR_ALREADY_EXISTS.
   $code = $_.Exception.GetBaseException().HResult -band 65535
   if ($code.Equals(80) -or $code.Equals(183)) { throw 'hyperv-upload:partial-exists' }
   throw 'hyperv-upload:partial-create-failed'
 }
-$file.Dispose()
-$fileId = Get-FileIdentity $partial
+$handle = [IntPtr]::Zero
+try {
+  $handle = $file.SafeFileHandle.DangerousGetHandle()
+  $fileId = Get-HandleIdentity $handle
+} catch {
+  # FileDispositionInfo (4), DeleteFile = TRUE. Never reopen by name here.
+  $removed = $false
+  try {
+    if (-not $handle.Equals([IntPtr]::Zero)) {
+      $removed = (Get-NativeFile)::SetFileInformationByHandle($handle, 4, [byte[]]@(1), 1)
+    }
+  } catch { $removed = $false }
+  if (-not $removed) { throw 'hyperv-upload:partial-can-remain-remove-by-hand' }
+  throw 'file identity unreadable'
+} finally {
+  try { $file.Dispose() }
+  catch { throw 'hyperv-upload:partial-can-remain-remove-by-hand' }
+}
 try {
   $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\swamp-hyperv-uploads')
   try {
@@ -532,6 +552,14 @@ export async function uploadImage(
         "uploadImage",
       );
     } catch (error) {
+      if (
+        script === ReserveUpload && error instanceof Error &&
+        error.message.includes("host-work-release-failed")
+      ) {
+        throw new Error(
+          "host-work-release-failed; .partial and marker can remain",
+        );
+      }
       checkUpload(cancel);
       throw error;
     }
