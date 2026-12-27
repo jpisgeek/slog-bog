@@ -328,16 +328,22 @@ def main():
         refused = run("apply", other, fail=True)
         assert refused["error"].startswith("Site notes.example.com: Login hash file")
         assert caddyfile.read_bytes() == protected
-        # A failed removal must not load the restored block with a changed file.
+        # A failed removal must not put back a block with a changed file.
         trusted = hash_file.read_bytes()
         write_hash(hashed, 0o660)
         (state_dir / "fail-next-reload").touch()
         refused = run("remove", {key: route()[key] for key in ("name", "hostname", "wildcardDomain", "expectedSha256")}, fail=True)
         assert refused["error"].startswith("Site notes.example.com: Login hash file")
-        assert "is not reloaded" in refused["error"] and caddyfile.read_bytes() == protected
+        assert "not rolled back" in refused["error"] and caddyfile.read_bytes() == original
         expect("GET", "/dashboard", known_user, 401)
         expect("GET", "/dashboard", new_user, 200, body=b"fixture-backend-ok")
+        # The same removal again finishes: nothing changes on disk, Caddy reloads.
+        assert run("remove", {key: route()[key] for key in ("name", "hostname", "wildcardDomain", "expectedSha256")})["changed"] is False
+        expect("GET", "/dashboard", known_user, 404)
         write_hash(trusted)
+        run("apply", dict(route(), **login))
+        assert caddyfile.read_bytes() == protected
+        expect("GET", "/dashboard", {}, 401)
         for damage in (lambda: None, hash_file.unlink):
             damage()
             run("remove", {key: route()[key] for key in ("name", "hostname", "wildcardDomain", "expectedSha256")})

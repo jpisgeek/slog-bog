@@ -196,12 +196,17 @@ error names the site and never shows the content; read it in the SSH model
 record. One reload loads every login, so `plan`, `apply` and `remove` check the
 file of every managed site that stays in the configuration, not only the
 submitted one. You can always remove a site whose own hash file is broken,
-unless another site's file is broken too; then repair that file first. If a
-removal or change fails at the reload and the site's old hash file is bad, the
-helper puts the original Caddyfile back but does not load it. The error then
-says what Caddy runs: do not reload or restart Caddy, repair the file, then run
-`inspect` and the operation again. The username is one letter, then up to 31 of
-`A-Z a-z 0-9 _ -`. The Caddy service must run in the group `caddy`.
+unless another site's file is broken too; then repair that file first. If the
+reload fails after a removal or change and the site's earlier hash file is bad,
+the helper does not roll back: the requested configuration stays in the
+Caddyfile, because its login files were checked, and a late reload can read only
+that. The operation still fails, and the error gives the path of the backup.
+Caddy can still run the earlier configuration. Repair the hash file, or delete
+it if no site uses it. Then run `inspect` and the same operation again, which
+reloads Caddy.
+
+The username is one letter, then up to 31 of `A-Z a-z 0-9 _ -`. The Caddy
+service must run in the group `caddy`.
 
 Order of checks: an off-allowlist client gets 403 and no login prompt, even with
 a correct password. Then every request needs the login, WebSocket upgrades and

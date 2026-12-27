@@ -363,25 +363,25 @@ def transaction(p):
             with open(staged,'rb') as f: os.fsync(f.fileno())
             require_unchanged(path,meta,before)
             os.replace(staged,path)
-            applied_meta=path.lstat();loaded=False
+            applied_meta=path.lstat()
             try:
-                run([p['systemctlBinary'],'reload','caddy']);loaded=True
+                run([p['systemctlBinary'],'reload','caddy'])
                 if not service_active(p['systemctlBinary']): raise RuntimeError('Caddy inactive after reload')
                 require_unchanged(path,applied_meta,result['afterSha256'])
             except Exception as error:
                 require_unchanged(path,applied_meta,result['afterSha256'])
+                # A reload that timed out can still run later and read the live
+                # path. The original may name a login file not checked above,
+                # so check first; if it is bad, the checked candidate stays.
+                try: check_logins(original.decode())
+                except LoginError as bad:
+                    raise LoginError(str(bad)+'. The operation failed and was not rolled back: the requested configuration stays in the Caddyfile, and the earlier one is in '
+                        +str(backup)+'. What Caddy runs now is unknown. Repair the hash file, or delete it if no site uses it. Start Caddy if it is not active. '
+                        'Then run inspect, and run the operation again to load the Caddyfile') from error
                 staged.write_bytes(original); os.chown(staged,meta.st_uid,meta.st_gid); staged.chmod(meta.st_mode & 0o777)
                 require_unchanged(path,applied_meta,result['afterSha256'])
                 os.replace(staged,path)
                 restored_meta=path.lstat()
-                try: check_logins(original.decode())
-                except LoginError as bad:
-                    # The restored block may be the one this operation removed,
-                    # so its file was not checked yet. Never load it unchecked.
-                    running=('Caddy accepted the requested configuration before a later check failed, and keeps it if it still runs' if loaded else
-                        'the reload failed or did not finish, so a running Caddy keeps its earlier configuration, or the requested one if that reload finished late')
-                    raise LoginError(str(bad)+'. Rollback stopped: the original Caddyfile is back on disk but is not reloaded; '+running+
-                        '. Do not reload or restart Caddy now. Repair that hash file, then run inspect and the operation again') from error
                 try:
                     run([p['systemctlBinary'],'reload','caddy'])
                     if not service_active(p['systemctlBinary']): raise RuntimeError('Inactive')

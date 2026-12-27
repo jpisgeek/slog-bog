@@ -432,40 +432,57 @@ class Transactions(unittest.TestCase):
         (self.root/'fail').touch()
         with self.assertRaisesRegex(RuntimeError,'restored and reloaded'): transaction(self.p)
         self.assertEqual(self.path.read_bytes(),installed)
-    def test_rollback_never_reloads_a_bad_login_file(self):
-        # The removed site's file is not checked up front, so rollback must
-        # check it before it loads the restored block again.
-        real=bounded_process;path=self.login_fixture()
+    def test_no_reload_can_read_a_bad_login_file_after_a_failure(self):
+        # The removed site's file is not checked up front. A first reload that
+        # times out can still read the live path at any later moment.
+        real=bounded_process;replace=os.replace;path=self.login_fixture()
         self.p.update(action='apply',basicAuth={'username':'owner','hashFile':str(path)})
         transaction(self.p);installed=self.path.read_bytes()
         p={k:self.p[k] for k in ['requestId','configPath','caddyBinary','systemctlBinary','name','hostname','wildcardDomain']}
         p.update(action='remove',expectedSha256=digest(installed))
         dropped=dict(self.p,expectedSha256=digest(installed));del dropped['basicAuth']
-        late='or the requested one if that reload finished late';accepted='Caddy accepted the requested configuration'
         def attempt(payload,first,damaged):
             reloads=[]
+            def late_reload():
+                if reloads: check_logins(self.path.read_text())
             def process(argv,**kw):
                 if argv[1]=='reload':
-                    reloads.append(self.path.read_bytes())
+                    reloads.append(self.path.read_bytes());late_reload()
                     if len(reloads)==1 and first=='timeout': raise RuntimeError('Command deadline exceeded; diagnostics withheld')
                     if len(reloads)==1 and first=='refused': return subprocess.CompletedProcess(argv,1,b'',b'')
                 if argv[1]=='is-active' and len(reloads)==1 and first=='inactive': return subprocess.CompletedProcess(argv,3,b'failed\n',b'')
                 return real(argv,**kw)
-            with patch.dict(globals(),bounded_process=process):
+            def watched(source,target):
+                late_reload();replace(source,target);late_reload()
+            with patch.dict(globals(),bounded_process=process),patch.object(os,'replace',watched):
                 with self.assertRaises(RuntimeError) as caught: transaction(payload)
-            self.assertEqual(self.path.read_bytes(),installed);self.assertEqual(len(reloads),1 if damaged else 2)
+            late_reload()
+            # Bad file: the candidate stays, one reload. Good file: full rollback.
+            self.assertEqual(self.path.read_bytes(),reloads[0] if damaged else installed)
+            self.assertEqual(len(reloads),1 if damaged else 2);self.assertNotEqual(reloads[0],installed)
             return caught.exception
         for payload in [p,dropped]:
-            for first,text in [('refused',late),('timeout',late),('inactive',accepted)]:
+            for first in ['refused','timeout','inactive']:
                 self.login_fixture()
                 self.assertIn('restored and reloaded',str(attempt(payload,first,False)))
                 for damage in [lambda:path.chmod(0o660),lambda:path.write_bytes(b'SENTINEL'),path.unlink]:
                     self.login_fixture();damage();error=attempt(payload,first,True)
                     self.assertIsInstance(error,LoginError);self.assertNotIn('SENTINEL',str(error))
                     self.assertRegex(str(error),'^Site notes.example.com: Login hash file')
-                    self.assertIn('is not reloaded',str(error));self.assertIn(text,str(error))
-        # The way out still works with the file missing.
-        self.assertTrue(transaction(p)['changed']);self.assertEqual(self.path.read_bytes(),self.original)
+                    self.assertIn('What Caddy runs now is unknown',str(error))
+                    backup=re.search(r'the earlier one is in (\S+)\. ',str(error))[1];self.assertEqual(pathlib.Path(backup).read_bytes(),installed)
+                    # The same operation again changes nothing on disk but really reloads.
+                    left=self.path.read_bytes();count=[]
+                    def counting(argv,**kw):
+                        if argv[1]=='reload': count.append(self.path.read_bytes())
+                        return real(argv,**kw)
+                    again=dict(payload,expectedSha256=digest(left))
+                    self.assertEqual(transaction(dict(again,action='inspect'))['beforeSha256'],digest(left))
+                    with patch.dict(globals(),bounded_process=counting):
+                        self.assertTrue(transaction(dict(dropped,action='plan',expectedSha256=digest(left)))['validated']);self.assertEqual(count,[])
+                        out=transaction(again)
+                    self.assertFalse(out['changed']);self.assertTrue(out['validated']);self.assertEqual(count,[left])
+                    self.path.write_bytes(installed)
     def test_scoped_and_non_plain_networks_are_refused(self):
         bad=['2001:db8::%{env.X}/64','2001:db8::%{$X}/64','2001:db8::%eth0/64','fe80::%a b/64','192.0.2.0/255.255.255.0','192.0.2.0','192.0.2.0/24 ','{env.X}','']
         for cidr in bad:
