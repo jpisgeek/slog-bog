@@ -202,8 +202,9 @@ these are true:
 - the new version does not make it worse: not easier to reach, not more harm,
   not in a new place;
 - it is not in the fixed baseline above, which always blocks;
-- it does not leak a secret, in any form or to any place;
-- it does not store or report wrong data as true.
+- it does not leak a secret, in any form or to any place.
+
+A new or worse fault that stores or reports wrong data as true blocks.
 
 If one of these is false, or you are not sure, it is a **block**. In the
 `evidence` cell of an `old-fault` row, quote at least one full line of the live
