@@ -125,10 +125,12 @@ Deno.test("restartHost replies and records: only consistent combinations", () =>
     bootOrder: "windowsFirst",
     vmsStopped: [],
   };
-  assert(HostRestartSchema.safeParse(record).success);
+  for (const markerRemains of [false, true, "unreadable"]) {
+    assert(HostRestartSchema.safeParse({ ...record, markerRemains }).success);
+  }
   for (
     const bad of [
-      { ...record, markerRemains: true },
+      { ...record, markerRemains: "unknown" },
       { ...record, vmStateKnown: false },
       { ...record, failure: "vm-stop-failed" },
       { ...record, lastBootTimeBefore: null },

@@ -150,7 +150,7 @@ Deno.test("resizeDisk guards the change and verifies it inside one host work slo
       "$hostWork = Enter-HostWork",
       "if ($hits.Count -ne 1)",
       "if (-not (Test-SameText $vm.State.ToString() 'Off'))",
-      "if (@(Get-VMSnapshot -VM $vm).Count -ne 0)",
+      "if (@(Get-VMSnapshot -VM $vm -ErrorAction Stop).Count -ne 0)",
       "if ($drives.Count -ne 1 -or -not (Test-SameText (Get-FileIdentity $drives[0].Path) $id))",
       "if (-not (Test-SameText $id $Data.fileId))",
       "if ($before.Count -ne 1 -or $before[0].Size -le 0)",

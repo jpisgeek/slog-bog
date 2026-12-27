@@ -596,6 +596,10 @@ foreach ($vm in $all) {
 }
 $stopped = @()
 $reply = $null
+function Read-RestartMarker {
+  try { return (Test-Present ('HKLM:\' + $restartMarker)) }
+  catch { return 'unreadable' }
+}
 $markerCreated = $false
 try {
   foreach ($vm in $toStop) {
@@ -613,20 +617,15 @@ try {
   # The lock ends with this session, before Windows shuts down; the volatile
   # marker keeps installs out until the next boot removes it.
   $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
-  $markerCreated = $true
   $marker = $hklm.CreateSubKey($restartMarker, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
+  if ($null -eq $marker) { throw "hyperv-updates:restart-refused" }
+  $markerCreated = $true
   $marker.Close()
   & shutdown.exe /r /t 20 /d p:2:17 /c 'Restart requested by swamp restartHost' | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "hyperv-updates:restart-refused" }
 } catch {
-  # No restart was requested: remove the marker this run made (a marker
-  # from an earlier run was refused above), so installs are not blocked.
-  # Removal is attempted; if it fails, the reply says so (the key is
-  # volatile, so installs are blocked only until the next boot).
-  $markerRemains = $false
-  if ($markerCreated) { try { $hklm.DeleteSubKey($restartMarker, $false); $markerRemains = Test-Present ('HKLM:\' + $restartMarker) } catch { $markerRemains = $true } }
-  # Nothing was to be stopped and no marker is left: nothing changed, so
-  # fail as before.
+  if ($markerCreated) { try { $hklm.DeleteSubKey($restartMarker, $false) } catch {} }
+  $markerRemains = Read-RestartMarker
   if ($toStop.Count -eq 0 -and -not $markerRemains) { throw }
   $failure = 'unclassified'
   if ([string]$_ -match 'hyperv-updates:([a-z-]+)') { $failure = $Matches[1] }
@@ -643,15 +642,18 @@ try {
   } catch { $off = $stopped; $stateKnown = $false }
   $reply = [ordered]@{ restartIssued = $false; failure = $failure; vmsStopped = @($off); vmStateKnown = $stateKnown; markerRemains = $markerRemains }
 }
-if ($null -eq $reply) { $reply = [ordered]@{ restartIssued = $true; lastBootTime = $before; vmsStopped = $stopped } }
+if ($null -eq $reply) { $reply = [ordered]@{ restartIssued = $true; lastBootTime = $before; vmsStopped = $stopped; markerRemains = (Read-RestartMarker) } }
 $reply.expiredUploadMarkers = $expiredUploads
 $reply | ConvertTo-Json -Compress
 `;
+
+const MarkerRead = z.union([z.boolean(), z.literal("unreadable")]);
 
 /** The restartHost reply: the restart requested, or a failure after VMs were stopped. */
 export const RestartReply = z.discriminatedUnion("restartIssued", [
   z.object({
     restartIssued: z.literal(true),
+    markerRemains: MarkerRead,
     expiredUploadMarkers: ExpiredUploads,
     lastBootTime: RealInstant,
     vmsStopped: z.array(SafeName).max(32),
@@ -669,7 +671,7 @@ export const RestartReply = z.discriminatedUnion("restartIssued", [
     ),
     vmsStopped: z.array(SafeName).max(32),
     vmStateKnown: z.boolean(),
-    markerRemains: z.boolean(),
+    markerRemains: MarkerRead,
   }).strict(),
 ]);
 
@@ -686,9 +688,8 @@ export const HistoricalHostRestart = z.object({
   restartIssued: z.boolean(),
   expiredUploadMarkers: ExpiredUploads.optional(),
   vmStateKnown: z.boolean(),
-  // True only after a failure whose restart marker could not be removed:
-  // installs then refuse (restart-requested) until the next boot.
-  markerRemains: z.boolean(),
+  // Older records used false for every issued restart.
+  markerRemains: MarkerRead,
   failure: z.enum([...UPDATE_REFUSALS, "unclassified"]).nullable(),
   lastBootTimeBefore: z.string().nullable(),
   bootOrder: BootOrderVerdict,
@@ -700,7 +701,7 @@ export const HistoricalHostRestart = z.object({
   (r) =>
     r.restartIssued
       ? r.failure === null && r.lastBootTimeBefore !== null &&
-        r.vmStateKnown && !r.markerRemains
+        r.vmStateKnown
       : r.failure !== null && r.lastBootTimeBefore === null,
   { message: "hostRestart fields disagree with restartIssued" },
 );
@@ -831,7 +832,7 @@ export async function restartHost(
       restartIssued: reply.restartIssued,
       expiredUploadMarkers: reply.expiredUploadMarkers,
       vmStateKnown: reply.restartIssued ? true : reply.vmStateKnown,
-      markerRemains: reply.restartIssued ? false : reply.markerRemains,
+      markerRemains: reply.markerRemains,
       failure: reply.restartIssued ? null : reply.failure,
       lastBootTimeBefore: reply.restartIssued ? reply.lastBootTime : null,
       bootOrder: judgeBootOrder(pre.bootOrder),
@@ -846,8 +847,7 @@ export async function restartHost(
   }
   if (!reply.restartIssued) {
     throw new Error(
-      `restartHost failed (${reply.failure}) after it began to stop VMs, ` +
-        "and the host did not restart. " +
+      `restartHost failed (${reply.failure}). The host did not restart. ` +
         (reply.vmStateKnown
           ? `${reply.vmsStopped.length} VM(s) are off and stay off; the ` +
             "host-restart record names them."
@@ -855,7 +855,9 @@ export async function restartHost(
             "VM(s) are known to be off (the host-restart record names " +
             "them), and others named in shutdownVms may be off too. Check " +
             "every VM named in shutdownVms.") +
-        (reply.markerRemains
+        (reply.markerRemains === "unreadable"
+          ? " The restart marker could not be read. Check it before installing updates."
+          : reply.markerRemains
           ? " The restart marker could not be removed, so updatesInstall " +
             "refuses (restart-requested) until the next boot."
           : ""),

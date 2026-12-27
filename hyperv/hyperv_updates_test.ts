@@ -955,7 +955,7 @@ Deno.test("a requested restart keeps installs out until the next boot", () => {
   assert(marker > 0 && marker < restart);
   assert(
     r.indexOf("$markerCreated = $true") > 0 &&
-      r.indexOf("$markerCreated = $true") < r.indexOf("$hklm.CreateSubKey"),
+      r.indexOf("$markerCreated = $true") > marker,
   );
   assertStringIncludes(r, "$hklm.DeleteSubKey($restartMarker, $false)");
   // The install refuses while the key exists, under the lock, before cleanup.
@@ -1196,11 +1196,22 @@ Deno.test("the restart script reports stopped VMs on failure and removes its own
     tail,
     "if ($toStop.Count -eq 0 -and -not $markerRemains) { throw }",
   );
-  // A marker that cannot be removed is reported, not swallowed.
+  // Even if creation or cleanup fails, only the read can report a key.
   assertStringIncludes(
     tail,
-    "try { $hklm.DeleteSubKey($restartMarker, $false); $markerRemains = Test-Present ('HKLM:\\' + $restartMarker) } catch { $markerRemains = $true }",
+    String
+      .raw`if ($markerCreated) { try { $hklm.DeleteSubKey($restartMarker, $false) } catch {} }
+  $markerRemains = Read-RestartMarker`,
   );
+  assertStringIncludes(
+    RestartScript,
+    String.raw`function Read-RestartMarker {
+  try { return (Test-Present ('HKLM:\' + $restartMarker)) }
+  catch { return 'unreadable' }
+}`,
+  );
+  assertStringIncludes(tail, "markerRemains = (Read-RestartMarker)");
+  assertFalse(tail.includes("$markerRemains = $true"));
   assertStringIncludes(tail, "markerRemains = $markerRemains");
   assertStringIncludes(tail, "restartIssued = $false");
   assertFalse(RestartScript.includes("\n  return\n"));
@@ -1598,36 +1609,41 @@ Deno.test("restartHost warns to check stopped VMs when the reply is unusable", a
   assertStringIncludes(err.message, "restartHost reply");
 });
 
-Deno.test("a restart marker that could not be removed is recorded and said", async () => {
-  const written: unknown[] = [];
-  const err = await assertRejects(
-    () =>
-      runWith(
-        "restartHost",
-        { shutdownVms: ["vm1"], timeoutSec: 900 },
-        [
-          { stdout: JSON.stringify(PRE) },
-          {
-            stdout: JSON.stringify({
-              expiredUploadMarkers: [],
-              restartIssued: false,
-              failure: "restart-refused",
-              vmsStopped: ["vm1"],
-              vmStateKnown: true,
-              markerRemains: true,
-            }),
-          },
-        ],
-        written,
-      ),
-    Error,
-    "until the next boot",
-  );
-  assertStringIncludes(err.message, "restart marker could not be removed");
-  // deno-lint-ignore no-explicit-any
-  assertEquals((written[0] as any).markerRemains, true);
-});
-
+for (const state of [true, false, "unreadable"] as const) {
+  Deno.test("restart failure records marker read " + state, async () => {
+    const written: unknown[] = [];
+    const err = await assertRejects(
+      () =>
+        runWith(
+          "restartHost",
+          { shutdownVms: ["vm1"], timeoutSec: 900 },
+          [
+            { stdout: JSON.stringify(PRE) },
+            {
+              stdout: JSON.stringify({
+                expiredUploadMarkers: [],
+                restartIssued: false,
+                failure: "restart-refused",
+                vmsStopped: ["vm1"],
+                vmStateKnown: true,
+                markerRemains: state,
+              }),
+            },
+          ],
+          written,
+        ),
+      Error,
+      "restartHost failed",
+    );
+    assertEquals(err.message.includes("until the next boot"), state === true);
+    assertEquals(
+      err.message.includes("marker could not be read"),
+      state === "unreadable",
+    );
+    // deno-lint-ignore no-explicit-any
+    assertEquals((written[0] as any).markerRemains, state);
+  });
+}
 Deno.test("a search that fails before listing updates stores unchecked, never notOffered", async () => {
   // In the task: unchecked first; notOffered only after the whole list.
   const task = renderInstallTaskScript(TASK, [{ updateId: ID_A, revision: 1 }]);

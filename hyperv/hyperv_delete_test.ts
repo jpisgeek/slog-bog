@@ -559,3 +559,18 @@ foreach ($slot in @('unreadable.vhdx', 0)) {
     assert(result.success, new TextDecoder().decode(result.stderr));
   },
 });
+
+Deno.test("only a full first error line identifies a running upload", () => {
+  const id = "a".repeat(32);
+  const marker = "hyperv-upload:running:" + id;
+  for (
+    const text of [
+      "prefix " + marker,
+      "error\n" + marker,
+      marker + " extra",
+      marker + "0",
+    ]
+  ) {
+    assertEquals(classifyRemote(text), "unclassified");
+  }
+});

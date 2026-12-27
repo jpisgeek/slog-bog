@@ -58,6 +58,10 @@ const GENERIC: [RegExp, string][] = [
 
 /** One exact use each, with the reason it is safe. */
 const ALLOW: [string, string][] = [
+  [
+    "if ($markerCreated) { try { $hklm.DeleteSubKey($restartMarker, $false) } catch {} }",
+    "The next read reports whether the key exists or cannot be read.",
+  ],
   ["$result.ReturnValue -ne 0", "CIM returns a numeric status code"],
   ["$rgb.Length -ne (2 * $w * $h)", "RGB565 has two bytes per pixel"],
   [

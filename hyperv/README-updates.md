@@ -125,9 +125,9 @@ other update. Read `eulaAccepted` in the scan before you approve.
    that VMs named in `shutdownVms` may be off and to check them. If the VM
    states cannot be read at that point, the record says so
    (`vmStateKnown: false`) and the error tells you to check every VM in
-   `shutdownVms`. Removal of the restart key is then attempted; if it fails, the
-   record says so (`markerRemains: true`) and `updatesInstall` refuses until the
-   next boot, which removes the key.
+   `shutdownVms`. On success or failure, `markerRemains` is `true` if the key
+   exists, `false` if absent, or `"unreadable"` if the check fails. A present
+   key blocks `updatesInstall` until the next boot.
 4. `waitHost` is read-only. After a restart, Windows can restart a second time,
    so it waits until the boot time is newer than `sinceBootTime` and stays the
    same for `stableSec`, and until none of the restart signals it can read is

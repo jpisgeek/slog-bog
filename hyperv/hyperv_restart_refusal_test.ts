@@ -189,7 +189,13 @@ async function refuse(c: Case, marker: string, reason: string) {
           failed ? "" : JSON.stringify(before[index] ?? before[0] ?? {}),
         ])
           .stream(),
-        stderr: new Blob([failed ? `REMOTE-BEGIN ${marker} REMOTE-END` : ""])
+        stderr: new Blob([
+          failed
+            ? marker.startsWith("hyperv-upload:running:")
+              ? marker + "\r\nREMOTE-END"
+              : `REMOTE-BEGIN ${marker} REMOTE-END`
+            : "",
+        ])
           .stream(),
         status: Promise.resolve({
           code: failed ? 1 : 0,

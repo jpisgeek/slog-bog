@@ -596,10 +596,15 @@ export function refusalCode(text: string): string {
  * default and is only safe by luck.
  */
 export function classifyRemote(stderr: string): string {
+  const running = stderr.match(
+    /^hyperv-upload:running:([a-fA-F0-9]{32})(?=\r?\n|$)/,
+  );
   const marker = "hyperv-host:vm-cleanup-failed";
   const at = stderr.indexOf(marker);
   if (at > 0 && stderr.slice(0, at).trim()) {
-    return classifyRemote(stderr.slice(0, at)) + "; host-vm-cleanup-failed";
+    // Keep a partial line from becoming a complete upload marker.
+    return classifyRemote(stderr.slice(0, at) + " ") +
+      "; host-vm-cleanup-failed";
   }
   const stage = stderr.match(
     /win-image-stage:(mount-iso|resolve-media|select-edition|prepare-output|create-vhd|mount-vhd|partition-vhd|apply-image|install-boot-files|record-image|verify-image|publish-image|restore-image)\b/,
@@ -622,7 +627,6 @@ export function classifyRemote(stderr: string): string {
     new RegExp(`hyperv-host:(${HOST_REFUSALS.join("|")})\\b`),
   );
   if (work) return "host-" + work[1];
-  const running = stderr.match(/hyperv-upload:running:([a-f0-9]{32})\b/);
   if (running) {
     return "upload-running:" + running[1] +
       "; other uploads may also be running";

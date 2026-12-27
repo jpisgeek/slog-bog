@@ -175,7 +175,7 @@ async function listCheckpoints(
   signal: AbortSignal,
 ): Promise<z.infer<typeof PsCheckpointRow>[]> {
   const ps = `${resolveOneVm(vmName)}
-$c = @(Get-VMSnapshot -VM $vm |
+$c = @(Get-VMSnapshot -VM $vm -ErrorAction Stop |
   Select-Object VMName,Name,CreationTime,ParentSnapshotName,
     @{n='CheckpointType';e={$_.SnapshotType.ToString()}})
 [pscustomobject]@{ checkpoints=$c } | ConvertTo-Json -Depth 4 -Compress`
@@ -324,7 +324,7 @@ export async function checkpoint(
 # throwing, so a genuine failure still propagates while mere absence does not.
 # That keeps the earlier requirement -- a suppressed error must never read as
 # "no duplicate" -- without manufacturing the failure it was guarding against.
-$all = @(Get-VMSnapshot -VM $vm)
+$all = @(Get-VMSnapshot -VM $vm -ErrorAction Stop)
 $existing = @($all | Where-Object { Test-SameName $_.Name ${
         psQuote(args.name)
       } })
@@ -387,7 +387,7 @@ export async function restoreCheckpoint(
 # earlier round trip left a window in which a second case-variant checkpoint
 # could appear, and Restore-VMSnapshot would then roll back to whichever it
 # matched -- discarding a different span of work than was acknowledged.
-$all = @(Get-VMSnapshot -VM $vm)
+$all = @(Get-VMSnapshot -VM $vm -ErrorAction Stop)
 $snaps = @($all | Where-Object { Test-SameName $_.Name ${psQuote(args.name)} })
 if ($snaps.Count -ne 1) {
   throw "expected exactly one checkpoint matching the given name, found $($snaps.Count)"
@@ -436,7 +436,7 @@ export async function removeCheckpoint(
     withHostWork(
       `${resolveOneVm(args.vmName)}
 # Same reason as restore: the check and the deletion have to be one operation.
-$all = @(Get-VMSnapshot -VM $vm)
+$all = @(Get-VMSnapshot -VM $vm -ErrorAction Stop)
 $snaps = @($all | Where-Object { Test-SameName $_.Name ${psQuote(args.name)} })
 if ($snaps.Count -ne 1) {
   throw "expected exactly one checkpoint matching the given name, found $($snaps.Count)"

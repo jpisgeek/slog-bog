@@ -169,7 +169,7 @@ Deno.test("attachIso checks the host and hash before adding a drive and rolls ba
     "if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }",
     "if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }",
     "if ($Data.bootFirst -and @(Get-VMHardDiskDrive -VM $vm).Count -eq 0) { throw 'no hard disk for boot' }",
-    "$dvds = @(Get-VMDvdDrive -VM $vm)",
+    "$dvds = @(Get-VMDvdDrive -VM $vm -ErrorAction Stop)",
     "if ($dvds.Count -gt 0) {",
     "if ($dvds.Count -ne 1 -or -not (Test-SameName $dvds[0].Path $path)) { throw 'VM already has a DVD drive' }",
     "$firstBoot = Test-FirstDevice $dvds[0]",
@@ -184,7 +184,7 @@ Deno.test("attachIso checks the host and hash before adding a drive and rolls ba
   ordered(script, [
     "$dvd = Add-VMDvdDrive -VM $vm -Path $path -PassThru",
     "if ($Data.bootFirst) { Set-VMFirmware -VM $vm -FirstBootDevice $dvd }",
-    "$after = @(Get-VMDvdDrive -VM $vm)",
+    "$after = @(Get-VMDvdDrive -VM $vm -ErrorAction Stop)",
     "if ($after.Count -ne 1 -or -not (Test-SameName $after[0].Path $path)) { throw 'DVD read-back differs' }",
     "$firstBoot = Test-FirstDevice $after[0]",
     "if ($Data.bootFirst -and -not $firstBoot) { throw 'boot order read-back differs' }",
@@ -193,7 +193,7 @@ Deno.test("attachIso checks the host and hash before adding a drive and rolls ba
     "try {",
     "if ($null -eq $dvd) {",
     "# Add can fail after creating a drive. Do not remove an unidentified drive.",
-    "if (@(Get-VMDvdDrive -VM $vm).Count -ne 0) { throw 'DVD read-back differs' }",
+    "if (@(Get-VMDvdDrive -VM $vm -ErrorAction Stop).Count -ne 0) { throw 'DVD read-back differs' }",
     "} else {",
     "try { Remove-VMDvdDrive -VMDvdDrive $dvd -Confirm:$false }",
     "finally { Set-VMFirmware -VM $vm -BootOrder $order }",
@@ -244,7 +244,7 @@ Deno.test("detachIso repairs the boot order before removal and checks for no rem
     "Set-VMFirmware -VM $vm -FirstBootDevice $bootDisk",
     "if (-not (Test-FirstDevice $bootDisk)) { throw 'boot order read-back differs' }",
     "Remove-VMDvdDrive -VMDvdDrive $dvds[0] -Confirm:$false",
-    "if (@(Get-VMDvdDrive -VM $vm).Count -ne 0) { throw 'DVD read-back differs' }",
+    "if (@(Get-VMDvdDrive -VM $vm -ErrorAction Stop).Count -ne 0) { throw 'DVD read-back differs' }",
     "[pscustomobject]@{ firstBoot = $false } | ConvertTo-Json -Compress",
   ]);
   assertEquals(writes, [{

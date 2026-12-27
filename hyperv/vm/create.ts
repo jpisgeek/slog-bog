@@ -707,7 +707,7 @@ try {
   }
   if (-not $loggedIn) { throw 'stage' }
   $stage = 'checkpoint-present'
-  if (@(Get-VMSnapshot -VM $vm).Count -ne 0) { throw 'stage' }
+  if (@(Get-VMSnapshot -VM $vm -ErrorAction Stop).Count -ne 0) { throw 'stage' }
   $stage = 'rotate'
   $current = [pscredential]::new('Administrator', [Net.NetworkCredential]::new('', [string]$Data.adminPassword).SecurePassword)
   # Only a SecureString crosses to the guest: PowerShell Direct encrypts it in
@@ -1014,7 +1014,7 @@ try {
   $dynamic = (Get-VMMemory -VM $vm).DynamicMemoryEnabled
   if ($dynamic -isnot [bool] -or $dynamic) { throw 'dynamic memory read-back differs' }
   if ($vm.AutomaticCheckpointsEnabled -isnot [bool] -or $vm.AutomaticCheckpointsEnabled) { throw 'automatic checkpoints read-back differs' }
-  if (@(Get-VMSnapshot -VM $vm).Count -ne 0) { throw 'new VM has checkpoints' }
+  if (@(Get-VMSnapshot -VM $vm -ErrorAction Stop).Count -ne 0) { throw 'new VM has checkpoints' }
   $template = $null
   if (Test-SameText $wantBoot 'On') {
     $template = [string]$firmware.SecureBootTemplate

@@ -162,7 +162,7 @@ export const DiskResizeRecord = z.object({
 const DiskCheck = OffVmScript + PathPresence + FileIdentity + FolderCase +
   CasePath +
   VmDrivePaths + DiskChain + String.raw`
-if (@(Get-VMSnapshot -VM $vm).Count -ne 0) { throw 'VM must have no checkpoints' }
+if (@(Get-VMSnapshot -VM $vm -ErrorAction Stop).Count -ne 0) { throw 'VM must have no checkpoints' }
 $path = $Data.diskPath
 Assert-CaseInsensitivePath $path
 $id = Get-FileIdentity $path
@@ -338,7 +338,7 @@ const SettingsResult = String.raw`
 const SetProcessorScript = OffVmScript + String.raw`
 if ($Data.nestedVirtualization) {
 ` + StaticMemoryGuard + String.raw`
-  if (@(Get-VMSnapshot -VM $vm).Count -gt 0) { throw 'VM must have no checkpoints' }
+  if (@(Get-VMSnapshot -VM $vm -ErrorAction Stop).Count -gt 0) { throw 'VM must have no checkpoints' }
 }
 if ($Data.nestedVirtualization) { Set-VM -VM $vm -AutomaticStopAction ShutDown }
 if ($null -eq $Data.nestedVirtualization) {
@@ -456,7 +456,7 @@ export const AttachIsoArgs = IsoTarget.extend({
 
 const IsoVm = RESOLVE_ONE_VM_FROM_DATA + String.raw`
 if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
-$dvds = @(Get-VMDvdDrive -VM $vm)
+$dvds = @(Get-VMDvdDrive -VM $vm -ErrorAction Stop)
 function Test-FirstDevice($drive) {
   $first = @((Get-VMFirmware -VM $vm).BootOrder)[0]
   if ($null -eq $first) { throw 'boot-order-empty' }
@@ -516,7 +516,7 @@ $vm = Get-VM -Id $vm.Id
 if (-not (Test-SameText $vm.State.ToString() 'Off')) { throw 'VM must be Off' }
 if (-not (Test-SameText $vm.Name $Data.vmName)) { throw 'VM name differs' }
 if ($Data.bootFirst -and @(Get-VMHardDiskDrive -VM $vm).Count -eq 0) { throw 'no hard disk for boot' }
-$dvds = @(Get-VMDvdDrive -VM $vm)
+$dvds = @(Get-VMDvdDrive -VM $vm -ErrorAction Stop)
 if ($dvds.Count -gt 0) {
   if ($dvds.Count -ne 1 -or -not (Test-SameName $dvds[0].Path $path)) { throw 'VM already has a DVD drive' }
   $firstBoot = Test-FirstDevice $dvds[0]
@@ -533,7 +533,7 @@ $dvd = $null
 try {
   $dvd = Add-VMDvdDrive -VM $vm -Path $path -PassThru
   if ($Data.bootFirst) { Set-VMFirmware -VM $vm -FirstBootDevice $dvd }
-  $after = @(Get-VMDvdDrive -VM $vm)
+  $after = @(Get-VMDvdDrive -VM $vm -ErrorAction Stop)
   if ($after.Count -ne 1 -or -not (Test-SameName $after[0].Path $path)) { throw 'DVD read-back differs' }
   $firstBoot = Test-FirstDevice $after[0]
   if ($Data.bootFirst -and -not $firstBoot) { throw 'boot order read-back differs' }
@@ -542,7 +542,7 @@ try {
   try {
     if ($null -eq $dvd) {
       # Add can fail after creating a drive. Do not remove an unidentified drive.
-      if (@(Get-VMDvdDrive -VM $vm).Count -ne 0) { throw 'DVD read-back differs' }
+      if (@(Get-VMDvdDrive -VM $vm -ErrorAction Stop).Count -ne 0) { throw 'DVD read-back differs' }
     } else {
       try { Remove-VMDvdDrive -VMDvdDrive $dvd -Confirm:$false }
       finally { Set-VMFirmware -VM $vm -BootOrder $order }
@@ -591,7 +591,7 @@ if ($firstBoot) {
   }
 }
 Remove-VMDvdDrive -VMDvdDrive $dvds[0] -Confirm:$false
-if (@(Get-VMDvdDrive -VM $vm).Count -ne 0) { throw 'DVD read-back differs' }
+if (@(Get-VMDvdDrive -VM $vm -ErrorAction Stop).Count -ne 0) { throw 'DVD read-back differs' }
 [pscustomobject]@{ firstBoot = $false } | ConvertTo-Json -Compress
 `;
 

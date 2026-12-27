@@ -1347,7 +1347,10 @@ Deno.test("checkpoint probes list and filter, never -Name a new name", async () 
   // real collision would have proceeded. Exactly backwards.
   const src = await readHypervSource();
   assertEquals(src.includes("Get-VMSnapshot -VM $vm -Name"), false);
-  assertStringIncludes(src, "$all = @(Get-VMSnapshot -VM $vm)");
+  assertStringIncludes(
+    src,
+    "$all = @(Get-VMSnapshot -VM $vm -ErrorAction Stop)",
+  );
 });
 
 Deno.test("disk deletion collects the chain, not just the attached leaf", async () => {

@@ -417,6 +417,7 @@ const CASES: Case[] = [
       {
         expiredUploadMarkers: [],
         restartIssued: true,
+        markerRemains: true,
         lastBootTime: "2026-12-23T10:00:00.0000000Z",
         vmsStopped: ["vm1"],
       },
@@ -1973,4 +1974,24 @@ Deno.test("restartHost records both expired upload IDs", async () => {
     expiredUploadMarkers,
   }]);
   assertEquals((written[0] as Json).expiredUploadMarkers, expiredUploadMarkers);
+});
+
+Deno.test("DVD and snapshot queries stop on error", () => {
+  for (const dir of ["vm", "_lib"]) {
+    const root = new URL("./" + dir + "/", import.meta.url);
+    for (const file of Deno.readDirSync(root)) {
+      if (!file.isFile || !file.name.endsWith(".ts")) continue;
+      const src = Deno.readTextFileSync(new URL(file.name, root));
+      for (const line of src.split("\n")) {
+        if (/^\s*(#|\/\/)/.test(line)) continue;
+        for (
+          const [query] of line.matchAll(
+            /Get-VM(?:DvdDrive|Snapshot)\b[^)|;]*/gi,
+          )
+        ) {
+          assertStringIncludes(query, "-ErrorAction Stop", file.name);
+        }
+      }
+    }
+  }
 });
