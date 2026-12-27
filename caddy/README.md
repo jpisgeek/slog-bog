@@ -299,6 +299,41 @@ resources. It is never a production proxy check or a grant to deploy there.
 
 ## Security
 
+**Threat model.** This model is for one operator who runs one Caddy host. It
+trusts the operator, the authors of the workflows that call it, root on the
+Caddy host, and the SSH account that Swamp uses there. That account should have
+one sudo rule: the helper. The helper does not trust its input, because that
+account can call it without this extension.
+
+What it defends against:
+
+- Caller-chosen paths. The Caddyfile, Caddy and `systemctl` paths are fixed. A
+  CA or hash file must be in its own fixed folder. Protected paths must not be
+  symlinks or writable by other users.
+- Text that adds Caddy directives. Unknown fields are refused, and each value
+  must match a strict pattern. Blocks read back from the Caddyfile must match
+  the same patterns.
+- Work on an old view. The digest from `inspect` must match the Caddyfile. Caddy
+  must validate a change before it replaces the file.
+- A bad login file. The helper checks the hash file of every managed login in
+  the configuration before each reload that it starts. It never puts the hash in
+  a result, an error or the Caddyfile.
+- Clients outside the allowlist. In a managed route they get 403 before the
+  login, the redirect and the backend.
+
+What it does not defend against:
+
+- Root on the Caddy host, including a root process that ignores the lock.
+- Password guessing. There is no limit on login attempts.
+- A client that reaches the backend around Caddy. Restrict the backend itself.
+- A compromised Swamp host, SSH account or workflow. It can do all that the
+  helper allows: publish any backend that Caddy can reach, change an allowlist,
+  or remove a login or a managed route.
+- A failed reload when the earlier configuration names a bad login file. The
+  requested configuration then stays on disk, and what Caddy runs is unknown. If
+  the request removed a login, a later reload or restart opens that route to its
+  allowlist without a password.
+
 Root helper privilege is a real operator capability. Native child calls use the
 existing `@swamp/ssh` definition, not a new credential or nested CLI. They are
 delegated model capability, **not** a per-target grant check for the triggering
