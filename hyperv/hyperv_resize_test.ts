@@ -191,7 +191,7 @@ Deno.test("resizeDisk guards the change and verifies it inside one host work slo
     ),
   );
   assert(before.includes("Get-VMHardDiskDrive -VMSnapshot $snapshot"));
-  assert(after.includes("finally { Exit-HostWork $hostWork }"));
+  assert(after.includes("finally { Exit-HostWork $hostWork $hostWorkDone }"));
 });
 
 Deno.test("resizeDisk classifies host refusals and never writes on failure", async () => {

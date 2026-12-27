@@ -351,19 +351,22 @@ function Enter-HostWork {
   $gate.Dispose()
   $count
 }
-function Exit-HostWork($count) {
+function Exit-HostWork($count, $done) {
   # The session's end does not release a slot, so this release matters; a
   # failed one leaves the slot taken, which only makes restartHost refuse.
+  # Only a script that finished reports it: a script error is kept.
   try { [void]$count.Release() }
-  catch { throw "hyperv-host:work-release-failed" }
+  catch { if ($done) { throw "hyperv-host:work-release-failed" } }
   finally { $count.Dispose() }
 }
 `;
 
 /** Run a script as long VM or image work: one slot for its whole run. */
 export function withHostWork(script: string): string {
-  return HOST_WORK + "$hostWork = Enter-HostWork\ntry {\n" + script +
-    "\n} finally { Exit-HostWork $hostWork }\n";
+  return HOST_WORK +
+    "$hostWork = Enter-HostWork\n$hostWorkDone = $false\ntry {\n" +
+    script +
+    "\n$hostWorkDone = $true\n} finally { Exit-HostWork $hostWork $hostWorkDone }\n";
 }
 
 /**
@@ -393,8 +396,10 @@ function Test-HostWorkRunning {
 
 /** The script inside withHostWork, or an error if it is not wrapped. */
 export function unwrapHostWork(script: string): string {
-  const head = HOST_WORK + "$hostWork = Enter-HostWork\ntry {\n";
-  const tail = "\n} finally { Exit-HostWork $hostWork }\n";
+  const head = HOST_WORK +
+    "$hostWork = Enter-HostWork\n$hostWorkDone = $false\ntry {\n";
+  const tail =
+    "\n$hostWorkDone = $true\n} finally { Exit-HostWork $hostWork $hostWorkDone }\n";
   if (!script.startsWith(head) || !script.endsWith(tail)) {
     throw new Error("script is not wrapped as host work");
   }

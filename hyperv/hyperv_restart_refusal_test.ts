@@ -21,7 +21,8 @@ type Case = {
   readBack?: boolean;
 };
 
-const WORK_START = HOST_WORK + "$hostWork = Enter-HostWork\ntry {\n";
+const WORK_START = HOST_WORK +
+  "$hostWork = Enter-HostWork\n$hostWorkDone = $false\ntry {\n";
 
 const LINUX_KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGV1K2ZLpIKGtS1ULVwlvdP1Q2kFqYn9+jfNIHVSzFJd fixture@example.invalid";

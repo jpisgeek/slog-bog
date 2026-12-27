@@ -96,7 +96,7 @@ Deno.test("withHostWork releases the slot in finally, around the whole script", 
   assertStringIncludes(HOST_WORK, "function Test-Present");
   assert(
     wrapped.endsWith(
-      "$hostWork = Enter-HostWork\ntry {\nWrite-Output 1\n} finally { Exit-HostWork $hostWork }\n",
+      "$hostWork = Enter-HostWork\n$hostWorkDone = $false\ntry {\nWrite-Output 1\n$hostWorkDone = $true\n} finally { Exit-HostWork $hostWork $hostWorkDone }\n",
     ),
   );
   assertEquals(unwrapHostWork(wrapped), "Write-Output 1");
@@ -125,13 +125,24 @@ Deno.test("work takes its slot first, then checks the gate, and gives the slot b
   assertStringIncludes(enter, 'throw "hyperv-host:work-full"');
 });
 
-Deno.test("a failed host work release reports a fixed code and disposes the handle", () => {
+Deno.test("a failed host work release reports a fixed code only after the script finished", () => {
   const exit = HOST_WORK.slice(HOST_WORK.indexOf("function Exit-HostWork"));
+  assertStringIncludes(exit, "function Exit-HostWork($count, $done) {");
   assertStringIncludes(
     exit,
     `try { [void]$count.Release() }
-  catch { throw "hyperv-host:work-release-failed" }
+  catch { if ($done) { throw "hyperv-host:work-release-failed" } }
   finally { $count.Dispose() }`,
+  );
+  // A script error leaves $hostWorkDone false, so a failed release cannot
+  // replace it: the flag is set only after the last line of the script.
+  const wrapped = withHostWork("throw 'first'");
+  const body = wrapped.slice(wrapped.indexOf("$hostWork = Enter-HostWork"));
+  assert(
+    body.indexOf("$hostWorkDone = $false") < body.indexOf("throw 'first'") &&
+      body.indexOf("throw 'first'") < body.indexOf("$hostWorkDone = $true") &&
+      body.indexOf("$hostWorkDone = $true") <
+        body.indexOf("finally { Exit-HostWork $hostWork $hostWorkDone }"),
   );
   assertEquals(
     classifyRemote("hyperv-host:work-release-failed private detail"),
