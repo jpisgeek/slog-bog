@@ -413,7 +413,8 @@ up to `timeoutSec` (default 1200 seconds) plus about five minutes for VM
 creation and cleanup.
 
 **Delete.** If you rename a VM, `delete` keeps the folder because its name no
-longer matches the VM name, so remove it by hand.
+longer matches the VM name. Remove it by hand after you check that it holds no
+disk you want to keep.
 
 **Host work.** `createVm`, `provisionWindows`, `provisionLinux`, `resizeDisk`,
 `attachIso`, `delete` and the three checkpoint methods hold a slot in a
