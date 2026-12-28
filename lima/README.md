@@ -11,7 +11,7 @@ X11, host keys, and proxy environment all switched off. It records what it
 observes, refuses what it does not own, and stops on drift rather than reshaping
 a VM underneath whatever is running in it.
 
-**Version** `2026.11.19.2` · **License** MIT · **Source**
+**Version** `2026.12.28.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/lima
 
 ## Install
@@ -117,25 +117,36 @@ inspected. Never a rollback step.
 
 ### Data written
 
-| resource       | lifetime | fields                                                                                                                                                                                                  | description                                                                                                                     |
-| -------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `host`         | infinite | `observedAt`, `limactl`, `limaVersion`, `expectedLimaVersion`, `vmTypeSupported`, `limaHome`, `hostOs`, `hostArch`, `instancesInHome`, `prerequisites`                                                  | What the Mac and its limactl offer: version, backend support, the dedicated home, and every unmet prerequisite.                 |
-| `instance`     | infinite | `observedAt`, `name`, `limaHome`, `state`, `status`, `dir`, `vmType`, `arch`, `cpus`, `memoryBytes`, `diskBytes`, `sshLocalPort`, `limaVersion`, `errors`, `createdConfigHash`, `lastAction`, `changed` | Observed state of the one instance this model may own: missing, unmanaged, owned, or unknown, with Lima's own status and sizes. |
-| `plan`         | infinite | `renderedAt`, `action`, `configHash`, `imageDigest`, `limaVersion`, `observedState`, `observedStatus`, `validated`, `diff`, `prerequisites`                                                             | The rendered configuration's hash, the action it implies, the keys that drifted, and what still blocks it.                      |
-| `verification` | infinite | `observedAt`, `pass`, `checks`                                                                                                                                                                          | Isolation and identity checks against the running guest, each named with its own pass/fail.                                     |
+| resource       | lifetime | fields                                                                                                                                                                                                  | description                                                                                                                                       |
+| -------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`         | infinite | `observedAt`, `limactl`, `limaVersion`, `expectedLimaVersion`, `vmTypeSupported`, `limaHome`, `hostOs`, `hostArch`, `instancesInHome`, `prerequisites`                                                  | What the Mac and its limactl offer: version, backend support, the dedicated home, and every unmet prerequisite.                                   |
+| `instance`     | infinite | `observedAt`, `name`, `limaHome`, `state`, `status`, `dir`, `vmType`, `arch`, `cpus`, `memoryBytes`, `diskBytes`, `sshLocalPort`, `limaVersion`, `errors`, `createdConfigHash`, `lastAction`, `changed` | Observed state of the one instance this model may own: missing, unmanaged, owned, an orphan marker, or unknown, with Lima's own status and sizes. |
+| `plan`         | infinite | `renderedAt`, `action`, `configHash`, `imageDigest`, `limaVersion`, `observedState`, `observedStatus`, `validated`, `diff`, `unknownFields`, `prerequisites`                                            | The rendered configuration's hash, the action it implies, the keys that drifted, and what still blocks it.                                        |
+| `verification` | infinite | `observedAt`, `pass`, `checks`                                                                                                                                                                          | Isolation and identity checks against the running guest, each named with its own pass/fail.                                                       |
 
 ## Example
 
 ```yaml
+# First use, from an empty Swamp repository to a running VM. Install Lima
+# first; `limactl --version` gives the version to approve below.
+#
+# 1. Create the behavior. This writes a definition file and prints its path.
+#
+#      swamp behavior create @jpisgeek/lima assistant
+#
+# 2. Put your settings under globalArguments in that file:
 globalArguments:
   name: assistant-vm
   # A dedicated LIMA_HOME. Never ~/.lima, so nothing inherited from other
-  # instances or global overrides can change this one.
+  # instances or global overrides can change this one. Keep it short: Lima
+  # puts sockets there, and macOS limits a socket path to 104 characters.
   limaHome: /opt/lima-homes/assistant
-  limaVersion: 2.2.0
+  # Without a leading v. The official binary prints v2.3.1, Homebrew's 2.3.1.
+  limaVersion: 2.3.1
   arch: aarch64
   image:
-    location: https://cloud-images.example.com/ubuntu-24.04-server-cloudimg-arm64.img
+    # A dated release image, with the digest from its SHA256SUMS file.
+    location: https://cloud-images.example.com/release-20260101/ubuntu-24.04-server-cloudimg-arm64.img
     arch: aarch64
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   cpus: 4
@@ -145,10 +156,28 @@ globalArguments:
   portForwards:
     - guestPort: 7830
       hostPort: 17830
+  # Optional: reviewed scripts, each with its SHA-256 (shasum -a 256 <file>).
   provision:
     - mode: system
       file: /srv/reviewed/provision-base.sh
       sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+# 3. Look, then plan. Read the plan's action and prerequisites.
+#
+#      swamp behavior run assistant inspect
+#      swamp behavior run assistant plan --json
+#
+# 4. Create the VM with the configHash of the plan that you read, start it,
+#    and check it from the inside:
+#
+#      swamp behavior run assistant create --input configHash=<configHash>
+#      swamp behavior run assistant start
+#      swamp behavior run assistant verify --json
+#
+# 5. Later, stop it, and delete it with its disk:
+#
+#      swamp behavior run assistant stop
+#      swamp behavior run assistant destroy \
+#        --input confirmName=assistant-vm --input preservation=no-unique-data
 ```
 
 ## Caveats
@@ -158,23 +187,57 @@ approved `limactl`, records the hash, and says whether applying it means
 `create`, `noop`, `replacement-required`, or that something blocks it. `create`
 wants that hash back as its one argument and refuses any other, so a plan nobody
 read cannot become a VM. It also refuses an instance that already exists under
-the name, owned or not: Lima has no instance identity beyond name and directory,
-so this model writes an ownership marker at create and treats anything without a
-matching marker as somebody else's. Drift is never repaired. A changed CPU
-count, disk, image, mount, or provisioning script makes the next plan say
-`replacement-required` and list the keys that moved; the old instance stays
-exactly as it was until a person decides. A create that fails part-way deletes
-nothing either, on purpose, because a half-made VM with its logs is worth more
-to the person fixing it than a clean directory. `destroy` is its own method with
-its own arguments: the exact name typed back, a preservation decision, a fresh
-inspection, and a stopped instance. It is never a rollback step. `verify` reads
-the guest as well as Lima's config: actual mounts, OS and architecture,
-readiness, and the forwarding rules, each as a named check. Isolation here is
-about what the guest is handed, not about the network. A VM can still reach the
-Mac and the LAN unless something outside the VM says otherwise, and the model
-makes no claim about that. Nothing is persisted from the child's environment,
-and process output is capped and escaped before it reaches a resource or a log
-line.
+the name, owned or not.
+
+Lima has no instance identity beyond name and directory, so this model makes
+one. Before `create` it writes an ownership marker with a random ID, and it puts
+the same ID into the VM's template as a last comment line. Lima keeps that file
+as `lima.yaml` in the instance directory. A VM is `owned` only if the marker,
+that line and the directory's inode all fit. So a new VM with the old name, a
+clone, a rename, a home restored from a backup, and a `limactl edit` that drops
+the line are all `unmanaged`, and nothing here will stop or delete them.
+
+Drift is never repaired. A changed CPU count, disk, image, mount, or
+provisioning script makes the next plan say `replacement-required` and list the
+fields that moved; the old instance stays exactly as it was until a person
+decides.
+
+What Lima prints is compared with the approved render and Lima's own defaults,
+field by field. `start` refuses a VM with a field that differs, is missing, or
+is unknown and set to something, and names it. An unknown field that is off
+(`false`, empty or `null`) does not block. `plan` lists it in `unknownFields`
+and `verify` says "unknown field, not checked": this model does not know what it
+means, and off can also mean that a protection is off. Look such a field up in
+the Lima release notes. `inspect`, `stop` and `destroy` do not depend on the
+configuration. A provisioning script with `{{` in it is a template for Lima, so
+the guest would get another text than the reviewed one, and `start` refuses it.
+
+A create that fails part-way deletes nothing either, on purpose, because a
+half-made VM with its logs is worth more to the person fixing it than a clean
+directory. The error says what is left. If the VM is recorded as ours, `stop`
+and `destroy` can remove it.
+
+Clean up by hand: if `create` says that a directory is not proven to be ours, or
+`inspect` says `unmanaged` for a VM that you know is yours, this model will not
+delete it. Look at it with `LIMA_HOME=<limaHome> limactl list`, be sure that it
+is the right one, and run `LIMA_HOME=<limaHome> limactl delete <name>`. If Lima
+does not list it, look into `<limaHome>/<name>` and remove that directory
+yourself. A marker of this model that is left without a VM does not block the
+next `create`. An unreadable marker does: look at
+`<limaHome>/.swamp-owned/<name>.json` and remove it.
+
+`destroy` is its own method with its own arguments: the exact name typed back, a
+preservation decision, a fresh inspection, and a stopped instance. It is never a
+rollback step. `verify` reads the guest as well as Lima's config: actual mounts,
+OS and architecture, readiness, and the forwarding rules, each as a named check.
+Only Ubuntu guests pass the guest identity check.
+
+Isolation here is about what the guest is handed, not about the network. A VM
+can still reach the LAN and the Mac, also services that listen only on the Mac's
+127.0.0.1 (through the host name that Lima adds in the guest), unless something
+outside the VM says otherwise, and the model makes no claim about that. Nothing
+is persisted from the child's environment, and process output is capped and
+escaped before it reaches a resource or a log line.
 
 ## Security
 
@@ -201,35 +264,53 @@ the way the rest of the definition is trusted, and that the guest is
 network-isolated, which it is not. A Lima VM reaches the host and the LAN unless
 something outside it says otherwise, and the model states that rather than
 claiming a boundary it does not enforce. Ownership rests on a marker file in the
-Lima home written at create; anyone with write access to that home can forge it,
-so the home should belong to the operator alone. Config artifacts are written by
-plan and create with infinite lifetime and garbage collection retaining 10
-versions. They contain the complete rendered config, image location/digest,
-mounts, forwards, and full provisioning script bodies; Lima also retains
-configuration and scripts. Scripts MUST be reviewed and credential-free: hash
-pinning establishes identity, not secrecy. Never embed passwords, tokens, keys
-or secret retrieval output; no protected secret delivery path exists here. Image
-URLs require HTTPS without userinfo, query or fragment. Every method enforces a
-canonical dedicated home and resolves mounts; aliases and denied targets fail
-closed. Mutations recheck paths, host prerequisites and ownership under lock.
-Start checks the creation hash and complete observed configuration, even if
-already running. Unknown/malformed VM configuration fields fail closed;
-unrelated host metadata is discarded. Lima 2.3.0 passed host inspection and
-plan/template validation on macOS; this does not establish guest boot or
-lifecycle compatibility. Offline fake-process tests do not establish live Lima
-compatibility. Locks use a persistent lock file and a nonblocking OS advisory
-lock: process exit releases exclusion, and age never steals a live operation's
-lock. The legacy lockStaleSec input is retained for compatibility but no longer
-unlocks anything. A legacy or unreadable lock file fails closed for manual
-inspection; this model never deletes one automatically. All model versions
-sharing a home must use this lock protocol; the operator must not alter lock
-files during runs. On a command deadline or caller cancellation, the owned
-limactl process gets SIGTERM, then SIGKILL after a 250 ms grace period if still
-running. Output readers are cancelled too, so inherited pipes cannot keep the
-call pending. The model waits for that child to exit before releasing its
-mutation lock and preserves the caller's cancellation reason. This is not a VM
-rollback or a guarantee that guest activity or detached descendants have
-stopped; inspect state before retrying a cancelled mutation.
+Lima home and a line in the VM's `lima.yaml`; anyone with write access to that
+home can forge both, so the home should belong to the operator alone. Only this
+model may create VMs there: `limactl create` itself has a gap between its look
+at the name and its own directory, so another program that creates, clones or
+renames a VM to the same name at the same moment can damage either VM, and this
+model cannot prevent that.
+
+Guest ports: the last forwarding rule ignores every port that is not listed, on
+any guest address. Versions before 2026.12.28.1 had a rule that Lima does not
+apply to guest services on 0.0.0.0 or [::], so Lima would have forwarded those
+to the Mac's 127.0.0.1. Those versions could not finish a `create` on Lima
+2.2.0, 2.3.0 or 2.3.1.
+
+Config artifacts are written by plan and create with infinite lifetime and
+garbage collection retaining 10 versions. They contain the complete rendered
+config, image location/digest, mounts, forwards, and full provisioning script
+bodies; Lima also retains configuration and scripts. Scripts MUST be reviewed
+and credential-free: hash pinning establishes identity, not secrecy. Never embed
+passwords, tokens, keys or secret retrieval output; no protected secret delivery
+path exists here. Image URLs require HTTPS without userinfo, query or fragment.
+Every method enforces a canonical dedicated home and resolves mounts; aliases
+and denied targets fail closed. Mutations recheck paths, host prerequisites and
+ownership under lock. Start checks the creation hash and complete observed
+configuration, even if already running. Unrelated facts about an instance are
+discarded; every field of the VM configuration is looked at. An answer that
+cannot be read fails closed, and the error names the field.
+
+Compatibility: the full life of a VM (inspect, plan, create, start, verify,
+stop, destroy) ran through this model on Apple silicon with the official Lima
+2.2.0 and 2.3.0 binaries and Homebrew's 2.3.1, with an Ubuntu 24.04 guest. The
+unit tests use the real output of the three official binaries. Other Lima
+versions and Intel Macs are not tested. After a Lima update, set `limaVersion`
+and read a new `plan` before you start a VM.
+
+Locks use a persistent lock file and a nonblocking OS advisory lock: process
+exit releases exclusion, and age never steals a live operation's lock. The
+legacy lockStaleSec input is retained for compatibility but no longer unlocks
+anything. A legacy or unreadable lock file fails closed for manual inspection;
+this model never deletes one automatically. All model versions sharing a home
+must use this lock protocol; the operator must not alter lock files during runs.
+On a command deadline or caller cancellation, the owned limactl process gets
+SIGTERM, then SIGKILL after a 250 ms grace period if still running. Output
+readers are cancelled too, so inherited pipes cannot keep the call pending. The
+model waits for that child to exit before releasing its mutation lock and
+preserves the caller's cancellation reason. This is not a VM rollback or a
+guarantee that guest activity or detached descendants have stopped; inspect
+state before retrying a cancelled mutation.
 
 See [SECURITY.md](https://github.com/jpisgeek/slog-bog/blob/main/SECURITY.md)
 for the release gates every version passes before it reaches the registry.

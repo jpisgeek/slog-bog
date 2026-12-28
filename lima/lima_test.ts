@@ -22,21 +22,23 @@ import {
   assertRejects,
   assertStringIncludes,
 } from "jsr:@std/assert@1.0.14";
+import os from "node:os";
 import {
   acquireLock,
   canonical,
   childEnv,
+  compareConfig,
   configChecks,
-  diffKeys,
   GlobalArgsSchema,
   limactlArgs,
-  LimaInfoSchema,
   markerPath,
   model as behavior,
   mountIsDenied,
   observe,
   ownership,
+  parseInfo,
   parseList,
+  readDirIdentity,
   renderTemplate,
   runLimactl,
   safeText,
@@ -45,6 +47,13 @@ import {
 } from "./lima.ts";
 
 const DIGEST = "sha256:" + "7d".repeat(32);
+const CREATE_ID = "11111111-2222-4333-8444-555555555555";
+// The account in the cleaned fixtures. The model compares with the host user,
+// so the tests answer for it (and need no --allow-sys).
+os.userInfo = (() => ({
+  username: "operator",
+  uid: 501,
+})) as unknown as typeof os.userInfo;
 const HOME = Deno.env.get("HOME") ?? "/Users/nobody";
 
 function args(over: Record<string, unknown> = {}) {
@@ -217,7 +226,14 @@ Deno.test("the rendered template states every isolation setting explicitly", () 
   const pf = t.portForwards;
   assertEquals(pf[0].hostIP, "127.0.0.1");
   assertEquals(pf[0].hostPort, 17830);
-  assertEquals(pf[pf.length - 1], { guestPortRange: [1, 65535], ignore: true });
+  // guestIP 127.0.0.1, Lima's default, would let 0.0.0.0 and [::] through.
+  assertEquals(pf[pf.length - 1], {
+    guestIP: "0.0.0.0",
+    guestIPMustBeZero: false,
+    guestPortRange: [1, 65535],
+    proto: "any",
+    ignore: true,
+  });
   assert(!("mountType" in t), "no mount type without mounts");
 });
 
@@ -231,16 +247,6 @@ Deno.test("render is deterministic and the hash moves with any input", async () 
   );
   assert(ha !== hc);
   assertMatch(ha, /^[0-9a-f]{64}$/);
-  assertEquals(
-    diffKeys(
-      a,
-      renderTemplate(
-        GlobalArgsSchema.parse(args({ cpus: 5, disk: "50GiB" })),
-        [],
-      ),
-    ),
-    ["cpus", "disk"],
-  );
 });
 
 Deno.test("canonical JSON sorts keys at every level", () => {
@@ -294,21 +300,51 @@ Deno.test("safeText escapes control and format characters and bounds length", ()
   assertEquals(safeText("x".repeat(300)).length, 201);
 });
 
-Deno.test("parseList accepts an array, newline objects, and empty; refuses garbage", () => {
+Deno.test("parseList accepts an array, newline objects, and empty; names what it cannot read", () => {
   const one = { name: "a", status: "Stopped", dir: "/h/a" };
-  assertEquals(parseList("")?.length, 0);
-  assertEquals(parseList(JSON.stringify([one]))?.length, 1);
-  assertEquals(
-    parseList(
-      JSON.stringify(one) + "\n" + JSON.stringify({ ...one, name: "b" }),
-    )?.length,
-    2,
-  );
-  assertEquals(parseList("not json"), null);
-  assertEquals(
-    parseList(JSON.stringify({ name: "a" })),
-    null,
-    "missing status/dir is malformed, not empty",
+  const line = JSON.stringify(one);
+  assertEquals(parseList("", "a"), { count: 0, instance: null });
+  assertEquals((parseList(`[${line}]`, "a") as any).instance.dir, "/h/a");
+  // Another VM is only counted, so a strange one cannot block ours.
+  const other = JSON.stringify({ name: "b", status: 7 });
+  const both = parseList(`${line}\n${other}`, "a") as any;
+  assertEquals(both.count, 2);
+  assertEquals(both.instance.name, "a");
+  for (
+    const [text, field] of [
+      ["not json", "not JSON"],
+      [JSON.stringify({ status: "Stopped" }), "field name: expected string"],
+      [JSON.stringify({ name: "a", status: "x" }), "field dir: expected"],
+      [JSON.stringify({ ...one, cpus: "SECRET" }), "field cpus: expected"],
+      [JSON.stringify([one, one]), "two instances"],
+    ]
+  ) {
+    const problem = (parseList(text, "a") as any).problem;
+    assertStringIncludes(problem, field);
+    assert(!problem.includes("SECRET"));
+  }
+});
+
+Deno.test("limactl info: one leading v is accepted, another version is not hidden", () => {
+  const facts = { limaHome: "/h", vmTypes: ["vz"], templates: [] };
+  for (
+    const [version, read] of [
+      ["2.3.1", "2.3.1"],
+      ["v2.3.1", "2.3.1"],
+      ["vv2.3.1", "vv2.3.1"],
+      ["v2.3.1-5-gabc", "2.3.1-5-gabc"],
+    ]
+  ) {
+    assertEquals(parseInfo(JSON.stringify({ ...facts, version })), {
+      info: { version: read, limaHome: "/h", vmTypes: ["vz"] },
+    });
+  }
+  assertStringIncludes(
+    (parseInfo(
+      JSON.stringify({ ...facts, version: "2", vmTypes: "vz" }),
+    ) as any)
+      .problem,
+    "field vmTypes: expected array",
   );
 });
 
@@ -326,23 +362,44 @@ Deno.test("ownership needs the marker to match model, name, home, and instance d
     name: g.name,
     limaHome: g.limaHome,
     instanceDir: inst.dir,
+    createId: CREATE_ID,
+    instanceInode: 7,
     configHash: "0".repeat(64),
     imageDigest: DIGEST,
     createdAt: "2026-09-19T00:00:00Z",
   };
-  assertEquals(ownership(marker, inst, g, id), "owned");
-  assertEquals(ownership(null, inst, g, id), "unmanaged");
-  assertEquals(ownership("malformed", inst, g, id), "unmanaged");
+  const vm = { createId: CREATE_ID, inode: 7 };
+  const state = (m: any, i: any, d: any) => ownership(m, i, d, g, id);
+  assertEquals(state(marker, inst, vm), "owned");
+  assertEquals(state(null, inst, vm), "unmanaged");
+  assertEquals(state("malformed", inst, vm), "unmanaged");
+  assertEquals(state({ ...marker, modelId: "other" }, inst, vm), "unmanaged");
   assertEquals(
-    ownership({ ...marker, modelId: "other" }, inst, g, id),
+    state({ ...marker, instanceDir: "/elsewhere" }, inst, vm),
     "unmanaged",
   );
   assertEquals(
-    ownership({ ...marker, instanceDir: "/elsewhere" }, inst, g, id),
+    state(marker, { ...inst, dir: "/elsewhere" }, vm),
     "unmanaged",
   );
-  assertEquals(ownership(null, null, g, id), "missing");
-  assertEquals(ownership(marker, null, g, id), "orphan-marker");
+  assertEquals(state(marker, inst, null), "unmanaged", "no create ID there");
+  assertEquals(
+    state(marker, inst, { ...vm, createId: crypto.randomUUID() }),
+    "unmanaged",
+    "a new VM with the old name",
+  );
+  assertEquals(
+    state(marker, inst, { ...vm, inode: 8 }),
+    "unmanaged",
+    "a clone",
+  );
+  assertEquals(
+    state({ ...marker, instanceInode: null }, inst, vm),
+    "unmanaged",
+    "create never settled",
+  );
+  assertEquals(state(null, null, null), "missing");
+  assertEquals(state(marker, null, null), "orphan-marker");
 });
 
 // ---------------------------------------------------------------------------
@@ -381,7 +438,7 @@ printf '%s\\n' "$*" >> "${dir}/calls.log"
 env > "${dir}/env.last"
 shift # --tty=false
 sub="$1"
-[ -f "${dir}/exit.$sub" ] && { cat "${dir}/err.$sub" 2>/dev/null >&2; exit "$(cat "${dir}/exit.$sub")"; }
+[ -f "${dir}/exit.$sub" ] && { cat "${dir}/err.$sub" >&2; exit "$(cat "${dir}/exit.$sub")"; }
 [ -f "${dir}/out.$sub" ] && cat "${dir}/out.$sub"
 exit 0
 `;
@@ -439,6 +496,74 @@ function fakeCtx(g: Record<string, unknown>) {
 
 function withFake(f: Fake, over: Record<string, unknown> = {}) {
   return args({ limaHome: f.home, limactlPath: f.bin, ...over });
+}
+
+/** The directory limactl create would leave, with our create ID in it; its inode. */
+async function vmDir(home: string, createId = CREATE_ID): Promise<number> {
+  const dir = `${home}/assistant-vm`;
+  await Deno.mkdir(dir, { recursive: true });
+  await Deno.writeTextFile(
+    `${dir}/lima.yaml`,
+    `{}\n# swamp-create-id: ${createId}\n`,
+  );
+  return (await Deno.lstat(dir)).ino!;
+}
+
+/** A marker of this model for that directory. */
+async function writeOwned(
+  f: Fake,
+  over: Record<string, unknown> = {},
+): Promise<Record<string, unknown>> {
+  const marker = {
+    ...id,
+    name: "assistant-vm",
+    limaHome: f.home,
+    instanceDir: `${f.home}/assistant-vm`,
+    createId: CREATE_ID,
+    instanceInode: await vmDir(f.home),
+    configHash: "0".repeat(64),
+    imageDigest: DIGEST,
+    createdAt: "2026-09-19T00:00:00Z",
+    ...over,
+  };
+  await Deno.mkdir(`${f.home}/.swamp-owned`, { recursive: true });
+  await Deno.writeTextFile(
+    `${f.home}/.swamp-owned/assistant-vm.json`,
+    JSON.stringify(marker),
+  );
+  return marker;
+}
+
+/** What Lima prints for the render of these arguments: its defaults filled in. */
+function printed(g: Record<string, unknown>, scripts: string[] = []): any {
+  const config = renderTemplate(GlobalArgsSchema.parse(g), scripts) as any;
+  config.user = {
+    name: "operator",
+    comment: "Example Operator",
+    home: "/home/operator.guest",
+    shell: "/bin/bash",
+    uid: 501,
+    passwordlessSudo: true,
+  };
+  return config;
+}
+
+/** Make the fake limactl run a line of shell when it gets this subcommand. */
+async function onCall(f: Fake, sub: string, shell: string) {
+  await Deno.writeTextFile(
+    f.bin,
+    (await Deno.readTextFile(f.bin)).replace(
+      'sub="$1"',
+      () => `sub="$1"\nif [ "$sub" = ${sub} ]; then\n${shell}\nfi`,
+    ),
+  );
+}
+
+/** What limactl create does: keep the template, print the VM in the next list. */
+function makesVm(f: Fake, inst: unknown): string {
+  return `mkdir -p "${f.home}/assistant-vm"; cp "$4" "${f.home}/assistant-vm/lima.yaml"; printf '%s' '${
+    JSON.stringify(inst)
+  }' > "${f.dir}/out.list"`;
 }
 
 for (const mode of ["timeout", "cancel"] as const) {
@@ -645,7 +770,7 @@ Deno.test("runtime partial schema works while methods still enforce cross-field 
   }
 });
 
-Deno.test("inspect accepts runtime type objects and legacy markers without adopting another owner's VM", async () => {
+Deno.test("inspect accepts runtime type objects without adopting another owner's VM", async () => {
   const f = await fakeLimactl();
   try {
     const g = GlobalArgsSchema.parse(withFake(f));
@@ -654,7 +779,6 @@ Deno.test("inspect accepts runtime type objects and legacy markers without adopt
       "out.list",
       JSON.stringify({ name: g.name, status: "Stopped", dir }),
     );
-    await Deno.mkdir(`${f.home}/.swamp-owned`);
     for (
       const markerType of [id.modelType, {
         raw: id.modelType,
@@ -662,20 +786,7 @@ Deno.test("inspect accepts runtime type objects and legacy markers without adopt
       }]
     ) {
       for (const definitionId of [id.definitionId, "another-definition"]) {
-        await Deno.writeTextFile(
-          markerPath(g),
-          JSON.stringify({
-            ...id,
-            modelType: markerType,
-            definitionId,
-            name: g.name,
-            limaHome: f.home,
-            instanceDir: dir,
-            configHash: "0".repeat(64),
-            imageDigest: DIGEST,
-            createdAt: "2026-09-19T00:00:00Z",
-          }),
-        );
+        await writeOwned(f, { modelType: markerType, definitionId });
         const r = fakeCtx(withFake(f));
         await behavior.methods.inspect.execute(
           {},
@@ -887,27 +998,15 @@ Deno.test("plan: prerequisites block; an unmanaged instance blocks; drift says r
       "blocked-unmanaged",
     );
 
-    await Deno.mkdir(`${f.home}/.swamp-owned`, { recursive: true });
-    const marker = {
-      modelType: id.modelType,
-      modelId: id.modelId,
-      definitionId: id.definitionId,
-      name: "assistant-vm",
-      limaHome: f.home,
-      instanceDir: dir,
-      configHash: "0".repeat(64),
-      imageDigest: DIGEST,
-      createdAt: "2026-09-19T00:00:00Z",
-    };
-    await Deno.writeTextFile(
-      markerPath(GlobalArgsSchema.parse(g)),
-      JSON.stringify(marker),
-    );
+    const marker = await writeOwned(f);
     r = fakeCtx(g);
     await behavior.methods.plan.execute({}, r.ctx as any);
     const plan = r.written["plan-assistant-vm"] as any;
     assertEquals(plan.action, "replacement-required");
-    assertEquals(plan.diff.length, 1);
+    assertEquals(plan.diff, [
+      "(observed configuration unavailable)",
+      "(the definition changed after create)",
+    ]);
 
     marker.configHash = plan.configHash;
     await Deno.writeTextFile(
@@ -927,13 +1026,16 @@ Deno.test("plan: prerequisites block; an unmanaged instance blocks; drift says r
         name: "assistant-vm",
         status: "Stopped",
         dir,
-        config: renderTemplate(GlobalArgsSchema.parse(g), []),
+        config: { ...printed(g), futureOption: { enabled: false } },
       }),
     );
     r = fakeCtx(g);
     await behavior.methods.plan.execute({}, r.ctx as any);
     assertEquals((r.written["plan-assistant-vm"] as any).action, "noop");
-    const drifted = renderTemplate(GlobalArgsSchema.parse(g), []);
+    assertEquals((r.written["plan-assistant-vm"] as any).unknownFields, [
+      "futureOption",
+    ]);
+    const drifted = printed(g);
     drifted.portForwards = [{ guestPortRange: [1, 10], ignore: true }];
     await f.set(
       "out.list",
@@ -951,7 +1053,10 @@ Deno.test("plan: prerequisites block; an unmanaged instance blocks; drift says r
       "replacement-required",
     );
     assertEquals((r.written["plan-assistant-vm"] as any).diff, [
-      "portForwards",
+      "portForwards[0].guestIP (missing)",
+      "portForwards[0].guestIPMustBeZero (missing)",
+      "portForwards[0].guestPortRange[1] (differs)",
+      "portForwards[0].proto (missing)",
     ]);
   } finally {
     await Deno.remove(f.dir, { recursive: true });
@@ -994,21 +1099,18 @@ Deno.test("create: refuses a wrong hash and a name collision; on success writes 
     const hash = (planned.written["plan-assistant-vm"] as any)
       .configHash as string;
 
-    // The fake create makes the instance appear on the next list.
-    await f.set("out.create", "");
-    const listAfter = JSON.stringify({
-      name: "assistant-vm",
-      status: "Stopped",
-      dir,
-      vmType: "vz",
-    });
-    // list is answered from a file, so flip it as soon as create is called.
-    await Deno.writeTextFile(
-      f.bin,
-      (await Deno.readTextFile(f.bin)).replace(
-        'sub="$1"',
-        `sub="$1"\n[ "$sub" = create ] && printf '%s' '${listAfter}' > "${f.dir}/out.list"`,
-      ),
+    // Leftovers of our own earlier create, without a VM, do not block.
+    await writeOwned(f, { instanceInode: null });
+    await Deno.remove(dir, { recursive: true });
+    await onCall(
+      f,
+      "create",
+      makesVm(f, {
+        name: "assistant-vm",
+        status: "Stopped",
+        dir,
+        config: printed(g),
+      }),
     );
     const r = fakeCtx(g);
     await behavior.methods.create.execute({ configHash: hash }, r.ctx as any);
@@ -1028,6 +1130,10 @@ Deno.test("create: refuses a wrong hash and a name collision; on success writes 
     );
     assertEquals(marker.instanceDir, dir);
     assertEquals(marker.modelId, id.modelId);
+    assertEquals(await readDirIdentity(GlobalArgsSchema.parse(g)), {
+      createId: marker.createId,
+      inode: marker.instanceInode,
+    });
     const release = await acquireLock(
       GlobalArgsSchema.parse(g),
       "post-create-test",
@@ -1132,21 +1238,7 @@ Deno.test("start/stop/destroy refuse an unmanaged instance; destroy refuses a ru
       Error,
       "not owned",
     );
-    await Deno.mkdir(`${f.home}/.swamp-owned`, { recursive: true });
-    await Deno.writeTextFile(
-      markerPath(GlobalArgsSchema.parse(g)),
-      JSON.stringify({
-        modelType: id.modelType,
-        modelId: id.modelId,
-        definitionId: id.definitionId,
-        name: "assistant-vm",
-        limaHome: f.home,
-        instanceDir: dir,
-        configHash: "0".repeat(64),
-        imageDigest: DIGEST,
-        createdAt: "2026-09-19T00:00:00Z",
-      }),
-    );
+    await writeOwned(f);
     await assertRejects(
       () =>
         behavior.methods.destroy.execute({
@@ -1182,7 +1274,7 @@ Deno.test("start/stop/destroy refuse an unmanaged instance; destroy refuses a ru
         name: "assistant-vm",
         status: "Running",
         dir,
-        config: approved,
+        config: printed(g),
       }),
     );
     const mp = markerPath(GlobalArgsSchema.parse(g));
@@ -1320,34 +1412,424 @@ Deno.test("filesystem boundaries reject symlink mounts and aliases to default ho
   }
 });
 
-Deno.test("host metadata is discarded while malformed facts and unknown VM security config fail closed", () => {
-  const facts = { version: "2.3.0", limaHome: "/h", vmTypes: ["vz"] };
-  assertEquals(
-    LimaInfoSchema.parse({
-      ...facts,
-      templates: [],
-      defaultTemplate: {},
-      hostOS: "darwin",
-      hostArch: "aarch64",
-      identityFile: "/h/_config/user",
-    }),
-    facts,
+// ---------------------------------------------------------------------------
+// Real Lima output, and what must not get through
+// ---------------------------------------------------------------------------
+
+// Printed by the official limactl for one real VM, stopped and running. Only
+// the user, the paths, the time zone, the host port and the PIDs are replaced.
+const REAL = ["2.2.0", "2.3.0", "2.3.1"].flatMap((v) =>
+  ["stopped", "running"].map((s) => ({ version: v, state: s }))
+);
+const SCRIPT = "#!/bin/sh\necho ok > /etc/lt-provisioned\n";
+const realArgs = () =>
+  GlobalArgsSchema.parse(args({
+    image: {
+      location:
+        "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.img",
+      arch: "aarch64",
+      digest:
+        "sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e",
+    },
+    cpus: 2,
+    memory: "2GiB",
+    disk: "10GiB",
+    mounts: [{ location: "/srv/share" }],
+    portForwards: [{ guestPort: 7830, hostPort: 17830 }],
+    provision: [{ mode: "system", file: "/srv/p.sh", sha256: "0".repeat(64) }],
+  }));
+const realText = (r: { version: string; state: string }) =>
+  Deno.readTextFile(
+    new URL(
+      `./tests/fixtures/lima-${r.version}-${r.state}.json`,
+      import.meta.url,
+    ),
   );
-  assert(!LimaInfoSchema.safeParse({ ...facts, vmTypes: "vz" }).success);
-  const one = { name: "a", status: "Running", dir: "/h/a" };
-  for (
-    const config of [{ portForwards: {} }, { ssh: "bad" }, { mounts: [null] }, {
-      unexpected: true,
-    }, { portForwards: [{ guestPortRange: [1] }] }]
-  ) {
-    assertEquals(parseList(JSON.stringify({ ...one, config })), null);
-    assert(
-      configChecks(GlobalArgsSchema.parse(args()), [], config).every((c) =>
-        !c.pass
-      ),
+
+for (const r of REAL) {
+  Deno.test(`real output of Lima ${r.version}, ${r.state}: read, and equal to the render`, async () => {
+    const read = parseList(await realText(r), "assistant-vm") as any;
+    assertEquals(read.problem, undefined);
+    assertEquals(read.instance.status.toLowerCase(), r.state);
+    assertEquals("hostname" in read.instance, false, "unrelated facts dropped");
+    assertEquals(
+      compareConfig(realArgs(), [SCRIPT], read.instance.config),
+      { blocking: [], unknown: [] },
     );
+  });
+}
+
+Deno.test("each field that can weaken the isolation blocks, and is named without its value", async () => {
+  const text = await realText({ version: "2.3.1", state: "stopped" });
+  const cases: [string, (c: any) => void][] = [
+    ["mounts (differs)", (c) => c.mounts.push({ location: "/SECRET" })],
+    ["mounts[0].writable (differs)", (c) => c.mounts[0].writable = true],
+    [
+      "mounts[0].mountPoint (differs)",
+      (c) => c.mounts[0].mountPoint = "/SECRET",
+    ],
+    ["mountType (differs)", (c) => c.mountType = "reverse-sshfs"],
+    [
+      "portForwards (differs)",
+      (c) => c.portForwards.unshift({ hostIP: "0.0.0.0" }),
+    ],
+    ["portForwards[0].guestIP (differs)", (c) => c.portForwards.reverse()],
+    [
+      "portForwards[0].hostPortRange[1] (differs)",
+      (c) => c.portForwards[0].hostPortRange = [17830, 17831],
+    ],
+    [
+      "portForwards[0].hostSocket (unknown field)",
+      (c) => c.portForwards[0].hostSocket = "/SECRET.sock",
+    ],
+    [
+      "portForwards[0].guestSocket (unknown field)",
+      (c) => c.portForwards[0].guestSocket = "/SECRET.sock",
+    ],
+    [
+      "portForwards[0].reverse (unknown field)",
+      (c) => c.portForwards[0].reverse = true,
+    ],
+    [
+      "portForwards[0].static (unknown field)",
+      (c) => c.portForwards[0].static = true,
+    ],
+    [
+      "portForwards[1].guestIP (differs)",
+      (c) => c.portForwards[1].guestIP = "127.0.0.1",
+    ],
+    [
+      "portForwards[1].guestIPMustBeZero (differs)",
+      (c) => c.portForwards[1].guestIPMustBeZero = true,
+    ],
+    ["ssh.forwardAgent (differs)", (c) => c.ssh.forwardAgent = true],
+    ["ssh.forwardAgent (missing)", (c) => delete c.ssh.forwardAgent],
+    ["ssh.overVsock (unknown field)", (c) => c.ssh.overVsock = true],
+    ["ssh (not an object)", (c) => c.ssh = "SECRET"],
+    ["propagateProxyEnv (missing)", (c) => delete c.propagateProxyEnv],
+    [
+      "networkOpts.hostLoopback (differs)",
+      (c) => c.networkOpts.hostLoopback = "SECRET",
+    ],
+    ["networks (unknown field)", (c) => c.networks = [{ vzNAT: true }]],
+    [
+      "additionalDisks (unknown field)",
+      (c) => c.additionalDisks = [{ name: "SECRET" }],
+    ],
+    ["blockDevices (unknown field)", (c) => c.blockDevices = ["/dev/SECRET"]],
+    ["copyToHost (unknown field)", (c) => c.copyToHost = [{ host: "/SECRET" }]],
+    ["env (unknown field)", (c) => c.env = { PATH: "" }],
+    ["param (unknown field)", (c) => c.param = { A: "SECRET" }],
+    ["dns (unknown field)", (c) => c.dns = ["192.0.2.1"]],
+    ["probes (unknown field)", (c) => c.probes = [{ script: "SECRET" }]],
+    ["base (unknown field)", (c) => c.base = [{ url: "SECRET" }]],
+    ["message (unknown field)", (c) => c.message = "SECRET"],
+    [
+      "vmOpts (unknown field)",
+      (c) => c.vmOpts = { vz: { rosetta: { enabled: true } } },
+    ],
+    [
+      "hostResolver.hosts (unknown field)",
+      (c) => c.hostResolver.hosts = { a: "SECRET" },
+    ],
+    ["caCerts.files (unknown field)", (c) => c.caCerts.files = ["/SECRET"]],
+    [
+      "firmware.images (unknown field)",
+      (c) => c.firmware.images = [{ location: "/SECRET" }],
+    ],
+    ["audio.microphone (differs)", (c) => c.audio.microphone = true],
+    ["video.display (differs)", (c) => c.video.display = "default"],
+    ["containerd.user (differs)", (c) => c.containerd.user = true],
+    [
+      "images[0].kernel (unknown field)",
+      (c) => c.images[0].kernel = { location: "/SECRET" },
+    ],
+    ["provision (differs)", (c) => c.provision.unshift({ script: "SECRET" })],
+    ["provision[0].script (differs)", (c) => c.provision[0].script = "SECRET"],
+    ["user.uid (differs)", (c) => c.user.uid = 0],
+    ["user.name (differs)", (c) => c.user.name = "SECRET"],
+    ["user.home (differs)", (c) => c.user.home = "/SECRET"],
+    ["user (missing)", (c) => delete c.user],
+    ["timezone (differs)", (c) => c.timezone = "UTC\nruncmd: [SECRET]"],
+    ["timezone (differs)", (c) => c.timezone = "-"],
+    ["timezone (differs)", (c) => c.timezone = "SECRET/Zone"],
+    ["tpm (differs)", (c) => c.tpm = true],
+    ["future (unknown field)", (c) => c.future = 0],
+    ["future (unknown field)", (c) => c.future = [false]],
+    ["future (unknown field)", (c) => c.future = { deep: { on: false } }],
+    ["__proto__ (unknown field)", (c) =>
+      Object.defineProperty(c, "__proto__", {
+        value: { a: 1 },
+        enumerable: true,
+      })],
+    ["x\\u001b (unknown field)", (c) => c["x\x1b"] = 1],
+  ];
+  for (const [path, change] of cases) {
+    const inst = JSON.parse(text);
+    change(inst.config);
+    // Through the parser as well, so nothing is lost on the way.
+    const read = parseList(JSON.stringify(inst), "assistant-vm") as any;
+    const found = compareConfig(realArgs(), [SCRIPT], read.instance.config);
+    assert(found.blocking.includes(path), `${path}: ${found.blocking}`);
+    const checks = configChecks(realArgs(), [SCRIPT], read.instance.config);
+    assertEquals(checks[0].pass, false, path);
+    assertStringIncludes(checks[0].detail, path);
+    assert(!JSON.stringify([found, checks]).includes("SECRET"), path);
   }
-  assertEquals(parseList(JSON.stringify({ ...one, surprise: true })), null);
+});
+
+Deno.test("an unknown field that is off is named as not checked, and does not block", async () => {
+  const inst = JSON.parse(
+    await realText({ version: "2.3.1", state: "running" }),
+  );
+  Object.assign(inst.config, {
+    a: false,
+    b: "",
+    c: null,
+    d: [],
+    e: {},
+    f: { on: false, list: [] },
+  });
+  inst.config.portForwards[1].strict = false;
+  const found = compareConfig(realArgs(), [SCRIPT], inst.config);
+  assertEquals(found.blocking, []);
+  assertEquals(
+    found.unknown.sort(),
+    ["a", "b", "c", "d", "e", "f", "portForwards[1].strict"],
+  );
+  const check = configChecks(realArgs(), [SCRIPT], inst.config).at(-1)!;
+  assertEquals(check.pass, true);
+  assertStringIncludes(check.detail, "unknown field, not checked: ");
+});
+
+Deno.test("a configuration that is not there or not an object fails each check", () => {
+  for (const config of [undefined, null, "x", []]) {
+    const checks = configChecks(GlobalArgsSchema.parse(args()), [], config);
+    assert(checks.slice(0, 4).every((c) => !c.pass), String(config));
+  }
+});
+
+for (
+  const { end, exit, makes, says, state } of [
+    {
+      end: "leaves a VM",
+      exit: "1",
+      makes: true,
+      says: "recorded as ours",
+      state: "owned",
+    },
+    {
+      end: "leaves nothing",
+      exit: "1",
+      makes: false,
+      says: "No VM is left",
+      state: "missing",
+    },
+  ]
+) {
+  Deno.test(`create: a limactl create that fails and ${end} can be cleaned up`, async () => {
+    using _host = fakeHost("darwin", "aarch64");
+    const f = await fakeLimactl();
+    try {
+      const g = withFake(f);
+      const inst = {
+        name: "assistant-vm",
+        status: "Stopped",
+        dir: `${f.home}/assistant-vm`,
+      };
+      await onCall(
+        f,
+        "create",
+        `${
+          makes ? makesVm(f, inst) : ":"
+        }\nprintf 'time="t" level=info msg="progress"\\ntime="t" level=fatal msg="no such image"\\n' >&2; exit ${exit}`,
+      );
+      const configHash = await sha256Hex(
+        canonical(renderTemplate(GlobalArgsSchema.parse(g), [])),
+      );
+      const error = await assertRejects(
+        () =>
+          behavior.methods.create.execute(
+            { configHash },
+            fakeCtx(g).ctx as any,
+          ),
+        Error,
+        says,
+      );
+      assertStringIncludes(error.message, '(failed): "no such image".');
+      let r = fakeCtx(g);
+      await behavior.methods.inspect.execute({}, r.ctx as any);
+      assertEquals((r.written["instance-assistant-vm"] as any).state, state);
+      if (!makes) return;
+      await onCall(f, "delete", `: > "${f.dir}/out.list"`);
+      r = fakeCtx(g);
+      await behavior.methods.destroy.execute({
+        confirmName: "assistant-vm",
+        preservation: "no-unique-data",
+      }, r.ctx as any);
+      assertEquals(
+        (r.written["instance-assistant-vm"] as any).state,
+        "missing",
+      );
+    } finally {
+      await Deno.remove(f.dir, { recursive: true });
+    }
+  });
+}
+
+Deno.test("create: an answer that cannot be read after success names the field; the VM stays ours", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const g = withFake(f);
+    await onCall(f, "create", makesVm(f, { name: "assistant-vm", status: 1 }));
+    const configHash = await sha256Hex(
+      canonical(renderTemplate(GlobalArgsSchema.parse(g), [])),
+    );
+    const error = await assertRejects(
+      () =>
+        behavior.methods.create.execute({ configHash }, fakeCtx(g).ctx as any),
+      Error,
+      "cannot read field status: expected string",
+    );
+    assertStringIncludes(error.message, "recorded as ours");
+    const marker = JSON.parse(
+      await Deno.readTextFile(markerPath(GlobalArgsSchema.parse(g))),
+    );
+    assertEquals(typeof marker.instanceInode, "number");
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("create: a cancel while limactl create runs still binds the marker to the VM", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const g = withFake(f);
+    const dir = `${f.home}/assistant-vm`;
+    await onCall(
+      f,
+      "create",
+      makesVm(f, { name: "assistant-vm", status: "Stopped", dir }) +
+        `\n: > "${f.dir}/made"\nexec sleep 30`,
+    );
+    const configHash = await sha256Hex(
+      canonical(renderTemplate(GlobalArgsSchema.parse(g), [])),
+    );
+    const stop = new AbortController();
+    const { ctx } = fakeCtx(g);
+    ctx.signal = stop.signal;
+    const run = assertRejects(
+      () => behavior.methods.create.execute({ configHash }, ctx as any),
+      Error,
+      "caller cancelled",
+    );
+    while (!await Deno.stat(`${f.dir}/made`).catch(() => null)) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    stop.abort(new Error("caller cancelled"));
+    await run;
+    const obs = await observe(
+      GlobalArgsSchema.parse(g),
+      id,
+      new AbortController().signal,
+      "inspect",
+    );
+    assertEquals(obs.instance.state, "owned");
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("a VM that replaced ours is never touched: new VM, clone, foreign VM during create", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const { inst } = await ownedFixture(f);
+    const dir = inst.dir;
+    const refused = async () => {
+      for (const method of ["start", "stop", "destroy"] as const) {
+        await assertRejects(
+          () =>
+            behavior.methods[method].execute({
+              confirmName: "assistant-vm",
+              preservation: "no-unique-data",
+            } as never, fakeCtx(withFake(f)).ctx as any),
+          Error,
+          "not owned",
+        );
+      }
+    };
+    // A clone that was renamed: same lima.yaml, new directory.
+    await Deno.rename(dir, `${dir}-old`);
+    await vmDir(f.home);
+    await refused();
+    // A new VM with the old name: no create ID of ours.
+    await vmDir(f.home, crypto.randomUUID());
+    await refused();
+    await Deno.writeTextFile(`${dir}/lima.yaml`, "{}\n");
+    await refused();
+    // limactl create refuses because somebody else was faster.
+    await Deno.remove(`${f.home}/.swamp-owned/assistant-vm.json`);
+    await f.set("out.list", "");
+    await onCall(
+      f,
+      "create",
+      `printf '%s' '${
+        JSON.stringify(inst)
+      }' > "${f.dir}/out.list"; echo exists >&2; exit 1`,
+    );
+    const configHash = await sha256Hex(
+      canonical(renderTemplate(GlobalArgsSchema.parse(withFake(f)), [])),
+    );
+    await assertRejects(
+      () =>
+        behavior.methods.create.execute(
+          { configHash },
+          fakeCtx(withFake(f)).ctx as any,
+        ),
+      Error,
+      "not proven to be ours",
+    );
+    await refused();
+    assert(!(await f.calls()).some((c) => / (start|stop|delete) /.test(c)));
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("verify: a degraded guest is read, and an unreachable one says so", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    await ownedFixture(f, "Running");
+    await f.set("out.shell", "aarch64\nubuntu 24.04\n\ndegraded\n");
+    const verify = async () => {
+      const r = fakeCtx(withFake(f));
+      await behavior.methods.verify.execute({}, r.ctx as any);
+      const v = r.written["verification-assistant-vm"] as any;
+      return Object.fromEntries(v.checks.map((c: any) => [c.name, c]));
+    };
+    let checks = await verify();
+    assertEquals(checks["config-identity"].pass, true);
+    assertEquals(checks["guest-identity"].pass, true);
+    assertEquals(checks["guest-readiness"], {
+      name: "guest-readiness",
+      pass: false,
+      detail: "degraded",
+    });
+    assert(
+      (await f.calls()).some((c) => c.endsWith("is-system-running || true")),
+    );
+    await f.set("exit.shell", "255");
+    await f.set("err.shell", "no route");
+    checks = await verify();
+    assertEquals(checks["guest-reachable"].detail, "no route");
+    assertEquals("guest-identity" in checks, false);
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
 });
 
 Deno.test("verification compares full forwards, mount writability, SSH and complete config", () => {
@@ -1357,7 +1839,7 @@ Deno.test("verification compares full forwards, mount writability, SSH and compl
       portForwards: [{ guestPort: 8080, hostPort: 18080 }],
     }),
   );
-  const approved = renderTemplate(g, []);
+  const approved = printed(g);
   assert(configChecks(g, [], approved).every((c) => c.pass));
   for (
     const change of [
@@ -1381,22 +1863,12 @@ Deno.test("verification compares full forwards, mount writability, SSH and compl
 
 async function ownedFixture(f: Fake, status = "Stopped") {
   const g = GlobalArgsSchema.parse(withFake(f));
-  const config = renderTemplate(g, []);
+  const config = printed(withFake(f));
   const inst = { name: g.name, status, dir: `${f.home}/${g.name}`, config };
   await f.set("out.list", JSON.stringify(inst));
-  await Deno.mkdir(`${f.home}/.swamp-owned`, { recursive: true });
-  await Deno.writeTextFile(
-    markerPath(g),
-    JSON.stringify({
-      ...id,
-      name: g.name,
-      limaHome: f.home,
-      instanceDir: inst.dir,
-      configHash: await sha256Hex(canonical(config)),
-      imageDigest: DIGEST,
-      createdAt: "2026-09-19T00:00:00Z",
-    }),
-  );
+  await writeOwned(f, {
+    configHash: await sha256Hex(canonical(renderTemplate(g, []))),
+  });
   return { g, config, inst };
 }
 
