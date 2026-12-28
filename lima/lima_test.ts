@@ -2063,16 +2063,24 @@ Deno.test("user lock: a time limit with a clear message, a cancel, and nothing l
   (await next)();
   // The Mac slept: the lock is free again, but the time is long over.
   const held = await acquireUserLock(signal);
+  let holding = true;
+  const free = () => {
+    if (holding) held();
+    holding = false;
+  };
   const now = Date.now;
+  // The clock stands still, so only the jump below can end the time.
+  const start = now();
   const tryLock = Deno.FsFile.prototype.tryLock;
   try {
+    Date.now = () => start;
     // First attempt: refused, in time. Then the Mac sleeps, and when the
     // second attempt comes the lock is free and the time is over.
     let attempts = 0;
     Deno.FsFile.prototype.tryLock = function (exclusive) {
       if (++attempts === 2) {
-        held();
-        Date.now = () => now() + 3_600_000;
+        free();
+        Date.now = () => start + 3_600_000;
       }
       return tryLock.call(this, exclusive);
     };
@@ -2084,6 +2092,7 @@ Deno.test("user lock: a time limit with a clear message, a cancel, and nothing l
     assertEquals(attempts, 2);
   } finally {
     Date.now = now;
+    free();
     Deno.FsFile.prototype.tryLock = tryLock;
   }
   // The late one gave the lock back.
