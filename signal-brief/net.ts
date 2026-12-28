@@ -53,6 +53,8 @@ export interface FetchOptions {
   timeoutMs: number;
   /** Size limit for the body. */
   maxBytes: number;
+  /** The address that gave the ETag and the date. Only it gets them back. */
+  validatorsFrom?: string | null;
   /** ETag of the last good answer. */
   etag?: string | null;
   /** Last-Modified of the last good answer. */
@@ -311,7 +313,14 @@ export async function fetchFeed(
       const addresses = await checkedAddresses(url, net);
       // DNS can answer after the time limit. Then no request starts.
       if (signal.aborted) throw new FetchError("timeout");
-      const answer: Hop = await requestOnce(url, addresses, options, signal);
+      // An ETag means something only to the address that gave it. Another
+      // server in the chain could know the same one for other content.
+      const own = options.validatorsFrom === url.href;
+      const answer: Hop = await requestOnce(url, addresses, {
+        ...options,
+        etag: own ? options.etag : null,
+        lastModified: own ? options.lastModified : null,
+      }, signal);
       if (!("redirect" in answer)) return answer;
       const next: URL | null = parseWebUrl(answer.redirect, url.href);
       if (!next || (url.protocol === "https:" && next.protocol === "http:")) {

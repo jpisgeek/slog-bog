@@ -14,7 +14,7 @@ export class ParseError extends Error {
   /** Creates the error for one code. */
   constructor(
     /** The fixed reason. */
-    readonly code: "bad_xml" | "not_a_feed",
+    readonly code: "bad_xml" | "not_a_feed" | "too_complex",
   ) {
     super(code);
     this.name = "ParseError";
@@ -42,6 +42,8 @@ interface Node {
 }
 
 const MAX_DEPTH = 100;
+/** Most elements, attributes and pieces of text in one document. */
+const MAX_PARTS = 100_000;
 const DAY_MS = 86_400_000;
 
 const NAMED: Record<string, string> = {
@@ -100,6 +102,10 @@ function parseXml(xml: string): Node {
   const top: Node = { name: "", attributes: {}, children: [] };
   const stack: Node[] = [top];
   let at = 0;
+  let parts = 0;
+  const count = () => {
+    if (++parts > MAX_PARTS) throw new ParseError("too_complex");
+  };
   const skipTo = (mark: string, from: number): number => {
     const end = xml.indexOf(mark, from);
     if (end < 0) throw new ParseError("bad_xml");
@@ -110,20 +116,29 @@ function parseXml(xml: string): Node {
     const open = xml.indexOf("<", at);
     const text = xml.slice(at, open < 0 ? xml.length : open);
     if (stack.length > 1) {
-      if (text) parent.children.push(decodeEntities(text));
+      if (text) {
+        count();
+        parent.children.push(decodeEntities(text));
+      }
     } else if (text.trim()) throw new ParseError("bad_xml");
     if (open < 0) break;
     if (xml.startsWith("<!--", open)) at = skipTo("-->", open + 4) + 3;
     else if (xml.startsWith("<![CDATA[", open)) {
       if (stack.length === 1) throw new ParseError("bad_xml");
       const end = skipTo("]]>", open + 9);
+      count();
       parent.children.push(xml.slice(open + 9, end));
       at = end + 3;
     } else if (xml.startsWith("<?", open)) at = skipTo("?>", open + 2) + 2;
     else if (xml.startsWith("<!", open)) {
-      // A document type is skipped. One that declares things is refused.
+      // A document type before the first element is skipped. One that declares
+      // things is refused, and so is every other declaration.
       const end = skipTo(">", open);
-      if (xml.slice(open, end).includes("[")) throw new ParseError("bad_xml");
+      if (
+        !/^<!doctype\s/i.test(xml.slice(open, open + 10)) ||
+        stack.length > 1 || top.children.length > 0 ||
+        xml.slice(open, end).includes("[")
+      ) throw new ParseError("bad_xml");
       at = end + 1;
     } else if (xml[open + 1] === "/") {
       const end = skipTo(">", open);
@@ -140,12 +155,17 @@ function parseXml(xml: string): Node {
       at = open + 1 + name.length;
       ATTRIBUTE.lastIndex = at;
       for (let m = ATTRIBUTE.exec(xml); m; m = ATTRIBUTE.exec(xml)) {
+        count();
+        if (Object.hasOwn(node.attributes, m[1])) {
+          throw new ParseError("bad_xml");
+        }
         if (m[1] !== "__proto__") {
           node.attributes[m[1]] = decodeEntities(m[2] ?? m[3]);
         }
         at = ATTRIBUTE.lastIndex;
       }
       while (/\s/.test(xml[at] ?? "")) at++;
+      count();
       parent.children.push(node);
       if (xml.startsWith("/>", at)) at += 2;
       else if (xml[at] === ">") {
@@ -165,19 +185,37 @@ function elements(node: Node, name: string): Node[] {
   );
 }
 
+const BLOCK = "p|div|br|li|ul|ol|h\\d|tr|td|blockquote|pre|img|figure";
+const BLOCK_NAME = new RegExp(`^(?:${BLOCK})$`, "i");
+const BLOCK_TAG = new RegExp(`^</?(?:${BLOCK})(?![\\w-])`);
+
+/** The text in an element, without the inside of a script or a style. */
 function textOf(node: Node): string {
-  return node.children.map((c) => typeof c === "string" ? c : textOf(c))
-    .join("");
+  return node.children.map((child) => {
+    if (typeof child === "string") return child;
+    const name = child.name.replace(/^.*:/, "");
+    if (/^(?:script|style)$/i.test(name)) return "";
+    return BLOCK_NAME.test(name) ? ` ${textOf(child)} ` : textOf(child);
+  }).join("");
+}
+
+/** The first of these elements that has text. */
+function firstNode(node: Node, ...names: string[]): Node | undefined {
+  return names.flatMap((name) => elements(node, name))
+    .find((child) => textOf(child).trim());
 }
 
 function first(node: Node, ...names: string[]): string {
-  for (const name of names) {
-    for (const child of elements(node, name)) {
-      const text = textOf(child);
-      if (text.trim()) return text;
-    }
-  }
-  return "";
+  const found = firstNode(node, ...names);
+  return found ? textOf(found) : "";
+}
+
+/** The address that relative links in these elements start from. */
+function baseOf(base: string, ...nodes: Node[]): string {
+  return nodes.reduce((from, node) => {
+    const own = node.attributes["xml:base"];
+    return own ? parseWebUrl(own, from)?.href ?? from : from;
+  }, base);
 }
 
 /** Removes HTML tags, and all that is inside a script or a style. */
@@ -199,18 +237,18 @@ function stripHtml(html: string): string {
       continue;
     }
     const comment = html.startsWith("<!--", open);
-    const skipped = /^<(script|style)\b/.exec(lower.slice(open, open + 8))?.[1];
+    const skipped = /^<(script|style)(?![\w-])/
+      .exec(lower.slice(open, open + 8))?.[1];
     const mark = comment ? "-->" : skipped ? `</${skipped}` : ">";
-    const end = lower.indexOf(mark, open + 1);
+    let end = lower.indexOf(mark, open + 1);
+    // "</scripture>" does not end a script.
+    while (
+      skipped && end >= 0 && !/[\s/>]/.test(lower[end + mark.length] ?? "")
+    ) end = lower.indexOf(mark, end + 1);
     if (end < 0) break;
     const close = skipped ? lower.indexOf(">", end) : end + mark.length - 1;
     if (close < 0) break;
-    if (
-      /^<\/?(?:p|div|br|li|ul|ol|h\d|tr|td|blockquote|pre|img|figure)\b/
-        .test(lower.slice(open, open + 13))
-    ) {
-      out.push(" ");
-    }
+    if (BLOCK_TAG.test(lower.slice(open, open + 14))) out.push(" ");
     at = close + 1;
   }
   return out.join("");
@@ -329,7 +367,7 @@ export function parseDate(value: string, now: Date): string | null {
   const offset = /^[+-]/.test(zone)
     ? zone.replace(":", "")
     : ZONES[zone.toUpperCase()];
-  if (!offset) return null;
+  if (!offset || +offset.slice(3) > 59) return null;
   const [year, month, day, hour, minute, second] = parts;
   if (hour > 23 || minute > 59 || second > 60) return null;
   const local = new Date(Date.UTC(year, month, day));
@@ -373,12 +411,14 @@ export function parseFeed(
   const root = parseXml(text);
   const atom = root.name === "feed";
   let nodes: Node[];
+  let base = baseOf(feedUrl, root);
   if (atom) nodes = elements(root, "entry");
   else if (root.name === "rdf:RDF") nodes = elements(root, "item");
   else if (root.name === "rss") {
     const channel = elements(root, "channel")[0];
     if (!channel) throw new ParseError("not_a_feed");
     nodes = elements(channel, "item");
+    base = baseOf(base, channel);
   } else throw new ParseError("not_a_feed");
 
   // The newest entries, whatever their order in the feed. Entries without a
@@ -400,13 +440,18 @@ export function parseFeed(
       truncated = true;
       break;
     }
-    let href: string;
+    let link: string | null;
     let title: string;
     if (atom) {
-      const links = elements(node, "link");
-      href = (links.find((l) =>
-        (l.attributes.rel ?? "alternate") === "alternate"
-      ) ?? links[0])?.attributes.href ?? "";
+      // Only the page of the entry: not a sound file, a comment feed or the
+      // entry's own address in the feed.
+      const page = elements(node, "link").find((l) =>
+        (l.attributes.rel ?? "alternate") === "alternate" &&
+        l.attributes.href?.trim()
+      );
+      link = page
+        ? cleanLink(page.attributes.href, baseOf(base, node, page))
+        : null;
       const heading = elements(node, "title")[0];
       const raw = heading ? textOf(heading) : "";
       // Only a title that says it is HTML loses its tags: "Use <dialog>".
@@ -415,22 +460,27 @@ export function parseFeed(
         : cleanText(raw, 200);
     } else {
       const guid = elements(node, "guid")[0];
-      href = first(node, "link") ||
+      const href = first(node, "link") ||
         (guid && guid.attributes.isPermaLink !== "false" ? textOf(guid) : "");
+      link = href.trim() ? cleanLink(href, baseOf(base, node)) : null;
       title = cleanHtml(first(node, "title"), 200);
     }
-    const link = href.trim() ? cleanLink(href, feedUrl) : null;
     if (!link) {
       skipped++;
       continue;
     }
     const summary = atom
-      ? first(node, "summary", "content")
-      : first(node, "description", "content:encoded");
+      ? firstNode(node, "summary", "content")
+      : firstNode(node, "description", "content:encoded");
+    // Atom says when "<" is only a character. RSS never does.
+    const clean =
+      atom && /^(?:text|xhtml)$/.test(summary?.attributes.type ?? "")
+        ? cleanText
+        : cleanHtml;
     entries.push({
       title: title || "(no title)",
       link,
-      text: cleanHtml(summary, limits.maxTextChars),
+      text: summary ? clean(textOf(summary), limits.maxTextChars) : "",
       published,
       categories: elements(node, "category").slice(0, 10)
         .map((c) => cleanHtml(c.attributes.term ?? textOf(c), 60))

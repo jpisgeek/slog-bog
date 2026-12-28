@@ -22,9 +22,7 @@ import {
 import { cleanText, ParseError, parseFeed } from "./feed.ts";
 import {
   BriefItem,
-  type BriefItemType,
   Candidate,
-  type CandidateType,
   Dropped,
   FeedRecord,
   type FeedRecordType,
@@ -38,11 +36,14 @@ import {
   Settings,
   type SettingsType,
   versionOf,
+  wasSent,
   writeBrief,
 } from "./select.ts";
 
 const MAX_ENTRIES = 50;
 const MAX_TEXT = 400;
+/** Entries whose first dates are remembered, also after they left the feed. */
+const MAX_HISTORY = 500;
 const PARALLEL = 4;
 const MAX_SENT = 5000;
 const MAX_MARKS = 2000;
@@ -90,6 +91,7 @@ type BriefType = z.infer<typeof Brief>;
 
 const Sent = z.object({
   lastSentAt: Time.describe("Last brief that went out, empty ones included"),
+  briefAt: Time.nullable().describe("createdAt of that brief"),
   items: z.array(SentItem),
 });
 type SentType = z.infer<typeof Sent>;
@@ -174,9 +176,11 @@ async function collectOne(
     lastGoodAt: time,
     error: null,
     failures: 0,
+    validatorsFrom: before?.validatorsFrom ?? null,
     etag: before?.etag ?? null,
     lastModified: before?.lastModified ?? null,
     entries: before?.entries ?? [],
+    history: before?.history ?? [],
     truncated: before?.truncated ?? false,
     skipped: before?.skipped ?? 0,
   };
@@ -184,42 +188,53 @@ async function collectOne(
     const answer: FetchResult = await fetchFeed(feed.url, {
       timeoutMs: settings.timeoutSeconds * 1000,
       maxBytes: settings.maxFeedBytes,
+      validatorsFrom: before?.validatorsFrom,
       etag: before?.etag,
       lastModified: before?.lastModified,
       signal,
     }, net);
     if (answer.notModified) return { ...base, outcome: "unchanged" };
     const parsed = parseFeed(answer.body, answer.contentType, answer.finalUrl, {
-      maxEntries: MAX_ENTRIES,
+      maxEntries: MAX_HISTORY,
       maxTextChars: MAX_TEXT,
     }, now);
-    const known = new Map(base.entries.map((e) => [e.link, e]));
-    const entries = parsed.entries.map((entry) => {
-      const stored = known.get(entry.link);
+    const known = new Map(base.history.map((k) => [k.key, k]));
+    const seen = new Map<string, FeedRecordType["history"][number]>();
+    const all: FeedRecordType["entries"] = [];
+    for (const entry of parsed.entries) {
       // One link can serve every version of a project. A new version there is
-      // a new entry.
-      const old = stored &&
-          versionOf(feed.kind, stored) === versionOf(feed.kind, entry)
-        ? stored
-        : undefined;
-      return {
-        ...entry,
-        // GitHub gives only the time of the last edit. The first time that we
-        // saw is the better one, so an edit does not make an entry new.
-        published: old?.published ?? entry.published,
-        firstSeen: old?.firstSeen ?? time,
-      };
-    });
+      // a new entry. The same version twice is one entry, the newest.
+      const version = versionOf(feed.kind, entry);
+      const key = version ? `${entry.link} ${version}` : entry.link;
+      if (seen.has(key)) continue;
+      const old = known.get(key);
+      // GitHub gives only the time of the last edit. The first time that we
+      // saw is the better one, so an edit does not make an entry new.
+      const published = old?.published ?? entry.published;
+      const firstSeen = old?.firstSeen ?? time;
+      seen.set(key, { key, published, firstSeen });
+      all.push({ ...entry, published, firstSeen });
+    }
+    const entries = all.slice(0, MAX_ENTRIES);
+    const history = [
+      ...seen.values(),
+      ...base.history.filter((k) => !seen.has(k.key)),
+    ].slice(0, MAX_HISTORY);
+    // A stored address must not hold a Swamp expression. Without the address
+    // the ETag is of no use.
+    const from = /[{}]/.test(answer.finalUrl) ? null : answer.finalUrl;
     return {
       ...base,
       outcome: JSON.stringify(entries) === JSON.stringify(base.entries)
         ? "unchanged"
         : "changed",
       startedAt: before?.startedAt ?? time,
-      etag: answer.etag,
-      lastModified: answer.lastModified,
+      validatorsFrom: from,
+      etag: from && answer.etag,
+      lastModified: from && answer.lastModified,
       entries,
-      truncated: parsed.truncated,
+      history,
+      truncated: parsed.truncated || all.length > MAX_ENTRIES,
       skipped: parsed.skipped,
     };
   } catch (error) {
@@ -243,27 +258,34 @@ export async function collect(
 ): Promise<{ dataHandles: Handle[] }> {
   const settings = context.globalArgs;
   const now = new Date();
+  const queue: {
+    feed: SettingsType["feeds"][number];
+    stored: FeedRecordType | null;
+  }[] = [];
+  for (const feed of settings.feeds) {
+    queue.push({
+      feed,
+      stored: await load(context, `feed-${feed.id}`, FeedRecord),
+    });
+  }
   const records: FeedRecordType[] = [];
-  const queue = [...settings.feeds];
-  const dataHandles: Handle[] = [];
   await Promise.all(Array.from({ length: PARALLEL }, async () => {
-    for (let feed = queue.shift(); feed; feed = queue.shift()) {
-      const name = `feed-${feed.id}`;
-      const before = await load(context, name, FeedRecord);
-      const record = await collectOne(
-        feed,
-        before,
-        settings,
-        net,
-        now,
-        context.signal,
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      const { feed, stored } = next;
+      records.push(
+        await collectOne(feed, stored, settings, net, now, context.signal),
       );
-      // A cancelled run says nothing about the feed.
-      context.signal?.throwIfAborted();
-      records.push(record);
-      dataHandles.push(await context.writeResource("feed", name, record));
     }
   }));
+  // Nothing is stored before every feed is done, so a cancelled run changes
+  // nothing. The collection comes last and shows that the run is complete.
+  context.signal?.throwIfAborted();
+  const dataHandles: Handle[] = [];
+  for (const record of records) {
+    dataHandles.push(
+      await context.writeResource("feed", `feed-${record.id}`, record),
+    );
+  }
   const failed = records.filter((r) => r.outcome === "failed")
     .map((r) => ({ feed: r.id, error: r.error ?? "unknown" }))
     .sort((a, b) => a.feed.localeCompare(b.feed));
@@ -375,6 +397,9 @@ export const model = {
         const records = new Map<string, FeedRecordType>();
         for (const feed of context.globalArgs.feeds) {
           const record = await load(context, `feed-${feed.id}`, FeedRecord);
+          if (record && record.lastAttemptAt > collection.collectedAt) {
+            throw new Error("The last collect did not finish. Run collect.");
+          }
           if (record) records.set(feed.id, record);
         }
         const sent: SentType | null = await load(context, "sent", Sent);
@@ -401,8 +426,9 @@ export const model = {
     },
     score: {
       description:
-        "Take the scores for the current candidates. One bad or unknown entry refuses the whole call. A second call for the same list adds to the first",
+        "Take the scores for the current candidates. Scores for another list are refused. One bad or unknown entry refuses the whole call. A second call for the same list adds to the first",
       arguments: z.object({
+        listId: z.uuid().describe("listId of the candidates that were scored"),
         scorer: z.string().min(1).max(80).meta({ data: true }).describe(
           "Name of the model or router that made the scores",
         ),
@@ -411,10 +437,16 @@ export const model = {
         ),
       }),
       execute: async (
-        args: { scorer: string; scores: ScoreType[] },
+        args: { listId: string; scorer: string; scores: ScoreType[] },
         context: Context,
       ) => {
         const list = await needCandidates(context);
+        // An ID stays the same when a title or text changes.
+        if (args.listId !== list.listId) {
+          throw new Error(
+            "These scores are for another candidate list, nothing stored. Read candidates again.",
+          );
+        }
         const known = new Set(list.items.map((i) => i.id));
         const ids = args.scores.map((s) => s.id);
         const unknown = ids.filter((id) => !known.has(id));
@@ -462,10 +494,10 @@ export const model = {
         }
         const marks: MarksType | null = await load(context, "marks", Marks);
         const collection = await load(context, "collection", Collection);
-        // An item can be sent after the list was made.
+        // An item, or a newer version of it, can be sent after the list was
+        // made.
         const sent = await load(context, "sent", Sent);
-        const done = new Set(sent?.items.map((i) => i.id));
-        const open = list.items.filter((i) => !done.has(i.id));
+        const open = list.items.filter((i) => !wasSent(i, sent?.items ?? []));
         const scored = new Set(current.map((s) => s.id));
         const unscored = open.filter((i) => !scored.has(i.id)).length;
         const result = writeBrief(
@@ -497,18 +529,23 @@ export const model = {
         "Record what was really sent, after the message went out. Use an empty list when the brief had no items",
       arguments: z.object({
         ids: z.array(ItemId).max(50).describe(
-          "IDs from the brief or from the candidates",
+          "IDs of items of the current brief",
         ),
       }),
       execute: async (args: { ids: string[] }, context: Context) => {
         const brief = await load(context, "brief", Brief);
-        const list = await load(context, "candidates", Candidates);
         const before = await load(context, "sent", Sent);
         const now = new Date().toISOString();
-        const known = new Map<string, BriefItemType | CandidateType>();
-        for (const item of [...list?.items ?? [], ...brief?.items ?? []]) {
-          known.set(item.id, item);
+        if (args.ids.length === 0 && !brief?.empty) {
+          throw new Error(
+            brief
+              ? "The brief has items. Give the IDs that went out."
+              : "There is no brief. Run brief.",
+          );
         }
+        // Only the brief knows what was in the message. A newer candidate can
+        // have the same ID and another title.
+        const known = new Map(brief?.items.map((i) => [i.id, i]));
         const items = new Map<string, SentItemType>(
           before?.items.map((i) => [i.id, i]),
         );
@@ -518,10 +555,15 @@ export const model = {
         if (unknown.length) {
           throw new Error(`Unknown IDs, nothing stored: ${unknown.join(", ")}`);
         }
+        // A delivery is new with a new item, or with the first call for an
+        // empty brief. A repeat must not hide that a later brief is missing.
+        const briefAt = brief?.createdAt ?? null;
+        let news = args.ids.length === 0 && briefAt !== before?.briefAt;
         for (const id of args.ids) {
           const item = known.get(id);
           // A repeated call keeps the first time.
           if (!item || items.has(id)) continue;
+          news = true;
           items.set(id, {
             id,
             title: item.title,
@@ -536,7 +578,8 @@ export const model = {
           });
         }
         const handle = await context.writeResource("sent", "sent", {
-          lastSentAt: now,
+          lastSentAt: news ? now : before?.lastSentAt ?? now,
+          briefAt: news ? briefAt : before?.briefAt ?? null,
           items: [...items.values()].slice(-MAX_SENT),
         });
         return { dataHandles: [handle] };
@@ -556,9 +599,11 @@ export const model = {
         context: Context,
       ) => {
         const sent = await load(context, "sent", Sent);
-        const item = sent?.items.find((i) => i.id === args.id);
-        if (!item) throw new Error(`No sent item has the ID ${args.id}`);
         const before = await load(context, "marks", Marks);
+        // A mark can be older than the list of sent items goes back.
+        const item = sent?.items.find((i) => i.id === args.id) ??
+          before?.marks.find((m) => m.id === args.id);
+        if (!item) throw new Error(`No sent item has the ID ${args.id}`);
         const marks: MarkType[] = (before?.marks ?? [])
           .filter((m) => m.id !== args.id);
         if (args.value !== "clear") {
@@ -589,9 +634,12 @@ export const model = {
         const marks = await load(context, "marks", Marks);
         const problems: string[] = [];
         const feeds = [];
+        let unfinished = false;
         for (const feed of settings.feeds) {
           const stored = await load(context, `feed-${feed.id}`, FeedRecord);
           const record = stored?.url === feed.url ? stored : null;
+          unfinished ||= (record?.lastAttemptAt ?? "") >
+            (collection?.collectedAt ?? "");
           const ok = record !== null && record.outcome !== "failed";
           if (!ok) {
             problems.push(
@@ -615,6 +663,7 @@ export const model = {
             newest: dates.at(-1) ?? null,
           });
         }
+        if (unfinished) problems.push("The last collect did not finish");
         const late = (what: string, time: string | null | undefined) => {
           if (!time) problems.push(`${what}: never`);
           else if (

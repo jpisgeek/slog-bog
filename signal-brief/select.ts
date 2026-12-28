@@ -89,6 +89,13 @@ export const StoredEntry = z.object({
 /** One stored feed entry. */
 export type StoredEntryType = z.infer<typeof StoredEntry>;
 
+/** What is remembered of an entry, also after it left the feed. */
+export const Known = z.object({
+  key: z.string().describe("Link, and the version if there is one"),
+  published: Time.nullable(),
+  firstSeen: Time,
+});
+
 /** What is stored for one feed. */
 export const FeedRecord = z.object({
   id: z.string(),
@@ -99,9 +106,13 @@ export const FeedRecord = z.object({
   outcome: z.enum(["changed", "unchanged", "failed"]),
   error: z.string().nullable().describe("Fixed code of the last failure"),
   failures: z.number().int().describe("Failures in a row"),
+  validatorsFrom: z.string().nullable().describe(
+    "The address that gave etag and lastModified",
+  ),
   etag: z.string().nullable(),
   lastModified: z.string().nullable(),
   entries: z.array(StoredEntry),
+  history: z.array(Known).describe("First dates of the entries seen lately"),
   truncated: z.boolean().describe("The feed had more entries than are kept"),
   skipped: z.number().int().describe("Entries without a usable link"),
 });
@@ -180,23 +191,18 @@ export function linkKey(link: string): string {
   return `${url.host.replace(/^www\./, "")}${path}${url.search}`;
 }
 
-/** The project and version in a release link, for GitHub, GitLab and Forgejo. */
-function releaseOf(link: string): { project: string; version: string } | null {
+/** The version in a release link, for GitHub, GitLab and Forgejo. */
+function releaseOf(link: string): string | null {
   const url = new URL(link);
-  const match = /^(\/.+?)(?:\/-)?\/releases\/(?:tag\/)?([^/]+)\/?$/.exec(
-    url.pathname,
-  );
-  if (!match || match[2] === "latest") return null;
-  let version = match[2];
+  const match = /^\/.+?\/releases\/(?:tag\/)?([^/]+)\/?$/.exec(url.pathname);
+  if (!match || match[1] === "latest") return null;
+  let version = match[1];
   try {
     version = decodeURIComponent(version);
   } catch {
     // Keep the encoded form.
   }
-  return {
-    project: `${url.host}${match[1]}`.toLowerCase(),
-    version: cleanText(version, 80),
-  };
+  return cleanText(version, 80) || null;
 }
 
 /** The project page that a link belongs to, on a site that hosts projects. */
@@ -213,15 +219,19 @@ function projectOf(link: string): string | null {
     : null;
 }
 
-/** The version that an entry is about, or null when it is not a release. */
+/**
+ * The version that an entry is about, or null when it is not a release. A
+ * title with two version numbers does not say which one is meant, so then the
+ * whole title stands for the version.
+ */
 export function versionOf(
   kind: SettingsType["feeds"][number]["kind"],
   entry: { link: string; title: string },
 ): string | null {
-  return releaseOf(entry.link)?.version ??
-    (kind === "releases"
-      ? /\bv?\d+(?:\.\d+)+[\w.+-]*/i.exec(entry.title)?.[0] ?? null
-      : null);
+  const linked = releaseOf(entry.link);
+  if (linked || kind !== "releases") return linked;
+  const found = new Set(entry.title.match(/\bv?\d+(?:\.\d+)+[\w.+-]*/gi));
+  return found.size > 1 ? entry.title : [...found][0] ?? null;
 }
 
 /** True for alpha, beta, rc, nightly and similar versions. */
@@ -230,19 +240,27 @@ export function isPrerelease(version: string): boolean {
     .test(version) || /\d\.\d+(?:\.\d+)?(?:a|b|rc)\d+$/i.test(version);
 }
 
-/** Compares two versions by their numbers. Null when that is not possible. */
+/**
+ * Compares two versions by their numbers. With equal numbers a pre-release is
+ * the older one. Null when a comparison is not possible, also when the names
+ * before the numbers differ, as in "pkg-a@1.2.0" and "pkg-b@0.9.0".
+ */
 export function compareVersions(a: string, b: string): number | null {
-  const read = (v: string) => /(\d+(?:\.\d+)+)(.*)$/.exec(v);
+  // Text with a space is a whole title, see versionOf.
+  const read = (v: string) =>
+    /\s/.test(v) ? null : /^(.*?)v?(\d+(?:\.\d+)+)(.*)$/i.exec(v);
   const left = read(a);
   const right = read(b);
-  if (!left || !right) return null;
-  const x = left[1].split(".").map(Number);
-  const y = right[1].split(".").map(Number);
+  if (!left || !right || left[1] !== right[1]) return null;
+  const x = left[2].split(".").map(Number);
+  const y = right[2].split(".").map(Number);
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
     const step = (x[i] ?? 0) - (y[i] ?? 0);
     if (step) return Math.sign(step);
   }
-  return left[2] === right[2] ? 0 : null;
+  if (left[3] === right[3]) return 0;
+  const early = Number(isPrerelease(b)) - Number(isPrerelease(a));
+  return early || null;
 }
 
 /** Makes a test for whole words, in any case and any script. */
@@ -287,24 +305,69 @@ export const Dropped = z.object({
   overLimit: z.number().int(),
 });
 
+type Story = Pick<
+  CandidateType,
+  "id" | "keys" | "version" | "feeds" | "published"
+>;
+const isRelease = (key: string) => key.startsWith("release:");
+
+/** True if two entries, of one feed or of two, tell the same story. */
+function sameStory(a: Story, b: Story): boolean {
+  if (a.id === b.id) return true;
+  const shared = a.keys.filter((k) => b.keys.includes(k));
+  if (shared.length === 0) return false;
+  const close =
+    Math.abs(Date.parse(a.published) - Date.parse(b.published)) < 6 * DAY_MS;
+  // One page can serve every version. An entry that names no version means the
+  // version that is new at that time.
+  if (shared.some((k) => k.startsWith("link:"))) {
+    return a.version === b.version ||
+      close && (a.version === null || b.version === null);
+  }
+  // One feed can use a title again for another story, such as a daily post,
+  // and two projects can both write "Stable release now available". So a title
+  // counts only between different feeds, close in time, for one version.
+  return shared.some((k) => k.startsWith("title:")) && close &&
+    !a.feeds.some((f) => b.feeds.includes(f)) &&
+    a.version === b.version &&
+    !(a.keys.some(isRelease) && b.keys.some(isRelease));
+}
+
 /** True if this story, in this version or a newer one, was sent before. */
-function wasSent(item: CandidateType, sent: SentItemType[]): boolean {
-  const at = Date.parse(item.published);
+export function wasSent(item: Story, sent: SentItemType[]): boolean {
   return sent.some((old) => {
-    if (old.id === item.id) return true;
-    const shared = item.keys.filter((k) => old.keys.includes(k));
-    if (shared.length === 0) return false;
-    // One feed can use a title again for another story, such as a daily post.
-    // So a title alone counts only between different feeds, close in time.
-    if (shared.every((k) => k.startsWith("title:"))) {
-      return !item.feeds.some((f) => old.feeds.includes(f)) &&
-        Math.abs(at - Date.parse(old.published)) < 6 * DAY_MS;
-    }
-    if (item.version === old.version) return true;
-    if (item.version === null || old.version === null) return false;
+    if (sameStory(item, old)) return true;
+    if (
+      item.version === null || old.version === null ||
+      !item.keys.some((k) => isRelease(k) && old.keys.includes(k))
+    ) return false;
     const order = compareVersions(item.version, old.version);
-    return order === null ? at <= Date.parse(old.published) : order <= 0;
+    return order === null
+      ? Date.parse(item.published) <= Date.parse(old.published)
+      : order <= 0;
   });
+}
+
+/**
+ * Cuts a sorted list. The feed with the most items loses its lowest one, again
+ * and again, so one busy or hostile feed cannot push out the others. Of feeds
+ * with equal numbers, the one with the lowest item in the list loses it.
+ */
+function fairShare(items: CandidateType[], limit: number): CandidateType[] {
+  const byFeed = new Map<string, number[]>();
+  items.forEach((item, place) => {
+    const own = byFeed.get(item.feeds[0]);
+    if (own) own.push(place);
+    else byFeed.set(item.feeds[0], [place]);
+  });
+  const out = new Set<number>();
+  while (items.length - out.size > limit) {
+    const most = [...byFeed.values()].reduce((a, b) =>
+      (b.length - a.length || b.at(-1)! - a.at(-1)!) > 0 ? b : a
+    );
+    out.add(most.pop()!);
+  }
+  return items.filter((_, place) => !out.has(place));
 }
 
 /** Turns the stored feeds into a short list for the scorer. */
@@ -336,7 +399,7 @@ export async function selectCandidates(
     Number(a.kind === "links") - Number(b.kind === "links")
   );
   const items: CandidateType[] = [];
-  const byKey = new Map<string, CandidateType>();
+  const byKey = new Map<string, CandidateType[]>();
   for (const feed of feeds) {
     const record = records.get(feed.id);
     if (!record || record.url !== feed.url) continue;
@@ -355,33 +418,25 @@ export async function selectCandidates(
         dropped.blocked++;
         continue;
       }
-      const release = releaseOf(entry.link);
       const version = versionOf(feed.kind, entry);
       if (
         !feed.prereleases &&
         (version && isPrerelease(version) ||
-          (release || feed.kind === "releases") && isPrerelease(entry.title))
+          (version || feed.kind === "releases") && isPrerelease(entry.title))
       ) {
         dropped.prerelease++;
         continue;
       }
-      const story = release
-        ? `release:${release.project}`
-        : feed.kind === "releases" && version
-        ? `release:${feed.id}`
-        : `link:${linkKey(entry.link)}`;
+      // Only a project's own feed of releases speaks for its versions. In
+      // another feed, a link to a release is a link like any other. So nobody
+      // else can hide a real version behind a false one.
+      const page = `link:${linkKey(entry.link)}`;
       const heading = titleKey(entry.title);
-      const exact = `${story}\n${version ?? ""}`;
-      // One feed can use one title for two entries, so a title joins only
-      // entries of different feeds, close in time.
-      const sameTitle = heading ? byKey.get(heading) : undefined;
-      const twin = byKey.get(exact) ??
-        (sameTitle && !sameTitle.feeds.includes(feed.id) &&
-            sameTitle.version === version &&
-            Math.abs(Date.parse(sameTitle.published) - Date.parse(published)) <
-              6 * DAY_MS
-          ? sameTitle
-          : undefined);
+      const keys = [
+        ...(feed.kind === "releases" && version ? [`release:${feed.id}`] : []),
+        page,
+        ...(heading ? [heading] : []),
+      ];
       const found = [
         ...feed.topics,
         ...topics.filter((t) => t.test(`${entry.title}\n${entry.text}`))
@@ -399,20 +454,10 @@ export async function selectCandidates(
           : [`feed:${feed.id}`]),
       ];
       const join = (a: string[], b: string[]) => [...new Set([...a, ...b])];
-      if (twin) {
-        dropped.merged++;
-        twin.feeds = join(twin.feeds, [feed.id]);
-        twin.topics = join(twin.topics, found);
-        twin.keys = join(twin.keys, heading ? [story, heading] : [story]);
-        twin.credits = join(twin.credits, credits);
-        if (!twin.text) twin.text = entry.text;
-        byKey.set(exact, twin);
-        continue;
-      }
       const named = version !== null && !wordTest([feed.name])(entry.title) &&
         feed.kind === "releases";
       const item: CandidateType = {
-        id: await shortHash(exact),
+        id: await shortHash(`${keys[0]}\n${version ?? ""}`),
         source: feed.name,
         feeds: [feed.id],
         published,
@@ -422,28 +467,49 @@ export async function selectCandidates(
         link: entry.link,
         version,
         topics: join(found, []),
-        keys: heading ? [story, heading] : [story],
+        keys,
         credits: join(credits, []),
       };
-      items.push(item);
-      byKey.set(exact, item);
-      if (heading && !byKey.has(heading)) byKey.set(heading, item);
+      // Each entry is judged alone, before it joins another one. So an entry of
+      // a sent story cannot take a new story with it.
+      if (wasSent(item, sent)) {
+        dropped.sent++;
+        continue;
+      }
+      const twin = keys.flatMap((k) => byKey.get(k) ?? [])
+        .find((other) => sameStory(other, item));
+      if (twin) {
+        dropped.merged++;
+        twin.feeds = join(twin.feeds, item.feeds);
+        twin.keys = join(twin.keys, keys);
+        // Strangers write in a collection, so it changes nothing else.
+        if (feed.kind !== "links") {
+          twin.topics = join(twin.topics, item.topics);
+          twin.credits = join(twin.credits, item.credits);
+          twin.version ??= version;
+          twin.text ||= item.text;
+        }
+      } else items.push(item);
+      const kept = twin ?? item;
+      for (const key of keys) {
+        const others = byKey.get(key);
+        if (!others) byKey.set(key, [kept]);
+        else if (!others.includes(kept)) others.push(kept);
+      }
     }
   }
-  const fresh = items.filter((item) => !wasSent(item, sent));
-  dropped.sent = items.length - fresh.length;
   const level = (item: CandidateType) =>
     Math.min(
       3,
       ...topics.filter((t) => item.topics.includes(t.id))
         .map((t) => LEVELS[t.level]),
     );
-  fresh.sort((a, b) =>
+  items.sort((a, b) =>
     level(a) - level(b) || b.published.localeCompare(a.published) ||
     a.id.localeCompare(b.id)
   );
-  dropped.overLimit = Math.max(0, fresh.length - settings.maxCandidates);
-  return { items: fresh.slice(0, settings.maxCandidates), dropped };
+  dropped.overLimit = Math.max(0, items.length - settings.maxCandidates);
+  return { items: fairShare(items, settings.maxCandidates), dropped };
 }
 
 /**
@@ -496,7 +562,7 @@ function plain(text: string, maxChars: number, empty = ""): string {
   return (cleanText(unlinked, maxChars) || empty)
     .replace(/[\\*_~`|>#[\]<]/g, "\\$&")
     .replace(/@/g, "@\u200b")
-    .replace(/(\.[\p{L}\p{N}-]{2,}\.*)\//gu, "$1\u200b/");
+    .replace(/(\.[\p{L}\p{N}-]{2,}\.*)(?=(?::\d*)?\/)/gu, "$1\u200b");
 }
 
 /** Picks the best items and writes them as one Discord message. */

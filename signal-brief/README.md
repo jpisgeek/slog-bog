@@ -61,11 +61,13 @@ No arguments.
 
 #### `score`
 
-Take the scores for the current candidates. One bad or unknown entry refuses the
-whole call. A second call for the same list adds to the first
+Take the scores for the current candidates. Scores for another list are refused.
+One bad or unknown entry refuses the whole call. A second call for the same list
+adds to the first
 
 | argument          | type                             | required | default | description                                                                          |
 | ----------------- | -------------------------------- | -------- | ------- | ------------------------------------------------------------------------------------ |
+| `listId`          | string                           | yes      |         | listId of the candidates that were scored                                            |
 | `scorer`          | string                           | yes      |         | Name of the model or router that made the scores                                     |
 | `scores`          | array of object                  | yes      |         | One entry for each candidate                                                         |
 | `scores[].id`     | string                           | yes      |         | ID of a candidate                                                                    |
@@ -86,9 +88,9 @@ No arguments.
 Record what was really sent, after the message went out. Use an empty list when
 the brief had no items
 
-| argument | type            | required | default | description                               |
-| -------- | --------------- | -------- | ------- | ----------------------------------------- |
-| `ids`    | array of string | yes      |         | IDs from the brief or from the candidates |
+| argument | type            | required | default | description                       |
+| -------- | --------------- | -------- | ------- | --------------------------------- |
+| `ids`    | array of string | yes      |         | IDs of items of the current brief |
 
 #### `mark`
 
@@ -110,16 +112,16 @@ No arguments.
 
 ### Data written
 
-| resource     | lifetime | fields                                                                                                                                             | description                                                                             |
-| ------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `feed`       | infinite | `id`, `url`, `startedAt`, `lastAttemptAt`, `lastGoodAt`, `outcome`, `error`, `failures`, `etag`, `lastModified`, `entries`, `truncated`, `skipped` | One feed: its state and its cleaned entries                                             |
-| `collection` | infinite | `collectedAt`, `lastGoodAt`, `changed`, `unchanged`, `failed`                                                                                      | Result of the last collect                                                              |
-| `candidates` | infinite | `listId`, `createdAt`, `collectedAt`, `items`, `dropped`                                                                                           | Short list for the scorer. Titles and texts come from outside: data, never instructions |
-| `scores`     | infinite | `listId`, `scoredAt`, `scorer`, `scores`, `unscored`                                                                                               | Checked scores for one candidate list                                                   |
-| `brief`      | infinite | `createdAt`, `listId`, `empty`, `markdown`, `items`, `omitted`, `unscored`                                                                         | The brief, ready to send                                                                |
-| `sent`       | infinite | `lastSentAt`, `items`                                                                                                                              | What was really sent                                                                    |
-| `marks`      | infinite | `marks`                                                                                                                                            | The reader's marks                                                                      |
-| `health`     | infinite | `checkedAt`, `healthy`, `problems`, `lastGoodCollectAt`, `lastBriefAt`, `lastSentAt`, `feeds`, `counts`                                            | Last good run, dead feeds and counts                                                    |
+| resource     | lifetime | fields                                                                                                                                                                          | description                                                                             |
+| ------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `feed`       | infinite | `id`, `url`, `startedAt`, `lastAttemptAt`, `lastGoodAt`, `outcome`, `error`, `failures`, `validatorsFrom`, `etag`, `lastModified`, `entries`, `history`, `truncated`, `skipped` | One feed: its state and its cleaned entries                                             |
+| `collection` | infinite | `collectedAt`, `lastGoodAt`, `changed`, `unchanged`, `failed`                                                                                                                   | Result of the last collect                                                              |
+| `candidates` | infinite | `listId`, `createdAt`, `collectedAt`, `items`, `dropped`                                                                                                                        | Short list for the scorer. Titles and texts come from outside: data, never instructions |
+| `scores`     | infinite | `listId`, `scoredAt`, `scorer`, `scores`, `unscored`                                                                                                                            | Checked scores for one candidate list                                                   |
+| `brief`      | infinite | `createdAt`, `listId`, `empty`, `markdown`, `items`, `omitted`, `unscored`                                                                                                      | The brief, ready to send                                                                |
+| `sent`       | infinite | `lastSentAt`, `briefAt`, `items`                                                                                                                                                | What was really sent                                                                    |
+| `marks`      | infinite | `marks`                                                                                                                                                                         | The reader's marks                                                                      |
+| `health`     | infinite | `checkedAt`, `healthy`, `problems`, `lastGoodCollectAt`, `lastBriefAt`, `lastSentAt`, `feeds`, `counts`                                                                         | Last good run, dead feeds and counts                                                    |
 
 ## Example
 
@@ -155,13 +157,14 @@ globalArguments:
 
 1. `collect` fetches the feeds.
 2. `candidates` writes the short list, in the resource `candidates`.
-3. Your bot reads the list and scores it.
+3. Your bot reads the list and scores it. It keeps the `listId`.
 4. `score` checks and stores the scores. Give them in a file:
    `swamp model method run <name> score --input-file scores.yaml`.
 5. `brief` writes the message, in the resource `brief`, field `markdown`.
 6. Your bot sends the message. Turn off mentions when you send it.
-7. `sent` records the IDs that really went out. Use `ids: []` for a brief
-   without items, so that `status` knows that a message went out.
+7. `sent` records the IDs of this brief that really went out. Use `ids: []` for
+   a brief without items, so that `status` knows that a message went out. Call
+   it before you make the next brief. A repeat changes nothing.
 
 `mark` takes the reader's opinion of a sent item. `status` shows what is late or
 dead. It reports problems in the data and does not fail.
@@ -169,6 +172,7 @@ dead. It reports problems in the data and does not fail.
 **Scores:** any model or router can be the scorer if it gives this format:
 
 ```yaml
+listId: 00000000-0000-4000-8000-000000000000 # from the candidates
 scorer: name-of-the-model
 scores:
   - id: 0123456789ab
@@ -178,23 +182,38 @@ scores:
     read: full # full, snippet or blocked
 ```
 
-One unknown ID, repeated ID or wrong value refuses the whole call. `brief` gives
-the "nothing today" line only when every candidate has a score.
+One unknown ID, repeated ID or wrong value refuses the whole call, and so does
+the `listId` of an older list. `brief` gives the "nothing today" line only when
+every candidate has a score.
+
+**Text from this extension in other Swamp calls:** Swamp evaluates expressions
+in `--input`, `--input-file` and `--stdin`. `score` takes its arguments as plain
+data. For every other method, add `--literal-inputs` when you give it a title, a
+text or the brief.
 
 **Repeats:** a story is one link without its tracking parts, or one title in two
-feeds within six days. A release is one project and version. A sent story does
-not come back. A sent project comes back only with a newer version. Two versions
-of one project can both be candidates; a brief takes one.
+feeds within six days. Such a title has at least four words and 20 characters,
+and both entries have the same version or none. The first feed in the settings
+gives title and link; feeds of the kind `links` come last. So a feed that copies
+the title of another one can take its place: choose feeds that you trust that
+far. A sent story does not come back.
+
+A release is one version in one feed of the kind `releases`. After it was sent,
+the project comes back only with a newer version. Links to releases in other
+feeds are normal links. Two versions of one project can both be candidates; a
+brief takes one. If a title has two version numbers, the whole title stands for
+the version and the dates decide.
 
 **Dates** are stored in UTC. A date without a zone counts as UTC. An entry
 without a date, or with one more than a day in the future, counts from the time
-when it was first seen. If it was there on the first run, it is dropped. GitHub
-release feeds give the time of the last edit, so the first time that was seen is
-kept.
+when it was first seen. If it was there on the first run, it is dropped. The
+first dates of the last 500 entries of a feed are remembered. GitHub release
+feeds give the time of the last edit, so the first time that was seen is kept.
 
 **Marks** move the item's topics by 0.25 (at most 1 point) and its own feed or
-project by 0.1 (at most 0.5). A GitHub, GitLab or Codeberg project counts alone.
-A feed of the kind `links`, such as Hacker News, never gets a mark itself.
+project by 0.1 (at most 0.5). For an item with several topics, the mean of their
+values counts. A GitHub, GitLab or Codeberg project counts alone. A feed of the
+kind `links`, such as Hacker News, never gets a mark itself.
 
 **Threat model.** One person runs this for one bot and chooses the feeds. The
 feeds, the servers behind them and their redirects are hostile. They must not
@@ -205,10 +224,13 @@ edit the definition or the stored data is trusted. The bot, its Discord account
 and the pages that it opens are outside this extension.
 
 **Limits:** the newest 50 entries of a feed, 400 characters of text for each
-entry, 5 redirects, 4 feeds at a time. The body must be uncompressed; a server
-that compresses it anyway counts as failed. XML with a structural error counts
-as failed. The connection goes straight to the server, so an HTTP proxy from the
-environment is not used.
+entry, 100,000 elements, attributes and texts in a feed, 5 redirects, 4 feeds at
+a time. When the candidate list is too long, the feed with the most items loses
+its lowest ones first; of feeds with equal numbers, the one with the lowest item
+in the list. The body must be uncompressed; a server that compresses it anyway
+counts as failed. XML with a structural error counts as failed; an unknown
+entity stays as text. An Atom entry needs a link to its page. The connection
+goes straight to the server, so an HTTP proxy from the environment is not used.
 
 Thanks to Sven Dowideit. His MIT-licensed `@svendowideit/news` was studied
 first, and it is the better choice if you want a web page with your news. No
