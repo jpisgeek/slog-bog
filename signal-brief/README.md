@@ -192,32 +192,33 @@ data. For every other method, add `--literal-inputs` when you give it a title, a
 text or the brief.
 
 **Repeats:** a story is one link without its tracking parts, or one title in two
-feeds within six days. Such a title has at least four words and 20 characters,
-and both entries have the same version or none. The first feed in the settings
-gives title and link; feeds of the kind `links` come last. So a feed that copies
-the title of another one can take its place: choose feeds that you trust that
-far. A sent story does not come back. A merged entry also brings its own link
-with it: after the item was sent, that link is not news either. So a stranger
-who copies a title in a collection, with a link to another page, can hide that
-page if the item is sent.
+feeds within six days. Such a title has at least four words and 20 characters.
+The first feed in the settings gives title and link; feeds of the kind `links`
+come last. So a feed that copies the title of another one can take its place:
+choose feeds that you trust that far. A sent story does not come back. A merged
+entry also brings its own link with it: after the item was sent, that link is
+not news either. So a stranger who copies a title in a collection, with a link
+to another page, can hide that page if the item is sent.
 
-A release is one version in one feed of the kind `releases`. The version is the
-tag in the link, as on GitHub, GitLab, Codeberg and Forgejo. After it was sent,
-the project comes back only with a newer version. Two tags that cannot be
-compared by number are compared by date. In a feed without tags, the whole title
-is the version and the dates decide, so there a new title is a new release. The
-`id` of such a feed names its project: when you follow another project, use a
-new `id`.
+**Releases** are the entries in a feed of the kind `releases`. They are never
+merged with other entries, and nothing in another feed can hide them. An entry
+of another feed that links to the page of a release in the same list is not a
+second candidate. If that link was sent before the release came, the release can
+be a repeat.
 
-Nothing in another feed can hide a version, except a link to the page of exactly
-that version. Links to releases in other feeds are normal links. A link without
-a version, to a page that a release also has, joins that release for six days.
-Two versions of one project can both be candidates; a brief takes one.
+The version is the tag in the link, as on GitHub, GitLab, Codeberg and Forgejo.
+After a release was sent, the project comes back only with a newer version. Two
+plain tags are compared by number: a name without digits, the number, and at
+most one of alpha, beta and rc, as in `rust-v1.2.0-alpha.3`. For all other tags
+the dates decide. In a feed without tags, the whole title with its page is the
+version and the dates decide, so there a new title is a new release. Two
+versions can both be candidates; a brief takes one for each feed. The `id` of
+such a feed names its project: when you follow another project, use a new `id`.
 
-**Pre-releases** are left out unless you set `prereleases`. The tag decides,
-whatever the title says. Without a tag, one of these words anywhere in the title
-decides: alpha, beta, rc, release candidate, nightly, canary, snapshot, insider,
-preview, prerelease.
+**Pre-releases** in such a feed are left out unless you set `prereleases`. The
+tag decides, whatever the title says. Without a tag, one of these words anywhere
+in the title decides: alpha, beta, rc, release candidate, nightly, canary,
+snapshot, insider, preview, prerelease.
 
 **Parts of a page:** `/changelog`, `/changelog#one` and `/changelog#two` are
 three stories.

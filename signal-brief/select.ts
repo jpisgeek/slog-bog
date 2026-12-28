@@ -123,11 +123,15 @@ export type FeedRecordType = z.infer<typeof FeedRecord>;
 
 /** What one feed entry says about a story. Used to find repeats. */
 export const Part = z.object({
-  id: z.string().describe("Stable for one link and version"),
+  id: z.string(),
   feed: z.string(),
-  version: z.string().nullable(),
   published: Time,
-  keys: z.array(z.string()).describe("Names of the story"),
+  page: z.string().describe("The link, for comparing"),
+  title: z.string().nullable().describe(
+    "The title, for comparing. Null when it is not long enough, and for a release",
+  ),
+  release: z.boolean().describe("From a feed of releases"),
+  tag: z.string().nullable(),
 });
 /** What one feed entry says about a story. */
 export type PartType = z.infer<typeof Part>;
@@ -212,19 +216,38 @@ export function linkKey(link: string): string {
   return `${url.host.replace(/^www\./, "")}${path}${url.search}${url.hash}`;
 }
 
-/** The tag in a release link, for GitHub, GitLab and Forgejo. */
+/**
+ * The tag in a release link, for GitHub, GitLab and Forgejo, as it is in the
+ * link: whole, and with braces encoded.
+ */
 export function tagOf(link: string): string | null {
-  const url = new URL(link);
-  const match = /^\/.+?\/(?:releases\/tag|-\/releases)\/(.+?)\/*$/
-    .exec(url.pathname);
-  if (!match) return null;
-  let tag = match[1];
+  return /^\/.+?\/(?:releases\/tag|-\/releases)\/(.+?)\/*$/
+    .exec(new URL(link).pathname)?.[1] ?? null;
+}
+
+/** A tag as people write it, such as "pkg@1.2.0" for "pkg%401.2.0". */
+function readTag(tag: string): string {
+  let text = tag;
   try {
-    tag = decodeURIComponent(tag);
+    text = decodeURIComponent(tag);
   } catch {
     // Keep the encoded form.
   }
-  return cleanText(tag, 80) || null;
+  return cleanText(text, 500) || tag;
+}
+
+/**
+ * The name of an entry in its feed. For a release it is the tag, or the page
+ * with the title when there is no tag. For all others it is the page.
+ */
+export function entryKey(
+  kind: SettingsType["feeds"][number]["kind"],
+  entry: { link: string; title: string },
+): string {
+  const page = linkKey(entry.link);
+  if (kind !== "releases") return page;
+  const tag = tagOf(entry.link);
+  return tag ? `tag ${tag}` : `${page} ${entry.title}`;
 }
 
 /** The project page that a link belongs to, on a site that hosts projects. */
@@ -246,29 +269,6 @@ const EARLY = "alpha|beta|rc|release[ -]?candidate|nightly|canary|snapshot" +
 /** In a sentence these have other meanings: "pre-commit", "a dev server". */
 const EARLY_IN_TAG = `${EARLY}|pre|dev`;
 
-/** The version numbers in a tag, each with its pre-release and build. */
-function numbersIn(tag: string): string[] {
-  return tag.match(
-    new RegExp(
-      `\\d+(?:\\.\\d+)+(?:[-._]?(?:${EARLY_IN_TAG}|a|b)(?![a-z])` +
-        `[-.]?\\d*(?:\\.\\d+)*)?(?:\\+[\\w.-]+)?`,
-      "gi",
-    ),
-  ) ?? [];
-}
-
-/**
- * The version that an entry is about, or null when it is not a release. It is
- * the tag in the link. In a feed of releases without tags it is the whole
- * title. Nothing is guessed from the words or numbers in a title.
- */
-export function versionOf(
-  kind: SettingsType["feeds"][number]["kind"],
-  entry: { link: string; title: string },
-): string | null {
-  return tagOf(entry.link) ?? (kind === "releases" ? entry.title : null);
-}
-
 /** True for alpha, beta, rc, nightly and similar versions. */
 export function isPrerelease(version: string): boolean {
   const words = /\s/.test(version) ? EARLY : EARLY_IN_TAG;
@@ -276,62 +276,34 @@ export function isPrerelease(version: string): boolean {
     /\d\.\d+(?:\.\d+)?(?:a|b|rc)\d+(?!\w)/i.test(version);
 }
 
-const STAGES: Record<string, number> = {
-  dev: 0,
-  a: 1,
-  alpha: 1,
-  b: 2,
-  beta: 2,
-  pre: 3,
-  preview: 3,
-  rc: 4,
-};
-
-/** Compares the ends of two pre-releases, such as "-rc.1" and "-rc.2". */
-function compareStages(a: string, b: string): number | null {
-  const read = (v: string) => v.toLowerCase().match(/\d+|[a-z]+/g) ?? [];
-  const x = read(a);
-  const y = read(b);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    if (x[i] === y[i]) continue;
-    if (x[i] === undefined || y[i] === undefined) return x[i] ? 1 : -1;
-    const [left, right] = [x[i], y[i]].map((part) =>
-      /^\d/.test(part) ? Number(part) : STAGES[part]
-    );
-    // A number against a word, or a word that has no known place.
-    if (
-      left === undefined || right === undefined ||
-      /^\d/.test(x[i]) !== /^\d/.test(y[i])
-    ) return null;
-    if (left !== right) return Math.sign(left - right);
-  }
-  return 0;
-}
+const PLAIN_TAG =
+  /^(\D*?)v?(\d+(?:\.\d+)+)(?:[-.]?(alpha|beta|rc|a|b)[-.]?(\d*))?$/i;
 
 /**
- * Compares two versions by their numbers. With equal numbers a pre-release is
- * the older one. Null when a comparison is not possible: a title with several
- * words, more than one version number in one of them, or other names before the
- * numbers, as in "pkg-a@1.2.0" and "pkg-b@0.9.0".
+ * Compares two plain version tags by number: a name without digits, the
+ * number, and at most one of alpha, beta and rc, as in "rust-v1.2.0-alpha.3".
+ * Null for all other tags and for two different names. Then the date decides.
  */
-export function compareVersions(a: string, b: string): number | null {
-  const read = (v: string) =>
-    !/\s/.test(v) && numbersIn(v).length === 1
-      ? /^(.*?)v?(\d+(?:\.\d+)+)(.*)$/i.exec(v)
-      : null;
-  const left = read(a);
-  const right = read(b);
+export function compareTags(a: string, b: string): number | null {
+  const left = PLAIN_TAG.exec(a);
+  const right = PLAIN_TAG.exec(b);
   if (!left || !right || left[1] !== right[1]) return null;
-  const x = left[2].split(".").map(Number);
-  const y = right[2].split(".").map(Number);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const step = (x[i] ?? 0) - (y[i] ?? 0);
-    if (step) return Math.sign(step);
-  }
-  if (left[3] === right[3]) return 0;
-  const early = [isPrerelease(a), isPrerelease(b)];
-  if (early[0] !== early[1]) return early[0] ? -1 : 1;
-  return early[0] ? compareStages(left[3], right[3]) : null;
+  const read = ([, , numbers, stage, count]: RegExpExecArray) => ({
+    numbers: numbers.split(".").map(BigInt),
+    // The order of the letters is the order of the stages. A release is last.
+    stage: [stage ? "abr".indexOf(stage[0].toLowerCase()) : 3, count || 0]
+      .map(BigInt),
+  });
+  const x = read(left);
+  const y = read(right);
+  const compare = (one: bigint[], two: bigint[]) => {
+    for (let i = 0; i < Math.max(one.length, two.length); i++) {
+      const [p, q] = [one[i] ?? 0n, two[i] ?? 0n];
+      if (p !== q) return p < q ? -1 : 1;
+    }
+    return 0;
+  };
+  return compare(x.numbers, y.numbers) || compare(x.stage, y.stage);
 }
 
 /** Makes a test for whole words, in any case and any script. */
@@ -351,7 +323,7 @@ export function wordTest(words: string[]): (text: string) => boolean {
 function titleKey(title: string): string | null {
   const words = title.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   const key = words.join(" ");
-  return words.length >= 4 && key.length >= 20 ? `title:${key}` : null;
+  return words.length >= 4 && key.length >= 20 ? key : null;
 }
 
 async function shortHash(text: string): Promise<string> {
@@ -376,69 +348,25 @@ export const Dropped = z.object({
   overLimit: z.number().int(),
 });
 
-/**
- * What two entries have in common. An item keeps the facts of each entry apart:
- * the link of one with the date or version of another would be a false story.
- */
-function compareParts(a: PartType, b: PartType) {
-  const shared = a.keys.filter((k) => b.keys.includes(k));
-  const has = (keys: string[], kind: string) =>
-    keys.some((k) => k.startsWith(kind));
-  const sameVersion = a.version === b.version;
-  const close =
+/** One title in two feeds within six days. A release has no title here. */
+function sameTitle(a: PartType, b: PartType): boolean {
+  return a.title !== null && a.title === b.title && a.feed !== b.feed &&
     Math.abs(Date.parse(a.published) - Date.parse(b.published)) < 6 * DAY_MS;
-  return {
-    sameVersion,
-    close,
-    project: has(shared, "release:"),
-    page: has(shared, "link:"),
-    // One feed can use a title again for another story, such as a daily post.
-    // Two projects can both write "Stable release now available", and a stranger
-    // can write what he wants. So a title counts only between different feeds,
-    // close in time, for one version, and never for a release.
-    title: has(shared, "title:") && close && sameVersion &&
-      a.feed !== b.feed &&
-      !has(a.keys, "release:") && !has(b.keys, "release:"),
-  };
-}
-
-/** True if two entries of today's feeds tell the same story. */
-function sameStory(a: PartType, b: PartType): boolean {
-  if (a.id === b.id) return true;
-  const { sameVersion, close, page, title } = compareParts(a, b);
-  // One page can serve every version. An entry that names no version means the
-  // version that is new at that time.
-  return title ||
-    page &&
-      (sameVersion || close && (a.version === null || b.version === null));
-}
-
-/** True for two versions from one feed of releases. They are never one item. */
-function otherRelease(a: PartType, b: PartType): boolean {
-  const { project, sameVersion } = compareParts(a, b);
-  return project && !sameVersion;
 }
 
 /**
- * True if the story of this entry, in this version or a newer one, was sent
- * before. A version is hidden only by itself or by a newer one, never by an
- * entry that named no version.
+ * True if the story of this entry was sent before. A release is compared only
+ * with the releases of its own feed, so nothing in another feed can hide it. It
+ * was sent if that version or a newer one was. All other entries were sent if
+ * their page or their title was.
  */
 export function wasSent(part: PartType, sent: SentItemType[]): boolean {
   return sent.some((item) =>
     item.parts.some((old) => {
+      if (!part.release) return part.page === old.page || sameTitle(part, old);
+      if (!old.release || part.feed !== old.feed) return false;
       if (part.id === old.id) return true;
-      const { sameVersion, close, project, page, title } = compareParts(
-        part,
-        old,
-      );
-      if (title || page && (sameVersion || close && part.version === null)) {
-        return true;
-      }
-      if (!project || part.version === null || old.version === null) {
-        return false;
-      }
-      const order = compareVersions(part.version, old.version);
+      const order = part.tag && old.tag ? compareTags(part.tag, old.tag) : null;
       return order === null
         ? Date.parse(part.published) <= Date.parse(old.published)
         : order <= 0;
@@ -492,12 +420,15 @@ export async function selectCandidates(
     ...topic,
     test: wordTest(topic.words),
   }));
-  // Original sources come before link collections, so they get the credit.
+  // Releases first, because other entries can point to them. Collections last,
+  // so that the original sources get the credit.
+  const place = { releases: 0, articles: 1, links: 2 };
   const feeds = [...settings.feeds].sort((a, b) =>
-    Number(a.kind === "links") - Number(b.kind === "links")
+    place[a.kind] - place[b.kind]
   );
   const items: CandidateType[] = [];
-  const byKey = new Map<string, CandidateType[]>();
+  const byPage = new Map<string, CandidateType>();
+  const byTitle = new Map<string, CandidateType[]>();
   for (const feed of feeds) {
     const record = records.get(feed.id);
     if (!isRecordOf(record, feed)) continue;
@@ -516,21 +447,14 @@ export async function selectCandidates(
         dropped.blocked++;
         continue;
       }
-      const version = versionOf(feed.kind, entry);
+      const release = feed.kind === "releases";
+      const linked = tagOf(entry.link);
+      const tag = release && linked ? readTag(linked) : null;
+      const version = release ? tag ?? entry.title : null;
       if (!feed.prereleases && version && isPrerelease(version)) {
         dropped.prerelease++;
         continue;
       }
-      // Only a project's own feed of releases speaks for its versions. In
-      // another feed, a link to a release is a link like any other. So nobody
-      // else can hide a real version behind a false one.
-      const page = linkKey(entry.link);
-      const heading = titleKey(entry.title);
-      const keys = [
-        ...(feed.kind === "releases" ? [`release:${feed.id}`] : []),
-        `link:${page}`,
-        ...(heading ? [heading] : []),
-      ];
       const found = [
         ...feed.topics,
         ...topics.filter((t) => t.test(entry.title) || t.test(entry.text))
@@ -548,21 +472,20 @@ export async function selectCandidates(
           : [`feed:${feed.id}`]),
       ];
       const join = (a: string[], b: string[]) => [...new Set([...a, ...b])];
-      const named = version !== null && !wordTest([feed.name])(entry.title) &&
-        feed.kind === "releases";
+      const page = linkKey(entry.link);
       const part: PartType = {
-        // A tag names a release alone. Two titles can be equal, so there the
-        // page counts too.
         id: await shortHash(
-          feed.kind === "releases" && tagOf(entry.link)
-            ? `release:${feed.id}\n${version}`
-            : `${page}\n${version ?? ""}`,
+          `${release ? feed.id : ""}\n${entryKey(feed.kind, entry)}`,
         ),
         feed: feed.id,
-        version,
         published,
-        keys,
+        page,
+        // A link to a release names one version, and a title does not.
+        title: release || linked ? null : titleKey(entry.title),
+        release,
+        tag,
       };
+      const named = release && !wordTest([feed.name])(entry.title);
       const item: CandidateType = {
         id: part.id,
         source: feed.name,
@@ -572,7 +495,7 @@ export async function selectCandidates(
         title: named ? `${feed.name} ${entry.title}` : entry.title,
         text: entry.text,
         link: entry.link,
-        version,
+        version: version && cleanText(version, 80),
         topics: join(found, []),
         parts: [part],
         credits: join(credits, []),
@@ -583,28 +506,35 @@ export async function selectCandidates(
         dropped.sent++;
         continue;
       }
-      const others = [...new Set(keys.flatMap((k) => byKey.get(k) ?? []))];
-      const twin = others.find((o) => o.parts.some((p) => p.id === part.id)) ??
-        others.find((o) =>
-          o.parts.some((p) => sameStory(p, part)) &&
-          !o.parts.some((p) => otherRelease(p, part))
+      if (release) {
+        items.push(item);
+        if (!byPage.has(page)) byPage.set(page, item);
+        continue;
+      }
+      const twin = byPage.get(page) ??
+        byTitle.get(part.title ?? "")?.find((o) =>
+          o.parts.some((p) => sameTitle(p, part))
         );
-      if (twin) {
+      const kept = twin ?? item;
+      if (!twin) items.push(item);
+      else {
         dropped.merged++;
         twin.feeds = join(twin.feeds, item.feeds);
+        // A release is never joined with another entry. Only its list of feeds
+        // grows.
+        if (twin.parts[0].release) continue;
         twin.parts.push(part);
         // Strangers write in a collection, so it changes nothing else.
         if (feed.kind !== "links") {
           twin.topics = join(twin.topics, item.topics);
           twin.credits = join(twin.credits, item.credits);
-          twin.version ??= version;
           twin.text ||= item.text;
         }
-      } else items.push(item);
-      const kept = twin ?? item;
-      for (const key of keys) {
-        const list = byKey.get(key);
-        if (!list) byKey.set(key, [kept]);
+      }
+      if (!byPage.has(page)) byPage.set(page, kept);
+      if (part.title) {
+        const list = byTitle.get(part.title);
+        if (!list) byTitle.set(part.title, [kept]);
         else if (!list.includes(kept)) list.push(kept);
       }
     }
@@ -699,11 +629,9 @@ export function writeBrief(
   // and titles merged already.
   const seen = new Set<string>();
   const picked = ranked.filter(({ item }) => {
-    const projects = item.parts.flatMap((p) => p.keys)
-      .filter((k) => k.startsWith("release:"));
-    if (projects.some((k) => seen.has(k))) return false;
-    projects.forEach((k) => seen.add(k));
-    return true;
+    const { release, feed } = item.parts[0];
+    if (!release) return true;
+    return !seen.has(feed) && seen.add(feed);
   }).slice(0, settings.maxItems);
 
   const render = (count: number, titleChars: number, reasonChars: number) =>

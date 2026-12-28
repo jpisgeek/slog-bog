@@ -24,10 +24,10 @@ import {
   BriefItem,
   Candidate,
   Dropped,
+  entryKey,
   FeedRecord,
   type FeedRecordType,
   isRecordOf,
-  linkKey,
   Mark,
   type MarkType,
   Score,
@@ -37,7 +37,6 @@ import {
   type SentItemType,
   Settings,
   type SettingsType,
-  tagOf,
   wasSent,
   writeBrief,
 } from "./select.ts";
@@ -201,14 +200,8 @@ async function collectOne(
       signal,
     }, net);
     if (answer.notModified) return { ...base, outcome: "unchanged" };
-    // One link can serve every version of a project, so in a feed of releases
-    // the version names the entry: the tag, or the page with the title.
-    const keyOf = (entry: { link: string; title: string }) => {
-      const page = linkKey(entry.link);
-      if (feed.kind !== "releases") return page;
-      const tag = tagOf(entry.link);
-      return tag ? `tag ${tag}` : `${page} ${entry.title}`;
-    };
+    const keyOf = (entry: { link: string; title: string }) =>
+      entryKey(feed.kind, entry);
     const startedAt = before?.startedAt ?? time;
     const known = new Map(base.history.map((k) => [k.key, k]));
     const seen = new Map<string, FeedRecordType["history"][number]>();

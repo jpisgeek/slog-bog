@@ -189,12 +189,13 @@ function elements(node: Node, name: string): Node[] {
   );
 }
 
-const BLOCK = "address|article|aside|blockquote|br|dd|details|div|dl|dt" +
-  "|fieldset|figcaption|figure|footer|form|h\\d|header|hr|img|legend|li|main" +
-  "|nav|ol|option|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul" +
-  "|video";
-const BLOCK_NAME = new RegExp(`^(?:${BLOCK})$`, "i");
-const BLOCK_TAG = new RegExp(`^</?(?:${BLOCK})(?![\\w-])`);
+/** Tags inside a sentence. Every other tag separates words. */
+const INLINE = new RegExp(
+  "^(?:a|abbr|acronym|b|bdi|bdo|big|cite|code|data|del|dfn|em|font|i|ins|kbd" +
+    "|label|mark|q|rp|rt|ruby|s|samp|small|span|strike|strong|sub|sup|time|tt" +
+    "|u|var|wbr)$",
+  "i",
+);
 
 /** The text in an element, without the inside of a script or a style. */
 function textOf(node: Node): string {
@@ -202,7 +203,7 @@ function textOf(node: Node): string {
     if (typeof child === "string") return child;
     const name = child.name.replace(/^.*:/, "");
     if (/^(?:script|style)$/i.test(name)) return "";
-    return BLOCK_NAME.test(name) ? ` ${textOf(child)} ` : textOf(child);
+    return INLINE.test(name) ? textOf(child) : ` ${textOf(child)} `;
   }).join("");
 }
 
@@ -278,7 +279,8 @@ function stripHtml(html: string): string {
       }
     }
     if (close < 0) break;
-    if (BLOCK_TAG.test(lower.slice(open, open + 16))) out.push(" ");
+    const name = /^<\/?([a-z][\w:-]*)/.exec(lower.slice(open, open + 20))?.[1];
+    if (name && !INLINE.test(name)) out.push(" ");
     at = close + 1;
   }
   return out.join("");
@@ -366,7 +368,8 @@ const ZONES: Record<string, string> = {
   PST: "-0800",
   PDT: "-0700",
 };
-const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+const MONTHS = ("january february march april may june july august september " +
+  "october november december").split(" ");
 
 /**
  * Reads a feed date into UTC. A date without a zone counts as UTC, never as
@@ -389,7 +392,8 @@ export function parseDate(value: string, now: Date): string | null {
       /^(?:[A-Za-z]{3,9},?\s+)?(\d{1,2})[\s-]+([A-Za-z]{3,9})[\s-]+(\d{4}|\d\d)(?:\s+(\d{1,2}):(\d\d)(?::(\d\d))?\s*([A-Za-z]{1,3}|[+-]\d\d:?\d\d)?)?$/
         .exec(text);
     if (!match) return null;
-    const month = MONTHS.indexOf(match[2].slice(0, 3).toLowerCase());
+    const name = match[2].toLowerCase().replace(/^sept$/, "sep");
+    const month = MONTHS.findIndex((m) => m === name || m.slice(0, 3) === name);
     if (month < 0) return null;
     const year = +match[3];
     parts = [
