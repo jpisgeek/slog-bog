@@ -1,0 +1,125 @@
+{
+  "name": "assistant-vm",
+  "hostname": "lima-assistant-vm",
+  "status": "Running",
+  "dir": "/opt/lima-homes/assistant/assistant-vm",
+  "vmType": "vz",
+  "arch": "aarch64",
+  "cpus": 2,
+  "memory": 2147483648,
+  "disk": 10737418240,
+  "sshLocalPort": 50022,
+  "sshConfigFile": "/opt/lima-homes/assistant/assistant-vm/ssh.config",
+  "hostAgentPID": 4242,
+  "driverPID": 4242,
+  "config": {
+    "minimumLimaVersion": "2.0.0",
+    "vmType": "vz",
+    "os": "Linux",
+    "arch": "aarch64",
+    "images": [
+      {
+        "location": "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.img",
+        "arch": "aarch64",
+        "digest": "sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e"
+      }
+    ],
+    "cpus": 2,
+    "memory": "2GiB",
+    "disk": "10GiB",
+    "mounts": [
+      {
+        "location": "/srv/share",
+        "mountPoint": "/srv/share",
+        "writable": false,
+        "sshfs": { "cache": true, "followSymlinks": false, "sftpDriver": "" },
+        "9p": {
+          "securityModel": "none",
+          "protocolVersion": "9p2000.L",
+          "msize": "128KiB",
+          "cache": "fscache"
+        }
+      }
+    ],
+    "mountType": "virtiofs",
+    "mountInotify": false,
+    "ssh": {
+      "localPort": 0,
+      "loadDotSSHPubKeys": false,
+      "forwardAgent": false,
+      "forwardX11": false,
+      "forwardX11Trusted": false
+    },
+    "firmware": { "legacyBIOS": false },
+    "audio": { "device": "", "interface": "" },
+    "video": { "display": "none" },
+    "provision": [
+      {
+        "mode": "system",
+        "script": "#!/bin/sh\necho ok > /etc/lt-provisioned\n"
+      }
+    ],
+    "upgradePackages": false,
+    "containerd": {
+      "system": false,
+      "user": false,
+      "archives": [
+        {
+          "location": "https://github.com/containerd/nerdctl/releases/download/v2.3.5/nerdctl-full-2.3.5-linux-amd64.tar.gz",
+          "arch": "x86_64",
+          "digest": "sha256:b697295c623639734aaab737523c808fd3cc8d3046039fd94fff1744e4c317aa"
+        },
+        {
+          "location": "https://github.com/containerd/nerdctl/releases/download/v2.3.5/nerdctl-full-2.3.5-linux-arm64.tar.gz",
+          "arch": "aarch64",
+          "digest": "sha256:6e4b687f1d138e750a3c8372abc0f81d3d7490b6359c48c0562fc7dfe98859b2"
+        }
+      ]
+    },
+    "guestInstallPrefix": "/usr/local",
+    "portForwards": [
+      {
+        "guestIPMustBeZero": false,
+        "guestIP": "127.0.0.1",
+        "guestPort": 7830,
+        "guestPortRange": [7830, 7830],
+        "hostIP": "127.0.0.1",
+        "hostPort": 17830,
+        "hostPortRange": [17830, 17830],
+        "proto": "tcp"
+      },
+      {
+        "guestIPMustBeZero": false,
+        "guestIP": "0.0.0.0",
+        "guestPortRange": [1, 65535],
+        "hostIP": "127.0.0.1",
+        "hostPortRange": [1, 65535],
+        "proto": "any",
+        "ignore": true
+      }
+    ],
+    "hostResolver": { "enabled": true, "ipv6": false },
+    "propagateProxyEnv": false,
+    "caCerts": { "removeDefaults": false },
+    "rosetta": { "enabled": false, "binfmt": false },
+    "plain": false,
+    "timezone": "Etc/UTC",
+    "nestedVirtualization": false,
+    "user": {
+      "name": "operator",
+      "comment": "Example Operator",
+      "home": "/home/operator.guest",
+      "shell": "/bin/bash",
+      "uid": 501,
+      "passwordlessSudo": true
+    },
+    "tpm": false
+  },
+  "sshAddress": "127.0.0.1",
+  "protected": false,
+  "limaVersion": "v2.2.0",
+  "HostOS": "darwin",
+  "HostArch": "aarch64",
+  "LimaHome": "/opt/lima-homes/assistant",
+  "IdentityFile": "/opt/lima-homes/assistant/_config/user"
+}

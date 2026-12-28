@@ -9,10 +9,11 @@
  *
  * The rules the whole model is built around:
  *
- * - Ownership is a marker this model wrote, bound to its own identity and the
- *   instance directory it created. A Lima instance that merely shares the
- *   name is unmanaged, and nothing here will start, stop, reconfigure, or
- *   delete it.
+ * - Ownership is a marker this model wrote, bound to its own identity, to a
+ *   random create ID that it put into the instance's own lima.yaml, and to
+ *   the instance directory's inode. A Lima instance that merely shares the
+ *   name, or is a clone, is unmanaged, and nothing here will start, stop,
+ *   reconfigure, or delete it.
  * - Drift is reported, never repaired. A plan whose hash differs from the one
  *   the instance was created with says `replacement-required` and stops.
  * - Nothing is deleted on a failure path. A create that dies half-way leaves
@@ -25,6 +26,7 @@
  * before anything reaches a resource or a log line, and no environment,
  * private key, or full argument vector is ever persisted.
  */
+import os from "node:os";
 import { z } from "npm:zod@4";
 
 // ---------------------------------------------------------------------------
@@ -47,8 +49,11 @@ const LOOPBACK = /^127\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}$/;
 
 /** Output cap per stream. Lima's largest legitimate answer is kilobytes. */
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+/** `limactl list` prints the whole configuration of every VM in the home. */
+const MAX_LIST_BYTES = 16 * 1024 * 1024;
+/** So that the list of a VM that was created can always be read again. */
+const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_DETAIL_CHARS = 200;
-const MAX_ERROR_ENTRIES = 8;
 
 /**
  * Host roots a mount may never sit at or under. The list is about what the
@@ -69,7 +74,9 @@ export function deniedMountRoots(home: string | undefined): string[] {
     "/dev",
     "/tmp",
   ];
-  if (home && SAFE_ABS_PATH.test(home) && home !== "/") roots.push(home);
+  // Whatever its characters are: a home that is left out would be mountable.
+  const own = home?.replace(/\/+$/, "");
+  if (own) roots.push(own);
   return roots;
 }
 
@@ -318,7 +325,15 @@ export function renderTemplate(g: GlobalArgs, scripts: string[]): Rendered {
       forwardX11Trusted: false,
     },
     // Explicit forwards first; the final rule swallows every other guest port.
-    portForwards: [...explicit, { guestPortRange: [1, 65535], ignore: true }],
+    // guestIP must be 0.0.0.0: with Lima's default, 127.0.0.1, the rule skips
+    // guest services on 0.0.0.0 or [::] and Lima forwards them to the Mac.
+    portForwards: [...explicit, {
+      guestIP: "0.0.0.0",
+      guestIPMustBeZero: false,
+      guestPortRange: [1, 65535],
+      proto: "any",
+      ignore: true,
+    }],
     hostResolver: { enabled: true, ipv6: false },
     propagateProxyEnv: false,
     upgradePackages: false,
@@ -352,15 +367,14 @@ export async function loadProvisionScripts(g: GlobalArgs): Promise<string[]> {
         }…, found ${actual.slice(0, 12)}…`,
       );
     }
+    if (text.includes("{{")) {
+      throw new Error(
+        `provision script contains "{{", which Lima reads as a template and can change: ${p.file}`,
+      );
+    }
     out.push(text);
   }
   return out;
-}
-
-/** Top-level keys whose canonical form differs between two renders. */
-export function diffKeys(a: Rendered, b: Rendered): string[] {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  return [...keys].filter((k) => canonical(a[k]) !== canonical(b[k])).sort();
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +450,28 @@ export function limactlArgs(sub: string[]): string[] {
   return ["--tty=false", ...sub];
 }
 
+/** Known causes of a failure, by what limactl or ssh prints for them. */
+const CAUSES: [RegExp, string][] = [
+  [/unexpected HTTP status/, "the image server refused the download"],
+  [/expected digest .* got/, "the image does not have the approved digest"],
+  [/no such host|dial tcp/, "the image server cannot be reached"],
+  [/no space left on device/, "no space left on the disk"],
+  [/address already in use/, "a host port is already in use"],
+  [/UNIX_PATH_MAX/, "the Lima home path is too long for sockets"],
+  [/Permission denied/, "permission denied"],
+  [/Connection (refused|reset|timed out)/, "no SSH connection to the guest"],
+];
+
+/**
+ * Why a command failed, in this model's own words. limactl can quote any
+ * configuration value in its messages, so its text is never passed on.
+ */
+export function failureCause(output: string): string {
+  const last = output.trimEnd().split("\n").at(-1) ?? "";
+  return CAUSES.find(([text]) => text.test(last))?.[1] ??
+    "cause not recognized; its text is withheld because it can quote configuration values, so run limactl by hand to read it";
+}
+
 /** Run one limactl subcommand with argv only, a scrubbed environment, capped output, and a deadline. */
 export async function runLimactl(
   g: GlobalArgs,
@@ -481,7 +517,12 @@ export async function runLimactl(
     if (termination.aborted) terminate();
     try {
       const [stdout, stderr, status] = await Promise.all([
-        readCapped(child.stdout, MAX_OUTPUT_BYTES, kill, termination),
+        readCapped(
+          child.stdout,
+          sub[0] === "list" ? MAX_LIST_BYTES : MAX_OUTPUT_BYTES,
+          kill,
+          termination,
+        ),
         readCapped(child.stderr, MAX_OUTPUT_BYTES, kill, termination),
         child.status,
       ]);
@@ -499,7 +540,7 @@ export async function runLimactl(
           ok: false,
           kind: "failed",
           code: status.code,
-          detail: safeText(stderr.trim() || stdout.trim()),
+          detail: failureCause(stderr.trim() || stdout.trim()),
         };
       }
       return { ok: true, stdout, stderr };
@@ -540,61 +581,20 @@ export async function runLimactl(
 // Lima output parsing
 // ---------------------------------------------------------------------------
 
-/** Validate consumed host facts and discard unrelated Lima metadata; VM security config stays strict. */
+/**
+ * Consumed host facts; unrelated Lima metadata is discarded. The official
+ * binaries print "v2.3.1", Homebrew's prints "2.3.1": one leading v is dropped.
+ */
 export const LimaInfoSchema = z.object({
-  version: z.string(),
+  version: z.string().transform((v) => v.replace(/^v(?=[0-9])/, "")),
   limaHome: z.string(),
   vmTypes: z.array(z.string()),
 });
 
-const ObservedForwardSchema = z.object({
-  guestIP: z.string().optional(),
-  guestPort: z.number().int().optional(),
-  hostIP: z.string().optional(),
-  hostPort: z.number().int().optional(),
-  proto: z.string().optional(),
-  ignore: z.boolean().optional(),
-  guestPortRange: z.tuple([z.number().int(), z.number().int()]).optional(),
-}).strict();
-const ObservedConfigSchema = z.object({
-  minimumLimaVersion: z.string().optional(),
-  vmType: z.string().optional(),
-  os: z.string().optional(),
-  arch: z.string().optional(),
-  cpus: z.number().optional(),
-  memory: z.string().optional(),
-  disk: z.string().optional(),
-  images: z.array(ImageSchema).optional(),
-  mounts: z.array(
-    z.object({ location: z.string(), writable: z.boolean() }).strict(),
-  ).optional(),
-  mountType: z.string().optional(),
-  mountInotify: z.boolean().optional(),
-  containerd: z.object({ system: z.boolean(), user: z.boolean() }).strict()
-    .optional(),
-  ssh: z.object({
-    localPort: z.number().int(),
-    loadDotSSHPubKeys: z.boolean(),
-    forwardAgent: z.boolean(),
-    forwardX11: z.boolean(),
-    forwardX11Trusted: z.boolean(),
-  }).strict().optional(),
-  portForwards: z.array(ObservedForwardSchema).optional(),
-  hostResolver: z.object({ enabled: z.boolean(), ipv6: z.boolean() }).strict()
-    .optional(),
-  propagateProxyEnv: z.boolean().optional(),
-  upgradePackages: z.boolean().optional(),
-  plain: z.boolean().optional(),
-  nestedVirtualization: z.boolean().optional(),
-  rosetta: z.object({ enabled: z.boolean(), binfmt: z.boolean() }).strict()
-    .optional(),
-  provision: z.array(
-    z.object({ mode: z.enum(["system", "user", "boot"]), script: z.string() })
-      .strict(),
-  ).optional(),
-}).strict();
-
-/** One strictly validated entry of limactl list. */
+/**
+ * The facts this model uses from one `limactl list` entry. Other facts are
+ * dropped, but `config` is kept whole: compareConfig looks at every key in it.
+ */
 export const LimaInstanceSchema = z.object({
   name: z.string(),
   status: z.string(),
@@ -607,23 +607,49 @@ export const LimaInstanceSchema = z.object({
   sshLocalPort: z.number().int().optional(),
   limaVersion: z.string().optional(),
   errors: z.array(z.string()).optional(),
-  config: ObservedConfigSchema.optional(),
-}).strict();
+  config: z.unknown().optional(),
+});
 
 /** A parsed `limactl list` entry. */
 export type LimaInstance = z.infer<typeof LimaInstanceSchema>;
 
+/** Names the field that could not be read, never its value. */
+function unreadable(error: z.ZodError): string {
+  const issue = error.issues[0];
+  const field = issue.path.map(String).join(".") || "(whole answer)";
+  const want = "expected" in issue ? `expected ${issue.expected}` : issue.code;
+  return safeText(`cannot read field ${field}: ${want}`);
+}
+
+/** Read `limactl info`, or say what could not be read. */
+export function parseInfo(
+  stdout: string,
+): { info: z.infer<typeof LimaInfoSchema> } | { problem: string } {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(stdout);
+  } catch {
+    return { problem: "the answer is not a JSON document" };
+  }
+  const parsed = LimaInfoSchema.safeParse(raw);
+  return parsed.success
+    ? { info: parsed.data }
+    : { problem: unreadable(parsed.error) };
+}
+
 /**
- * `limactl list --json` has printed one object per line and, in other
- * versions, one array. Both are accepted; anything else is malformed, and a
- * malformed answer is never treated as an empty home.
+ * Read `limactl list --json`: one object per line or, in other versions, one
+ * array. Only the entry with our name is read in full; of the others only the
+ * name. An answer that cannot be read is never treated as an empty home.
  */
-export function parseList(stdout: string): LimaInstance[] | null {
+export function parseList(
+  stdout: string,
+  name: string,
+): { count: number; instance: LimaInstance | null } | { problem: string } {
   const text = stdout.trim();
-  if (text === "") return [];
   let raw: unknown[];
   try {
-    const whole = JSON.parse(text);
+    const whole = text === "" ? [] : JSON.parse(text);
     raw = Array.isArray(whole) ? whole : [whole];
   } catch {
     try {
@@ -631,16 +657,215 @@ export function parseList(stdout: string): LimaInstance[] | null {
         JSON.parse(l)
       );
     } catch {
-      return null;
+      return { problem: "the answer is not JSON" };
     }
   }
-  const out: LimaInstance[] = [];
-  for (const r of raw) {
-    const parsed = LimaInstanceSchema.safeParse(r);
-    if (!parsed.success) return null;
-    out.push(parsed.data);
+  const ours: unknown[] = [];
+  for (const entry of raw) {
+    const named = z.object({ name: z.string() }).safeParse(entry);
+    if (!named.success) return { problem: unreadable(named.error) };
+    if (named.data.name === name) ours.push(entry);
   }
+  if (ours.length > 1) return { problem: "two instances have our name" };
+  if (ours.length === 0) return { count: raw.length, instance: null };
+  const parsed = LimaInstanceSchema.safeParse(ours[0]);
+  return parsed.success
+    ? { count: raw.length, instance: parsed.data }
+    : { problem: unreadable(parsed.error) };
+}
+
+// ---------------------------------------------------------------------------
+// Configuration comparison
+// ---------------------------------------------------------------------------
+
+/** What one place of the printed configuration must be. */
+type Expected =
+  | string
+  | number
+  | boolean
+  | Expected[]
+  | ((value: unknown) => boolean)
+  | Shape;
+
+/** Keys that Lima must print, and keys that must fit only when printed. */
+class Shape {
+  constructor(
+    readonly required: Record<string, Expected>,
+    readonly whenPrinted: Record<string, Expected> = {},
+  ) {}
+}
+
+/** Paths of configuration fields, by what they mean for this model. */
+export type ConfigFindings = {
+  /** Different from the approved render, missing, or unknown and not off. */
+  blocking: string[];
+  /** Unknown to this model and off. Not checked: off can also mean that a protection is off. */
+  unknown: string[];
+};
+
+const MAX_FINDINGS = 50;
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** false, null, "", [] and {}, and an object that holds only false, null, [] or {}. */
+function isOff(value: unknown): boolean {
+  const empty = (v: unknown) =>
+    v === false || v === null || (Array.isArray(v) && v.length === 0) ||
+    (isObject(v) && Object.keys(v).length === 0);
+  return value === "" || empty(value) ||
+    (isObject(value) && Object.values(value).every(empty));
+}
+
+function walk(
+  value: unknown,
+  want: Expected,
+  path: string,
+  out: ConfigFindings,
+): void {
+  if (want instanceof Shape) {
+    if (!isObject(value)) {
+      out.blocking.push(`${path || "config"} (not an object)`);
+      return;
+    }
+    const at = (key: string) => {
+      const shown = safeText(key, 64);
+      return path ? `${path}.${shown}` : shown;
+    };
+    for (const [key, w] of Object.entries(want.required)) {
+      if (Object.hasOwn(value, key)) walk(value[key], w, at(key), out);
+      // Lima leaves an empty list out.
+      else if (!(Array.isArray(w) && w.length === 0)) {
+        out.blocking.push(`${at(key)} (missing)`);
+      }
+    }
+    for (const key of Object.keys(value)) {
+      if (Object.hasOwn(want.required, key)) continue;
+      if (Object.hasOwn(want.whenPrinted, key)) {
+        walk(value[key], want.whenPrinted[key], at(key), out);
+      } else if (isOff(value[key])) out.unknown.push(at(key));
+      else out.blocking.push(`${at(key)} (unknown field)`);
+    }
+    return;
+  }
+  if (Array.isArray(want)) {
+    const list = value ?? [];
+    if (!Array.isArray(list) || list.length !== want.length) {
+      out.blocking.push(`${path} (differs)`);
+      return;
+    }
+    want.forEach((w, i) => walk(list[i], w, `${path}[${i}]`, out));
+    return;
+  }
+  const fits = typeof want === "function" ? want(value) : value === want;
+  if (!fits) out.blocking.push(`${path} (differs)`);
+}
+
+/** The guest account Lima derives from the host user (LimaUser in Lima's pkg/osutil). */
+function guestAccount(): { name: string; uid: number } {
+  const { username, uid } = os.userInfo();
+  const usable = /^[a-z_][a-z0-9_-]*$/.test(username) && username !== "admin";
+  return { name: usable ? username : "lima", uid };
+}
+
+/**
+ * Lima puts the zone unquoted into the guest's cloud-init file, so it must be
+ * a real zone name, not just text.
+ */
+function isTimeZone(value: unknown): boolean {
+  if (value === "") return true;
+  if (
+    typeof value !== "string" || !/^[A-Za-z][A-Za-z0-9_+/-]{0,63}$/.test(value)
+  ) return false;
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The approved render as Lima 2.2 and 2.3 print it: with Lima's own defaults filled in. */
+function expectedConfig(g: GlobalArgs, scripts: string[]): Shape {
+  // deno-lint-ignore no-explicit-any -- the render is this file's own plain JSON
+  const r = renderTemplate(g, scripts) as Record<string, any>;
+  const exact = (o: Record<string, Expected>) => new Shape(o);
+  const optional = (o: Record<string, Expected>) => new Shape({}, o);
+  const user = guestAccount();
+  return new Shape({
+    ...r,
+    images: r.images.map(exact),
+    // The archives are used only when system or user is on.
+    containerd: new Shape(r.containerd, { archives: Array.isArray }),
+    // sshfs and 9p belong to other backends; mountType must equal virtiofs.
+    mounts: r.mounts.map((m: { location: string; writable: boolean }) =>
+      new Shape({ ...m }, {
+        mountPoint: m.location,
+        sshfs: isObject,
+        "9p": isObject,
+      })
+    ),
+    ssh: exact(r.ssh),
+    portForwards: r.portForwards.map((
+      p: Record<string, Expected> & { guestPort?: number; hostPort?: number },
+    ) =>
+      p.guestPort === undefined || p.hostPort === undefined
+        ? new Shape(p, { hostIP: "127.0.0.1", hostPortRange: [1, 65535] })
+        : new Shape(p, {
+          guestIPMustBeZero: false,
+          guestPortRange: [p.guestPort, p.guestPort],
+          hostPortRange: [p.hostPort, p.hostPort],
+        })
+    ),
+    hostResolver: exact(r.hostResolver),
+    rosetta: exact(r.rosetta),
+    provision: r.provision.map(exact),
+    user: new Shape({
+      name: user.name,
+      uid: user.uid,
+      home: (v) =>
+        v === `/home/${user.name}.guest` || v === `/home/${user.name}.linux`,
+    }, {
+      comment: (v) => typeof v === "string",
+      shell: "/bin/bash",
+      passwordlessSudo: true,
+    }),
+  }, {
+    mountType: "virtiofs",
+    firmware: optional({ legacyBIOS: false }),
+    audio: optional({ device: "", interface: "", microphone: false }),
+    video: optional({ display: "none" }),
+    guestInstallPrefix: "/usr/local",
+    networkOpts: optional({ hostLoopback: true }),
+    caCerts: optional({ removeDefaults: false }),
+    timezone: isTimeZone,
+    tpm: false,
+  });
+}
+
+/**
+ * Compare the configuration that Lima prints with the approved render, field
+ * by field. Only field paths leave this function, never values.
+ */
+export function compareConfig(
+  g: GlobalArgs,
+  scripts: string[],
+  config: unknown,
+): ConfigFindings {
+  const out: ConfigFindings = { blocking: [], unknown: [] };
+  if (config === undefined) {
+    out.blocking.push("(observed configuration unavailable)");
+  } else walk(config, expectedConfig(g, scripts), "", out);
   return out;
+}
+
+/** A bounded list for records and messages. */
+function listed(paths: string[]): string[] {
+  return paths.length <= MAX_FINDINGS ? paths : [
+    ...paths.slice(0, MAX_FINDINGS),
+    `(${paths.length - MAX_FINDINGS} more)`,
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -662,6 +887,10 @@ export const MarkerSchema = z.object({
   name: z.string(),
   limaHome: z.string(),
   instanceDir: z.string(),
+  /** Written before create, and into the template as its last line. */
+  createId: z.string().uuid(),
+  /** Inode of the instance directory; null until create has settled. */
+  instanceInode: z.number().int().nullable(),
   configHash: z.string().regex(HEX64),
   imageDigest: z.string(),
   createdAt: z.string(),
@@ -676,6 +905,10 @@ export function ownedDir(g: GlobalArgs): string {
 /** Path of this instance's ownership marker. */
 export function markerPath(g: GlobalArgs): string {
   return `${ownedDir(g)}/${g.name}.json`;
+}
+/** Where Lima keeps this instance. */
+export function instanceDir(g: GlobalArgs): string {
+  return `${g.limaHome}/${g.name}`;
 }
 /** Path of this instance's lock file. */
 export function lockPath(g: GlobalArgs): string {
@@ -703,26 +936,97 @@ export async function readMarker(
 
 type Identity = { modelType: string; modelId: string; definitionId: string };
 
+const CREATE_ID_LINE = "# swamp-create-id: ";
+
+/** What an instance directory says about its origin. */
+export type DirIdentity = { createId: string; inode: number };
+
+/**
+ * The create ID at the end of the instance's own lima.yaml, and the inode of
+ * its directory. A clone copies the first but never the second. Null when
+ * either is not there or cannot be read.
+ */
+export async function readDirIdentity(
+  g: GlobalArgs,
+): Promise<DirIdentity | null> {
+  try {
+    const dir = await Deno.lstat(instanceDir(g));
+    if (!dir.isDirectory || dir.ino === null) return null;
+    const text = await Deno.readTextFile(`${instanceDir(g)}/lima.yaml`);
+    const last = text.trimEnd().split("\n").at(-1) ?? "";
+    return last.startsWith(CREATE_ID_LINE)
+      ? { createId: last.slice(CREATE_ID_LINE.length), inode: dir.ino }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Written by this model instance, for this home and name. */
+function markerIsOurs(
+  marker: Marker | null | "malformed",
+  g: GlobalArgs,
+  id: Identity,
+): marker is Marker {
+  return marker !== null && marker !== "malformed" &&
+    marker.modelType === id.modelType && marker.modelId === id.modelId &&
+    marker.definitionId === id.definitionId && marker.name === g.name &&
+    marker.limaHome === g.limaHome && marker.instanceDir === instanceDir(g);
+}
+
 /**
  * Owned means: marker present, written by this model instance, for this
- * home and name, and pointing at the directory Lima reports. Any one of
- * those failing makes the instance unmanaged, not "probably ours".
+ * home and name, pointing at the directory Lima reports, and that directory
+ * is the very one our create made. Any one of those failing makes the
+ * instance unmanaged, not "probably ours".
  */
 export function ownership(
   marker: Marker | null | "malformed",
   inst: LimaInstance | null,
+  dir: DirIdentity | null,
   g: GlobalArgs,
   id: Identity,
 ): "missing" | "unmanaged" | "owned" | "orphan-marker" {
   if (!inst) {
     return marker && marker !== "malformed" ? "orphan-marker" : "missing";
   }
-  if (!marker || marker === "malformed") return "unmanaged";
-  const ok = marker.modelType === id.modelType &&
-    marker.modelId === id.modelId && marker.definitionId === id.definitionId &&
-    marker.name === g.name &&
-    marker.limaHome === g.limaHome && marker.instanceDir === inst.dir;
-  return ok ? "owned" : "unmanaged";
+  return markerIsOurs(marker, g, id) && marker.instanceDir === inst.dir &&
+      dir !== null && dir.createId === marker.createId &&
+      dir.inode === marker.instanceInode
+    ? "owned"
+    : "unmanaged";
+}
+
+async function writeMarker(g: GlobalArgs, marker: Marker): Promise<void> {
+  const tmp = `${markerPath(g)}.tmp`;
+  await Deno.writeTextFile(tmp, JSON.stringify(marker, null, 2) + "\n", {
+    mode: 0o600,
+  });
+  await Deno.rename(tmp, markerPath(g));
+}
+
+/**
+ * After limactl create, whatever its end: bind the marker to the directory it
+ * made, or drop the marker when no directory is there. Reads files only, so it
+ * also works after a cancel. "unproven": a directory without our create ID.
+ */
+async function settleMarker(
+  g: GlobalArgs,
+  marker: Marker,
+): Promise<"ours" | "gone" | "unproven"> {
+  const dir = await readDirIdentity(g);
+  if (dir?.createId === marker.createId) {
+    await writeMarker(g, { ...marker, instanceInode: dir.inode });
+    return "ours";
+  }
+  try {
+    await Deno.lstat(instanceDir(g));
+    return "unproven";
+  } catch (e) {
+    if (!(e instanceof Deno.errors.NotFound)) return "unproven";
+    await Deno.remove(markerPath(g));
+    return "gone";
+  }
 }
 
 /**
@@ -783,6 +1087,67 @@ export async function acquireLock(
     };
   } catch (e) {
     file.close();
+    throw e;
+  }
+}
+
+/** How long a create or destroy waits for another one of the same Mac user. */
+const USER_LOCK_WAIT_MS = 60_000;
+
+/**
+ * One create or destroy at a time for each Mac user, whatever the Lima home:
+ * one home can lie inside the future VM directory of another, and Lima deletes
+ * that whole directory when a create fails. The lock is an OS advisory lock on
+ * the user's own home folder, so it needs no file, and the end of the process,
+ * a crash too, releases it.
+ */
+export async function acquireUserLock(
+  signal: AbortSignal,
+  waitMs = USER_LOCK_WAIT_MS,
+): Promise<() => void> {
+  // Not $HOME: two runs of the same user can have different values there.
+  const folder = await Deno.open(os.userInfo().homedir, { read: true });
+  const deadline = Date.now() + waitMs;
+  try {
+    for (let first = true;; first = false) {
+      const locked = await folder.tryLock(true);
+      signal.throwIfAborted();
+      if (locked && first) break;
+      // Also when the lock is free now: after a sleep of the Mac the time can
+      // be long over, and a create that comes that late is a surprise.
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `another create or destroy of this Mac user did not end within ${
+            waitMs / 1000
+          }s; run this again when it is done. Nothing was changed`,
+        );
+      }
+      if (locked) break;
+      await new Promise((done) => setTimeout(done, Math.min(250, waitMs)));
+    }
+  } catch (e) {
+    folder.close();
+    throw e;
+  }
+  return () => folder.close();
+}
+
+/** The user lock first, then the lock of this VM. The paths are checked before the first directory is made. */
+async function lockCreateOrDestroy(
+  g: GlobalArgs,
+  method: "create" | "destroy",
+  ctx: Ctx,
+): Promise<() => Promise<void>> {
+  const releaseUser = await acquireUserLock(ctx.signal);
+  try {
+    await (method === "create" ? validatePaths(g) : validateHome(g));
+    const release = await acquireLock(g, method, ctx.logger);
+    return async () => {
+      await release();
+      releaseUser();
+    };
+  } catch (e) {
+    releaseUser();
     throw e;
   }
 }
@@ -855,6 +1220,7 @@ export const PlanSchema = z.object({
     "blocked-unmanaged",
     "blocked-prerequisites",
   ]),
+  /** Empty when a provisioning script is not the reviewed one: nothing was rendered. */
   configHash: z.string(),
   imageDigest: z.string(),
   limaVersion: z.string(),
@@ -862,6 +1228,7 @@ export const PlanSchema = z.object({
   observedStatus: z.string().nullable(),
   validated: z.boolean(),
   diff: z.array(z.string()),
+  unknownFields: z.array(z.string()),
   prerequisites: z.array(z.string()),
 });
 
@@ -956,16 +1323,13 @@ export async function observe(
     );
     return { host, instance: blank("unknown"), raw: null, marker };
   }
-  let parsedInfo: z.infer<typeof LimaInfoSchema>;
-  try {
-    parsedInfo = LimaInfoSchema.parse(JSON.parse(info.stdout));
-  } catch {
+  const answer = parseInfo(info.stdout);
+  if ("problem" in answer) {
     host.limactl = "malformed";
-    prerequisites.push(
-      "limactl info returned something other than its JSON document",
-    );
+    prerequisites.push(`limactl info: ${answer.problem}`);
     return { host, instance: blank("unknown"), raw: null, marker };
   }
+  const parsedInfo = answer.info;
   host.limaVersion = safeText(parsedInfo.version, 40);
   host.vmTypeSupported = parsedInfo.vmTypes.includes(g.vmType);
   if (parsedInfo.version !== g.limaVersion) {
@@ -987,17 +1351,15 @@ export async function observe(
     prerequisites.push(`limactl list failed: ${list.detail}`);
     return { host, instance: blank("unknown"), raw: null, marker };
   }
-  const instances = parseList(list.stdout);
-  if (instances === null) {
+  const listing = parseList(list.stdout, g.name);
+  if ("problem" in listing) {
     host.limactl = host.limactl === "ok" ? "malformed" : host.limactl;
-    prerequisites.push(
-      "limactl list returned something this model cannot read",
-    );
+    prerequisites.push(`limactl list: ${listing.problem}`);
     return { host, instance: blank("unknown"), raw: null, marker };
   }
-  host.instancesInHome = instances.length;
-  const raw = instances.find((i) => i.name === g.name) ?? null;
-  const state = ownership(marker, raw, g, id);
+  host.instancesInHome = listing.count;
+  const raw = listing.instance;
+  const state = ownership(marker, raw, await readDirIdentity(g), g, id);
   const instance = blank(state);
   if (raw) {
     instance.status = safeText(raw.status, 40);
@@ -1011,9 +1373,11 @@ export async function observe(
     instance.limaVersion = raw.limaVersion === undefined
       ? null
       : safeText(raw.limaVersion);
-    instance.errors = (raw.errors ?? []).slice(0, MAX_ERROR_ENTRIES).map((e) =>
-      safeText(e)
-    );
+    // Lima's own texts can quote configuration values: only their number is kept.
+    const problems = raw.errors?.length ?? 0;
+    instance.errors = problems === 0
+      ? []
+      : [`Lima reports ${problems} problem(s); limactl list shows them`];
   }
   return { host, instance, raw, marker };
 }
@@ -1083,6 +1447,12 @@ function requireOwned(obs: Observation, verb: string) {
   }
 }
 
+/** Nothing of that name in the home; a marker of our own without a VM is a leftover. */
+function nothingThere(obs: Observation, g: GlobalArgs, id: Identity): boolean {
+  return obs.instance.state === "missing" ||
+    (obs.instance.state === "orphan-marker" && markerIsOurs(obs.marker, g, id));
+}
+
 async function resolvedPath(path: string): Promise<string> {
   try {
     return await Deno.realPath(path);
@@ -1094,8 +1464,11 @@ async function resolvedPath(path: string): Promise<string> {
   }
 }
 
-/** Mandatory on every method and again under mutation locks; no optional-check bypass. */
-export async function validatePaths(g: GlobalArgs): Promise<void> {
+/**
+ * The dedicated-home boundary: mandatory on every method and again under
+ * mutation locks. Returns the operator's homes, as set and resolved.
+ */
+export async function validateHome(g: GlobalArgs): Promise<string[]> {
   const home = Deno.env.get("HOME");
   if (!home) {
     throw new Error(
@@ -1113,78 +1486,204 @@ export async function validatePaths(g: GlobalArgs): Promise<void> {
       "limaHome must be canonical and dedicated, not a default-home alias",
     );
   }
+  return [home, realHome];
+}
+
+/**
+ * The home and the mounts: mandatory where a VM can get the mounts. Inspect,
+ * stop and destroy check the home only, so a share that is gone from the Mac
+ * does not block the clean-up.
+ */
+export async function validatePaths(g: GlobalArgs): Promise<void> {
+  const homes = await validateHome(g);
+  const real = g.limaHome;
+  // validateHome made sure that this path has no symlinks in it.
+  for (let dir = real; dir !== ""; dir = dir.slice(0, dir.lastIndexOf("/"))) {
+    try {
+      await Deno.lstat(`${dir}/lima.yaml`);
+    } catch (e) {
+      if (e instanceof Deno.errors.NotFound) continue;
+      throw new Error("cannot check that limaHome is outside every VM");
+    }
+    throw new Error(
+      "limaHome is inside the directory of a Lima VM, and would be deleted with that VM",
+    );
+  }
   for (const mount of g.mounts) {
-    const target = await Deno.realPath(mount.location);
+    const target = await Deno.realPath(mount.location).catch(() => {
+      throw new Error("a mount location does not exist or cannot be read");
+    });
     if (
-      target !== mount.location || mountIsDenied(target, realHome) ||
-      mountIsDenied(target, home)
+      target !== mount.location || homes.some((h) => mountIsDenied(target, h))
     ) throw new Error("mount target is denied or aliased");
+    // The home holds Lima's private SSH key, the VM's files and our markers.
+    const under = (a: string, b: string) =>
+      `${a}/`.toLowerCase().startsWith(`${b}/`.toLowerCase());
+    if (under(target, real) || under(real, target)) {
+      throw new Error("mount target overlaps the Lima home");
+    }
   }
 }
 
-/** Compare the complete supported config, not just selected port or mount numbers. */
+/**
+ * limactl delete removes the instance directory with everything in it. For a
+ * Linux VM on vz Lima makes files there and no directory, so a directory is
+ * somebody else's: another Lima home, for example. Throws when it cannot look.
+ */
+export async function requireNoForeignContent(g: GlobalArgs): Promise<void> {
+  const dir = instanceDir(g);
+  let found = false;
+  try {
+    if (await Deno.realPath(dir) !== dir) throw new Error("aliased");
+    for await (const entry of Deno.readDir(dir)) {
+      if (entry.isDirectory) found = true;
+    }
+  } catch {
+    throw new Error(
+      "refusing to destroy: cannot check what the VM's directory holds. Nothing was deleted",
+    );
+  }
+  if (found) {
+    throw new Error(
+      "refusing to destroy: the VM's directory holds a directory that Lima did not make, and it would be deleted too. Move it away first. Nothing was deleted",
+    );
+  }
+}
+
+/** The comparison as named checks: field paths only, never values. */
 export function configChecks(
   g: GlobalArgs,
   scripts: string[],
   config: unknown,
 ) {
-  const parsed = ObservedConfigSchema.safeParse(config);
-  const wanted = renderTemplate(g, scripts);
-  const cfg = parsed.success ? parsed.data : null;
-  const equal = (key: string) =>
-    cfg !== null &&
-    canonical((cfg as Record<string, unknown>)[key]) === canonical(wanted[key]);
+  const { blocking, unknown } = compareConfig(g, scripts, config);
+  const check = (name: string, keys: string[] | null) => {
+    const bad = config === undefined || keys === null
+      ? blocking
+      : blocking.filter((p) => keys.includes(p.split(/[.[ ]/)[0]));
+    return {
+      name,
+      pass: isObject(config) && bad.length === 0,
+      detail: bad.length > 0
+        ? listed(bad).join("; ")
+        : "every known field equals the approved render and Lima's defaults",
+    };
+  };
   return [
+    check("config-identity", null),
+    check("ssh-settings", ["ssh", "propagateProxyEnv"]),
+    check("port-forwarding-policy", ["portForwards"]),
+    check("configured-mounts", ["mounts", "mountType", "mountInotify"]),
     {
-      name: "config-identity",
-      pass: cfg !== null && canonical(cfg) === canonical(wanted),
-      detail: "complete supported configuration must equal the approved render",
-    },
-    {
-      name: "ssh-settings",
-      pass: equal("ssh") && equal("propagateProxyEnv"),
-      detail: "SSH and proxy settings must equal the approved render",
-    },
-    {
-      name: "port-forwarding-policy",
-      pass: equal("portForwards"),
-      detail:
-        "complete ordered forwards and catch-all must equal the approved render",
-    },
-    {
-      name: "configured-mounts",
-      pass: equal("mounts") && equal("mountType") && equal("mountInotify"),
-      detail:
-        "mount locations, permissions and backend must equal the approved render",
+      // Never blocks: a new Lima release may print options that are off.
+      name: "unknown-config-fields",
+      pass: true,
+      detail: unknown.length > 0
+        ? `unknown field, not checked: ${listed(unknown).join("; ")}`
+        : "none",
     },
   ];
 }
 
+/** What `systemctl is-system-running` can answer. */
+const SYSTEM_STATES = [
+  "initializing",
+  "starting",
+  "running",
+  "degraded",
+  "maintenance",
+  "stopping",
+  "offline",
+  "unknown",
+];
+
+/** Compare the guest's own mount list ("target type;…") with the approved mounts. */
+export function guestMountsCheck(g: GlobalArgs, line: string) {
+  const name = "guest-mounts";
+  // All mounts are read, so an empty answer means the query failed.
+  const all = line.split(";").map((s) => s.trim().replace(/\s+/g, " "))
+    .filter((s) => s !== "");
+  if (all.length === 0) {
+    return {
+      name,
+      pass: false,
+      detail: "the guest's mounts could not be read",
+    };
+  }
+  const shares = all.filter((s) => / (virtiofs|9p|fuse\.sshfs)$/.test(s));
+  const approved = g.mounts.map((m) => `${m.location} virtiofs`);
+  // Only numbers: a path in the guest is the guest's own text.
+  const missing = [...approved];
+  let extra = 0;
+  for (const share of shares) {
+    const at = missing.indexOf(share);
+    if (at < 0) extra++;
+    else missing.splice(at, 1);
+  }
+  return {
+    name,
+    pass: extra === 0 && missing.length === 0,
+    detail:
+      `${approved.length} approved, ${shares.length} in the guest: ${missing.length} missing, ${extra} not approved`,
+  };
+}
+
+/** Null when the VM was created from this very definition, or what is wrong. */
+async function definitionChange(
+  g: GlobalArgs,
+  scripts: string[],
+  marker: Observation["marker"],
+): Promise<string | null> {
+  if (!marker || marker === "malformed") return "identity unavailable";
+  const hash = await sha256Hex(canonical(renderTemplate(g, scripts)));
+  return marker.configHash !== hash || marker.imageDigest !== g.image.digest
+    ? "the definition changed after create"
+    : null;
+}
+
 async function requireStartConfig(g: GlobalArgs, obs: Observation) {
   const scripts = await loadProvisionScripts(g);
-  const hash = await sha256Hex(canonical(renderTemplate(g, scripts)));
-  if (
-    !obs.marker || obs.marker === "malformed" ||
-    obs.marker.configHash !== hash ||
-    obs.marker.imageDigest !== g.image.digest ||
-    !configChecks(g, scripts, obs.raw?.config).every((c) => c.pass)
-  ) {
+  const change = await definitionChange(g, scripts, obs.marker);
+  const reasons = change ? [change] : [];
+  reasons.push(...compareConfig(g, scripts, obs.raw?.config).blocking);
+  if (reasons.length > 0) {
     throw new Error(
-      "replacement-required: desired or observed configuration drift, or identity unavailable; run plan and inspect",
+      `replacement-required: ${
+        listed(reasons).join("; ")
+      }; run plan and inspect`,
     );
   }
+}
+
+/** What is wrong with the size of the rendered config, as Lima would print it; or null. */
+export function configTooLarge(rendered: Rendered): string | null {
+  // Lima prints these characters as six bytes each.
+  const text = JSON.stringify(rendered).replace(
+    /[<>&\u2028\u2029]/g,
+    "\\u0000",
+  );
+  const bytes = new TextEncoder().encode(text).length;
+  return bytes <= MAX_CONFIG_BYTES
+    ? null
+    : `the rendered config is ${bytes} bytes and the limit is ${MAX_CONFIG_BYTES}; shorten the provisioning scripts`;
 }
 
 async function writeTemplate(
   g: GlobalArgs,
   rendered: Rendered,
+  createId?: string,
 ): Promise<{ path: string; cleanup: () => Promise<void> }> {
   const dir = await Deno.makeTempDir({ prefix: "swamp-lima-" });
   const path = `${dir}/${g.name}.yaml`;
   // JSON is YAML; Lima reads it as such, and it is what the hash was taken over.
-  await Deno.writeTextFile(path, JSON.stringify(rendered, null, 2) + "\n", {
-    mode: 0o600,
-  });
+  // Lima keeps this file byte for byte as <instance>/lima.yaml, so the create
+  // ID, a YAML comment, stays with the VM. It is not part of the config hash.
+  await Deno.writeTextFile(
+    path,
+    JSON.stringify(rendered, null, 2) + "\n" +
+      (createId ? `${CREATE_ID_LINE}${createId}\n` : ""),
+    { mode: 0o600 },
+  );
   return {
     path,
     cleanup: async () =>
@@ -1203,12 +1702,17 @@ async function guestShell(
 /** The @jpisgeek/lima model: inspect, plan, create, start, verify, stop, destroy. */
 export const model = {
   type: "@jpisgeek/lima",
-  version: "2026.11.19.2",
+  version: "2026.12.28.1",
   globalArguments: GlobalArgsObjectSchema,
   upgrades: [{
     toVersion: "2026.11.19.2",
     description:
       "Bound CLI cancellation cleanup; global arguments are unchanged",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.28.1",
+    description:
+      "Read real Lima output and correct the port rule; global arguments are unchanged",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   resources: {
@@ -1221,7 +1725,7 @@ export const model = {
     },
     instance: {
       description:
-        "Observed state of the one instance this model may own: missing, unmanaged, owned, or unknown, with Lima's own status and sizes.",
+        "Observed state of the one instance this model may own: missing, unmanaged, owned, an orphan marker, or unknown, with Lima's own status and sizes.",
       schema: InstanceSchema,
       lifetime: "infinite" as const,
       garbageCollection: 50,
@@ -1257,7 +1761,7 @@ export const model = {
       labels: ["policy"],
       execute: async (ctx: { globalArgs: unknown }) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
-        await validatePaths(g);
+        await validateHome(g);
         const home = Deno.env.get("HOME");
         const errors: string[] = [];
         if (home && (g.limaHome === home || g.limaHome === `${home}/.lima`)) {
@@ -1274,6 +1778,7 @@ export const model = {
       description:
         "No mount may expose the home directory, system tree, volumes, or temp trees to the guest.",
       labels: ["policy"],
+      appliesTo: ["create", "start"],
       execute: async (ctx: { globalArgs: unknown }) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
         await validatePaths(g);
@@ -1293,7 +1798,7 @@ export const model = {
       labels: ["live"],
       execute: async (ctx: { globalArgs: unknown; signal?: AbortSignal }) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
-        await validatePaths(g);
+        await validateHome(g);
         const r = await runLimactl(
           g,
           ["info"],
@@ -1307,25 +1812,19 @@ export const model = {
             ],
           };
         }
-        const parsed = LimaInfoSchema.safeParse((() => {
-          try {
-            return JSON.parse(r.stdout);
-          } catch {
-            return null;
-          }
-        })());
-        if (!parsed.success) {
-          return { pass: false, errors: ["limactl info was not readable"] };
+        const answer = parseInfo(r.stdout);
+        if ("problem" in answer) {
+          return { pass: false, errors: [`limactl info: ${answer.problem}`] };
         }
         const errors: string[] = [];
-        if (parsed.data.version !== g.limaVersion) {
+        if (answer.info.version !== g.limaVersion) {
           errors.push(
             `limactl ${
-              safeText(parsed.data.version, 40)
+              safeText(answer.info.version, 40)
             } is not the approved ${g.limaVersion}`,
           );
         }
-        if (!parsed.data.vmTypes.includes(g.vmType)) {
+        if (!answer.info.vmTypes.includes(g.vmType)) {
           errors.push(`backend ${g.vmType} unavailable`);
         }
         return errors.length ? { pass: false, errors } : { pass: true };
@@ -1339,7 +1838,7 @@ export const model = {
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
-        await validatePaths(g);
+        await validateHome(g);
         const obs = await observe(g, identity(ctx), ctx.signal, "inspect");
         return { dataHandles: await persist(ctx, g, obs) };
       },
@@ -1351,19 +1850,22 @@ export const model = {
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
         await validatePaths(g);
-        const obs = await observe(g, identity(ctx), ctx.signal, "plan");
+        const id = identity(ctx);
+        const obs = await observe(g, id, ctx.signal, "plan");
         const prerequisites = [...obs.host.prerequisites];
-        let scripts: string[] = [];
+        let scripts: string[] | null = null;
         try {
           scripts = await loadProvisionScripts(g);
         } catch (e) {
+          // Without the reviewed scripts there is nothing to render or to hash.
           prerequisites.push((e as Error).message);
-          scripts = g.provision.map(() => "");
         }
-        const rendered = renderTemplate(g, scripts);
-        const configHash = await sha256Hex(canonical(rendered));
+        const rendered = scripts && renderTemplate(g, scripts);
+        const tooLarge = rendered && configTooLarge(rendered);
+        if (tooLarge) prerequisites.push(tooLarge);
+        const configHash = rendered ? await sha256Hex(canonical(rendered)) : "";
         let validated = false;
-        if (obs.host.limactl === "ok") {
+        if (rendered && obs.host.limactl === "ok") {
           const tmp = await writeTemplate(g, rendered);
           try {
             const v = await runLimactl(g, ["validate", tmp.path], ctx.signal);
@@ -1379,25 +1881,22 @@ export const model = {
         }
         let action: z.infer<typeof PlanSchema>["action"];
         let diff: string[] = [];
-        if (prerequisites.length > 0) action = "blocked-prerequisites";
-        else if (obs.instance.state === "missing") action = "create";
+        let unknownFields: string[] = [];
+        if (!scripts || prerequisites.length > 0) {
+          action = "blocked-prerequisites";
+        } else if (nothingThere(obs, g, id)) action = "create";
         else if (
           obs.instance.state === "owned" && obs.marker &&
           obs.marker !== "malformed"
         ) {
-          const actual = obs.raw?.config;
-          if (
-            obs.marker.configHash === configHash &&
-            obs.marker.imageDigest === g.image.digest && actual &&
-            canonical(actual) === canonical(rendered)
-          ) action = "noop";
-          else {
-            action = "replacement-required";
-            diff = actual
-              ? diffKeys(actual, rendered)
-              : ["(observed configuration unavailable)"];
-            if (diff.length === 0) diff = ["(creation identity differs)"];
-          }
+          const found = compareConfig(g, scripts, obs.raw?.config);
+          unknownFields = listed(
+            found.unknown.map((p) => `${p} (unknown field, not checked)`),
+          );
+          diff = listed(found.blocking);
+          const change = await definitionChange(g, scripts, obs.marker);
+          if (change) diff.push(`(${change})`);
+          action = diff.length === 0 ? "noop" : "replacement-required";
         } else action = "blocked-unmanaged";
         const plan = {
           renderedAt: new Date().toISOString(),
@@ -1409,31 +1908,38 @@ export const model = {
           observedStatus: obs.instance.status,
           validated,
           diff,
+          unknownFields,
           prerequisites,
         };
         const handles = await persist(ctx, g, obs);
         handles.push(
           await ctx.writeResource("plan", `plan-${g.name}`, plan, {
-            tags: { action, configHash: configHash.slice(0, 12), name: g.name },
+            tags: {
+              action,
+              configHash: configHash.slice(0, 12) || "none",
+              name: g.name,
+            },
           }),
         );
-        handles.push(
-          await ctx.createFileWriter(
-            "config",
-            `config-${g.name}-${configHash.slice(0, 12)}`,
-          ).writeText(JSON.stringify(rendered, null, 2) + "\n"),
-        );
+        if (rendered) {
+          handles.push(
+            await ctx.createFileWriter(
+              "config",
+              `config-${g.name}-${configHash.slice(0, 12)}`,
+            ).writeText(JSON.stringify(rendered, null, 2) + "\n"),
+          );
+        }
         ctx.logger.info("plan for {name}: {action} ({hash})", {
           name: g.name,
           action,
-          hash: configHash.slice(0, 12),
+          hash: configHash.slice(0, 12) || "not rendered",
         });
         return { dataHandles: handles };
       },
     },
     create: {
       description:
-        "Create the exact planned instance without booting it. Requires the reviewed config hash; refuses an existing instance whether owned or not, and never deletes what a failed create left behind.",
+        "Create the exact planned instance without booting it. Requires the reviewed config hash; refuses an existing instance whether owned or not, and does not roll back a failed create.",
       arguments: z.object({
         configHash: z.string().regex(HEX64).describe(
           "The plan's configHash, as reviewed",
@@ -1445,7 +1951,7 @@ export const model = {
         const id = identity(ctx);
         const obs = await observe(g, id, ctx.signal, "create");
         requireHost(obs);
-        if (obs.instance.state !== "missing") {
+        if (!nothingThere(obs, g, id)) {
           throw new Error(
             `refusing to create: an instance named ${g.name} already exists in this home (${obs.instance.state})`,
           );
@@ -1462,18 +1968,37 @@ export const model = {
             }…; run plan again`,
           );
         }
-        const release = await acquireLock(g, "create", ctx.logger);
+        const tooLarge = configTooLarge(rendered);
+        if (tooLarge) throw new Error(`refusing to create: ${tooLarge}`);
+        const release = await lockCreateOrDestroy(g, "create", ctx);
         try {
           await validatePaths(g);
           const again = await observe(g, id, ctx.signal, "create");
           requireHost(again);
-          if (again.instance.state !== "missing") {
+          if (!nothingThere(again, g, id)) {
             throw new Error(
               "instance appeared while acquiring the lock; inspect",
             );
           }
-          const tmp = await writeTemplate(g, rendered);
+          // The marker comes first, so a VM that a failed or cancelled create
+          // leaves behind is provably ours and destroy can remove it.
+          const marker: Marker = {
+            modelType: id.modelType,
+            modelId: id.modelId,
+            definitionId: id.definitionId,
+            name: g.name,
+            limaHome: g.limaHome,
+            instanceDir: instanceDir(g),
+            createId: crypto.randomUUID(),
+            instanceInode: null,
+            configHash,
+            imageDigest: g.image.digest,
+            createdAt: new Date().toISOString(),
+          };
+          await writeMarker(g, marker);
+          const tmp = await writeTemplate(g, rendered, marker.createId);
           let r: RunResult;
+          let left: "ours" | "gone" | "unproven" = "unproven";
           try {
             r = await runLimactl(
               g,
@@ -1482,37 +2007,37 @@ export const model = {
               g.startTimeoutSec,
             );
           } finally {
+            left = await settleMarker(g, marker).catch(() => "unproven");
             await tmp.cleanup();
           }
+          const next = {
+            ours:
+              "The VM that is left is recorded as ours: inspect it, then stop and destroy can remove it.",
+            gone: "No VM is left; fix the cause and run create again.",
+            unproven: `${
+              instanceDir(g)
+            } is not proven to be ours, so this model will not touch it; see "Clean up by hand" in the README.`,
+          }[left];
           if (!r.ok) {
             throw new Error(
-              `limactl create failed (${r.kind}): ${r.detail}. Nothing was deleted; inspect the home by hand.`,
+              `limactl create failed (${r.kind}): ${r.detail}. Nothing was deleted by this model. ${next}`,
             );
           }
-          const after = await observe(g, id, ctx.signal, "create");
-          if (!after.raw) {
-            throw new Error(
-              "limactl create returned success but the instance is not listed; inspect",
-            );
-          }
-          const marker: Marker = {
-            modelType: id.modelType,
-            modelId: id.modelId,
-            definitionId: id.definitionId,
-            name: g.name,
-            limaHome: g.limaHome,
-            instanceDir: after.raw.dir,
-            configHash,
-            imageDigest: g.image.digest,
-            createdAt: new Date().toISOString(),
-          };
-          await Deno.mkdir(ownedDir(g), { recursive: true, mode: 0o700 });
-          await Deno.writeTextFile(
-            markerPath(g),
-            JSON.stringify(marker, null, 2) + "\n",
-            { mode: 0o600 },
-          );
           const final = await observe(g, id, ctx.signal, "create");
+          if (final.instance.state !== "owned") {
+            const why = final.host.prerequisites.join("; ") ||
+              `the instance is ${final.instance.state}`;
+            throw new Error(
+              `limactl create returned success, but the VM cannot be confirmed: ${why}. ${next}`,
+            );
+          }
+          const { blocking } = compareConfig(g, scripts, final.raw?.config);
+          if (blocking.length > 0) {
+            ctx.logger.warning(
+              "created {name}, but start will refuse it: {fields}",
+              { name: g.name, fields: listed(blocking).join("; ") },
+            );
+          }
           final.instance.changed = true;
           const handles = await persist(ctx, g, final);
           handles.push(
@@ -1588,39 +2113,45 @@ export const model = {
         }
         const checks: { name: string; pass: boolean; detail: string }[] = [];
         const scripts = await loadProvisionScripts(g);
+        const change = await definitionChange(g, scripts, obs.marker);
+        checks.push({
+          name: "definition-identity",
+          pass: change === null,
+          detail: change ?? "created from this definition",
+        });
         checks.push(...configChecks(g, scripts, obs.raw?.config));
         const guest = await guestShell(
           g,
-          "uname -m; . /etc/os-release; echo \"$ID $VERSION_ID\"; findmnt -rn -o TARGET,FSTYPE -t virtiofs,9p,fuse.sshfs | tr '\\n' ';'; echo; systemctl is-system-running",
+          "uname -m; . /etc/os-release; echo \"$ID $VERSION_ID\"; m=$(findmnt -rn -o TARGET,FSTYPE) || m=; echo \"$m\" | tr '\\n' ';'; echo; systemctl is-system-running || true",
           ctx.signal,
         );
-        if (!guest.ok && guest.kind !== "failed") {
+        if (!guest.ok) {
           checks.push({
             name: "guest-reachable",
             pass: false,
             detail: guest.detail,
           });
         } else {
-          const lines = (guest.ok ? guest.stdout : "").trim().split("\n");
+          const lines = guest.stdout.trim().split("\n");
           const [arch = "", os = "", mountsLine = "", ready = ""] = lines;
+          // Only values that this model knows: the rest is the guest's own text.
+          const system = os.trim();
+          const identified = arch.trim() === g.arch &&
+            /^ubuntu [0-9]{2}\.[0-9]{2}$/.test(system);
           checks.push({
             name: "guest-identity",
-            pass: arch.trim() === g.arch && os.startsWith("ubuntu "),
-            detail: safeText(`${arch.trim()} ${os.trim()}`),
+            pass: identified,
+            detail: identified
+              ? `${g.arch} ${system}`
+              : `the guest does not report ${g.arch} and an Ubuntu release`,
           });
-          const guestMounts = mountsLine.split(";").map((s) =>
-            s.trim().split(/\s+/)[0]
-          ).filter((s) => s !== "");
-          checks.push({
-            name: "guest-mounts",
-            pass: canonical([...guestMounts].sort()) ===
-              canonical(g.mounts.map((m) => m.location).sort()),
-            detail: safeText(`guest=${JSON.stringify(guestMounts)}`),
-          });
+          checks.push(guestMountsCheck(g, mountsLine));
           checks.push({
             name: "guest-readiness",
             pass: ready.trim() === "running",
-            detail: safeText(ready.trim() || "(no answer)"),
+            detail: SYSTEM_STATES.includes(ready.trim())
+              ? ready.trim()
+              : "no known systemd state",
           });
         }
         const verification = {
@@ -1646,11 +2177,11 @@ export const model = {
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
-        await validatePaths(g);
+        await validateHome(g);
         const id = identity(ctx);
         const release = await acquireLock(g, "stop", ctx.logger);
         try {
-          await validatePaths(g);
+          await validateHome(g);
           const obs = await observe(g, id, ctx.signal, "stop");
           requireHost(obs);
           requireOwned(obs, "stop");
@@ -1696,7 +2227,7 @@ export const model = {
         ctx: Ctx,
       ) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
-        await validatePaths(g);
+        await validateHome(g);
         if (args.confirmName !== g.name) {
           throw new Error("confirmName does not match the instance name");
         }
@@ -1704,9 +2235,9 @@ export const model = {
           args.preservation === "backup-verified" && !args.backupRef?.trim()
         ) throw new Error("backup-verified needs backupRef");
         const id = identity(ctx);
-        const release = await acquireLock(g, "destroy", ctx.logger);
+        const release = await lockCreateOrDestroy(g, "destroy", ctx);
         try {
-          await validatePaths(g);
+          await validateHome(g);
           const obs = await observe(g, id, ctx.signal, "destroy");
           requireHost(obs);
           requireOwned(obs, "destroy");
@@ -1715,6 +2246,7 @@ export const model = {
               `destroy needs a stopped instance; it is ${obs.instance.status}`,
             );
           }
+          await requireNoForeignContent(g);
           const r = await runLimactl(
             g,
             ["delete", g.name],
