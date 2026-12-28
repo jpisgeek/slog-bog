@@ -1883,6 +1883,7 @@ print(json.dumps(r))
     for (
       const bad of [
         { extra: "private-marker" },
+        { error: "private-marker" },
         { route: "x".repeat(8193) },
         { requestId: "00000000-0000-4000-8000-000000000009" },
         { serviceActive: false },
@@ -2087,4 +2088,26 @@ Deno.test("the longest valid route fits in the answer that is accepted", () => {
     streamResponses: true,
   }));
   assert(longest.length > 4096 && longest.length < 5000);
+  // The schema of the stored operation is the schema of the answer, with the transport.
+  const operation = {
+    requestId: "00000000-0000-4000-8000-000000000001",
+    action: "apply",
+    beforeSha256: "a".repeat(64),
+    afterSha256: "b".repeat(64),
+    changed: true,
+    validated: true,
+    serviceActive: true,
+    backupPath: null,
+    route: longest,
+    transport: {
+      modelId: "00000000-0000-4000-8000-000000000002",
+      host: "YOUR_HOST",
+      name: "run-script-YOUR_HOST",
+      version: 1,
+    },
+  };
+  assertEquals(
+    model.resources.operation.schema.parse(operation).route,
+    longest,
+  );
 });

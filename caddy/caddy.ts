@@ -481,7 +481,7 @@ async function execute(
   ctx.signal.throwIfAborted();
   if (!invocation.ok || invocation.resources.length !== 1) {
     throw new Error(
-      "Swamp transport operation failed; inspect the SSH model method report. Raw diagnostics withheld." +
+      "Swamp transport operation failed; inspect the SSH model method report. Raw diagnostics withheld. An apply or remove may have worked: inspect before retrying." +
         (NEW_HELPER_KEYS.some((key) => Object.hasOwn(payload, key))
           ? " basicAuth and streamResponses need the helper this version emits (sha256 " +
             await helperDigest() + "); install it before retrying."
@@ -520,7 +520,7 @@ async function execute(
   const failure = z.object({ error: z.string() }).safeParse(parsed);
   if (failure.success) {
     throw new Error(
-      "Caddy helper refused; inspect the protected SSH model record. Raw diagnostics withheld.",
+      "Caddy helper refused; inspect the protected SSH model record. Raw diagnostics withheld. An apply or remove may have worked: inspect before retrying.",
     );
   }
   const answer = Result.safeParse(parsed);
