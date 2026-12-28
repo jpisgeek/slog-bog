@@ -170,3 +170,21 @@ The quote must contain a letter or digit and at least 12 characters after trimmi
 With a map, the cited line and the quote must belong to the same SAME range of a file in this part.
 The cross part shows and checks maps only for its own files and keeps the summary and deleted lines.
 In a moved file, SAME needs at least three consecutive lines, two with at least 12 characters after trimming outer whitespace.
+
+## Approval by file
+
+Run `scripts/publish.sh <name> --prepare <facts.json> [--channel beta|rc]`.
+It runs both dry runs and writes a new file. It never pushes. Use a new path
+outside the checkout. The default channel is stable.
+
+Have the approver review the facts and record the SHA-256 of those exact bytes.
+Pass the digest from that trusted record to
+`scripts/publish.sh <name> --approved <facts.json> --approved-sha256 <digest>`.
+The command repeats the gates with the stored PASS and the approved channel.
+It refuses ambiguous reports and warnings it cannot match on screen.
+Keep the checkout exclusive until the command exits.
+
+Exit 0 confirms publication in approved mode. Exit 3 means the helper stopped
+before final consent. Exit 4 means the result is uncertain. Check the registry
+before taking further action. Never retry automatically. The interactive
+command still requires `JP-GO`.
