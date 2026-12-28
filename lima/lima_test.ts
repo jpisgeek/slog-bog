@@ -1358,6 +1358,11 @@ Deno.test("filesystem boundaries reject symlink mounts and aliases to default ho
   const f = await fakeLimactl();
   try {
     await Deno.symlink(HOME, `${f.dir}/alias`);
+    // A real path under another name, outside every denied root, so only the
+    // look at the filesystem can refuse it: by case on macOS, a link on Linux.
+    const aliased = Deno.build.os === "darwin" ? "/users/shared" : "/bin";
+    assert(!mountIsDenied(aliased, HOME));
+    assert(!mountIsDenied(await Deno.realPath(aliased), HOME));
     await assertRejects(
       async () =>
         await validatePaths(
@@ -1370,10 +1375,11 @@ Deno.test("filesystem boundaries reject symlink mounts and aliases to default ho
       async () =>
         await validatePaths(
           GlobalArgsSchema.parse(
-            withFake(f, { mounts: [{ location: `${f.dir}/alias` }] }),
+            withFake(f, { mounts: [{ location: aliased }] }),
           ),
         ),
       Error,
+      "mount target is denied or aliased",
     );
     await assertRejects(
       async () =>
@@ -1835,6 +1841,57 @@ Deno.test("a mount that is, holds, or lies in the Lima home is refused", async (
   await check(`${dir}-lima`);
 });
 
+Deno.test("a share that is gone from the Mac blocks start, not inspect, stop or destroy", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const { inst } = await ownedFixture(f);
+    const g = withFake(f, { mounts: [{ location: "/srv/no-such-share" }] });
+    await assertRejects(
+      () => behavior.methods.start.execute({}, fakeCtx(g).ctx as any),
+      Error,
+      "mount location does not exist",
+    );
+    await behavior.methods.inspect.execute({}, fakeCtx(g).ctx as any);
+    await behavior.methods.stop.execute({}, fakeCtx(g).ctx as any);
+    // Swamp runs these checks before stop and destroy.
+    for (const [name, check] of Object.entries(behavior.checks)) {
+      if ("appliesTo" in check) continue;
+      if (name === "approved-limactl") continue;
+      assertEquals(await check.execute({ globalArgs: g }), { pass: true });
+    }
+    await onCall(f, "delete", `rm -r "${inst.dir}"; : > "${f.dir}/out.list"`);
+    const r = fakeCtx(g);
+    await behavior.methods.destroy.execute({
+      confirmName: "assistant-vm",
+      preservation: "no-unique-data",
+    }, r.ctx as any);
+    assertEquals((r.written["instance-assistant-vm"] as any).state, "missing");
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("plan: a script that is not the reviewed one is not rendered, hashed or stored", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const r = fakeCtx(withFake(f, {
+      provision: [{ mode: "system", file: f.bin, sha256: "0".repeat(64) }],
+    }));
+    await behavior.methods.plan.execute({}, r.ctx as any);
+    const plan = r.written["plan-assistant-vm"] as any;
+    assertEquals(plan.action, "blocked-prerequisites");
+    assertEquals(plan.configHash, "");
+    assertEquals(plan.validated, false);
+    assertStringIncludes(plan.prerequisites.join(), "hash mismatch");
+    assert(!JSON.stringify(r).includes("config-assistant-vm"));
+    assert(!(await f.calls()).some((c) => c.includes(" validate ")));
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
 Deno.test("guest mounts must have the approved place and be virtiofs", () => {
   const g = GlobalArgsSchema.parse(
     args({ mounts: [{ location: "/srv/share" }] }),
@@ -1852,16 +1909,17 @@ Deno.test("verify: a degraded guest is read, and an unreachable one says so", as
   using _host = fakeHost("darwin", "aarch64");
   const f = await fakeLimactl();
   try {
-    await ownedFixture(f, "Running");
+    const { inst } = await ownedFixture(f, "Running");
     await f.set("out.shell", "aarch64\nubuntu 24.04\n/ ext4;\ndegraded\n");
-    const verify = async () => {
-      const r = fakeCtx(withFake(f));
+    const verify = async (over = {}) => {
+      const r = fakeCtx(withFake(f, over));
       await behavior.methods.verify.execute({}, r.ctx as any);
       const v = r.written["verification-assistant-vm"] as any;
       return Object.fromEntries(v.checks.map((c: any) => [c.name, c]));
     };
     let checks = await verify();
     assertEquals(checks["config-identity"].pass, true);
+    assertEquals(checks["definition-identity"].pass, true);
     assertEquals(checks["guest-identity"].pass, true);
     assertEquals(checks["guest-readiness"], {
       name: "guest-readiness",
@@ -1872,6 +1930,18 @@ Deno.test("verify: a degraded guest is read, and an unreachable one says so", as
       (await f.calls()).some((c) => c.endsWith("is-system-running || true")),
     );
     assertEquals(checks["guest-mounts"].pass, true);
+    // Definition and VM changed alike after create: the marker still tells.
+    await f.set(
+      "out.list",
+      JSON.stringify({ ...inst, config: { ...inst.config, cpus: 3 } }),
+    );
+    checks = await verify({ cpus: 3 });
+    assertEquals(checks["config-identity"].pass, true);
+    assertEquals(
+      checks["definition-identity"].detail,
+      "the definition changed after create",
+    );
+    await f.set("out.list", JSON.stringify(inst));
     // findmnt is missing or failed: no mounts at all is not "no shares".
     await f.set("out.shell", "aarch64\nubuntu 24.04\n;\nrunning\n");
     checks = await verify();

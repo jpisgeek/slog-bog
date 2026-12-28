@@ -176,8 +176,10 @@ security: |-
   and credential-free: hash pinning establishes identity, not secrecy. Never
   embed passwords, tokens, keys or secret retrieval output; no protected secret
   delivery path exists here. Image URLs require HTTPS without userinfo, query
-  or fragment. Every method enforces a canonical dedicated home and resolves
-  mounts; aliases and denied targets fail closed. Mutations recheck paths, host
+  or fragment. Every method enforces a canonical dedicated home. Plan, create, start
+  and verify also resolve the mounts; aliases and denied targets fail closed.
+  Inspect, stop and destroy do not need the mounts, so a share that is gone
+  from the Mac does not block the clean-up. Mutations recheck paths, host
   prerequisites and ownership under lock. Start checks the creation hash and
   complete observed configuration, even if already running. Unrelated facts about an instance are discarded; every
   field of the VM configuration is looked at. An answer that cannot be read

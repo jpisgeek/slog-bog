@@ -1145,6 +1145,7 @@ export const PlanSchema = z.object({
     "blocked-unmanaged",
     "blocked-prerequisites",
   ]),
+  /** Empty when a provisioning script is not the reviewed one: nothing was rendered. */
   configHash: z.string(),
   imageDigest: z.string(),
   limaVersion: z.string(),
@@ -1388,8 +1389,11 @@ async function resolvedPath(path: string): Promise<string> {
   }
 }
 
-/** Mandatory on every method and again under mutation locks; no optional-check bypass. */
-export async function validatePaths(g: GlobalArgs): Promise<void> {
+/**
+ * The dedicated-home boundary: mandatory on every method and again under
+ * mutation locks. Returns the operator's homes, as set and resolved.
+ */
+export async function validateHome(g: GlobalArgs): Promise<string[]> {
   const home = Deno.env.get("HOME");
   if (!home) {
     throw new Error(
@@ -1407,11 +1411,23 @@ export async function validatePaths(g: GlobalArgs): Promise<void> {
       "limaHome must be canonical and dedicated, not a default-home alias",
     );
   }
+  return [home, realHome];
+}
+
+/**
+ * The home and the mounts: mandatory where a VM can get the mounts. Inspect,
+ * stop and destroy check the home only, so a share that is gone from the Mac
+ * does not block the clean-up.
+ */
+export async function validatePaths(g: GlobalArgs): Promise<void> {
+  const homes = await validateHome(g);
+  const real = g.limaHome;
   for (const mount of g.mounts) {
-    const target = await Deno.realPath(mount.location);
+    const target = await Deno.realPath(mount.location).catch(() => {
+      throw new Error("a mount location does not exist or cannot be read");
+    });
     if (
-      target !== mount.location || mountIsDenied(target, realHome) ||
-      mountIsDenied(target, home)
+      target !== mount.location || homes.some((h) => mountIsDenied(target, h))
     ) throw new Error("mount target is denied or aliased");
     // The home holds Lima's private SSH key, the VM's files and our markers.
     const under = (a: string, b: string) =>
@@ -1479,15 +1495,23 @@ export function guestMountsCheck(g: GlobalArgs, line: string) {
   };
 }
 
+/** Null when the VM was created from this very definition, or what is wrong. */
+async function definitionChange(
+  g: GlobalArgs,
+  scripts: string[],
+  marker: Observation["marker"],
+): Promise<string | null> {
+  if (!marker || marker === "malformed") return "identity unavailable";
+  const hash = await sha256Hex(canonical(renderTemplate(g, scripts)));
+  return marker.configHash !== hash || marker.imageDigest !== g.image.digest
+    ? "the definition changed after create"
+    : null;
+}
+
 async function requireStartConfig(g: GlobalArgs, obs: Observation) {
   const scripts = await loadProvisionScripts(g);
-  const hash = await sha256Hex(canonical(renderTemplate(g, scripts)));
-  const marker = obs.marker;
-  const reasons = !marker || marker === "malformed"
-    ? ["identity unavailable"]
-    : marker.configHash !== hash || marker.imageDigest !== g.image.digest
-    ? ["the definition changed after create"]
-    : [];
+  const change = await definitionChange(g, scripts, obs.marker);
+  const reasons = change ? [change] : [];
   reasons.push(...compareConfig(g, scripts, obs.raw?.config).blocking);
   if (reasons.length > 0) {
     throw new Error(
@@ -1591,7 +1615,7 @@ export const model = {
       labels: ["policy"],
       execute: async (ctx: { globalArgs: unknown }) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
-        await validatePaths(g);
+        await validateHome(g);
         const home = Deno.env.get("HOME");
         const errors: string[] = [];
         if (home && (g.limaHome === home || g.limaHome === `${home}/.lima`)) {
@@ -1608,6 +1632,7 @@ export const model = {
       description:
         "No mount may expose the home directory, system tree, volumes, or temp trees to the guest.",
       labels: ["policy"],
+      appliesTo: ["create", "start"],
       execute: async (ctx: { globalArgs: unknown }) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
         await validatePaths(g);
@@ -1627,7 +1652,7 @@ export const model = {
       labels: ["live"],
       execute: async (ctx: { globalArgs: unknown; signal?: AbortSignal }) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
-        await validatePaths(g);
+        await validateHome(g);
         const r = await runLimactl(
           g,
           ["info"],
@@ -1667,7 +1692,7 @@ export const model = {
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
-        await validatePaths(g);
+        await validateHome(g);
         const obs = await observe(g, identity(ctx), ctx.signal, "inspect");
         return { dataHandles: await persist(ctx, g, obs) };
       },
@@ -1682,17 +1707,17 @@ export const model = {
         const id = identity(ctx);
         const obs = await observe(g, id, ctx.signal, "plan");
         const prerequisites = [...obs.host.prerequisites];
-        let scripts: string[] = [];
+        let scripts: string[] | null = null;
         try {
           scripts = await loadProvisionScripts(g);
         } catch (e) {
+          // Without the reviewed scripts there is nothing to render or to hash.
           prerequisites.push((e as Error).message);
-          scripts = g.provision.map(() => "");
         }
-        const rendered = renderTemplate(g, scripts);
-        const configHash = await sha256Hex(canonical(rendered));
+        const rendered = scripts && renderTemplate(g, scripts);
+        const configHash = rendered ? await sha256Hex(canonical(rendered)) : "";
         let validated = false;
-        if (obs.host.limactl === "ok") {
+        if (rendered && obs.host.limactl === "ok") {
           const tmp = await writeTemplate(g, rendered);
           try {
             const v = await runLimactl(g, ["validate", tmp.path], ctx.signal);
@@ -1709,8 +1734,9 @@ export const model = {
         let action: z.infer<typeof PlanSchema>["action"];
         let diff: string[] = [];
         let unknownFields: string[] = [];
-        if (prerequisites.length > 0) action = "blocked-prerequisites";
-        else if (nothingThere(obs, g, id)) action = "create";
+        if (!scripts || prerequisites.length > 0) {
+          action = "blocked-prerequisites";
+        } else if (nothingThere(obs, g, id)) action = "create";
         else if (
           obs.instance.state === "owned" && obs.marker &&
           obs.marker !== "malformed"
@@ -1720,10 +1746,8 @@ export const model = {
             found.unknown.map((p) => `${p} (unknown field, not checked)`),
           );
           diff = listed(found.blocking);
-          if (
-            obs.marker.configHash !== configHash ||
-            obs.marker.imageDigest !== g.image.digest
-          ) diff.push("(the definition changed after create)");
+          const change = await definitionChange(g, scripts, obs.marker);
+          if (change) diff.push(`(${change})`);
           action = diff.length === 0 ? "noop" : "replacement-required";
         } else action = "blocked-unmanaged";
         const plan = {
@@ -1742,19 +1766,25 @@ export const model = {
         const handles = await persist(ctx, g, obs);
         handles.push(
           await ctx.writeResource("plan", `plan-${g.name}`, plan, {
-            tags: { action, configHash: configHash.slice(0, 12), name: g.name },
+            tags: {
+              action,
+              configHash: configHash.slice(0, 12) || "none",
+              name: g.name,
+            },
           }),
         );
-        handles.push(
-          await ctx.createFileWriter(
-            "config",
-            `config-${g.name}-${configHash.slice(0, 12)}`,
-          ).writeText(JSON.stringify(rendered, null, 2) + "\n"),
-        );
+        if (rendered) {
+          handles.push(
+            await ctx.createFileWriter(
+              "config",
+              `config-${g.name}-${configHash.slice(0, 12)}`,
+            ).writeText(JSON.stringify(rendered, null, 2) + "\n"),
+          );
+        }
         ctx.logger.info("plan for {name}: {action} ({hash})", {
           name: g.name,
           action,
-          hash: configHash.slice(0, 12),
+          hash: configHash.slice(0, 12) || "not rendered",
         });
         return { dataHandles: handles };
       },
@@ -1933,6 +1963,12 @@ export const model = {
         }
         const checks: { name: string; pass: boolean; detail: string }[] = [];
         const scripts = await loadProvisionScripts(g);
+        const change = await definitionChange(g, scripts, obs.marker);
+        checks.push({
+          name: "definition-identity",
+          pass: change === null,
+          detail: change ?? "created from this definition",
+        });
         checks.push(...configChecks(g, scripts, obs.raw?.config));
         const guest = await guestShell(
           g,
@@ -1983,11 +2019,11 @@ export const model = {
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, ctx: Ctx) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
-        await validatePaths(g);
+        await validateHome(g);
         const id = identity(ctx);
         const release = await acquireLock(g, "stop", ctx.logger);
         try {
-          await validatePaths(g);
+          await validateHome(g);
           const obs = await observe(g, id, ctx.signal, "stop");
           requireHost(obs);
           requireOwned(obs, "stop");
@@ -2033,7 +2069,7 @@ export const model = {
         ctx: Ctx,
       ) => {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
-        await validatePaths(g);
+        await validateHome(g);
         if (args.confirmName !== g.name) {
           throw new Error("confirmName does not match the instance name");
         }
@@ -2043,7 +2079,7 @@ export const model = {
         const id = identity(ctx);
         const release = await acquireLock(g, "destroy", ctx.logger);
         try {
-          await validatePaths(g);
+          await validateHome(g);
           const obs = await observe(g, id, ctx.signal, "destroy");
           requireHost(obs);
           requireOwned(obs, "destroy");
