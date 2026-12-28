@@ -1144,8 +1144,9 @@ Deno.test("inspect accepts only correlated current-invocation SSH evidence", asy
       {
         ...resource,
         metadata: {
+          ...resource.metadata,
           ownerDefinition: {
-            ownerType: "model-method",
+            ...resource.metadata.ownerDefinition,
             ownerRef: requestId,
           },
         },
