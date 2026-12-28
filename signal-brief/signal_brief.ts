@@ -19,13 +19,14 @@ import {
   type NetDeps,
   publicNet,
 } from "./net.ts";
-import { cleanText, ParseError, parseFeed } from "./feed.ts";
+import { cleanText, type Head, ParseError, parseFeed } from "./feed.ts";
 import {
   BriefItem,
   Candidate,
   Dropped,
   FeedRecord,
   type FeedRecordType,
+  linkKey,
   Mark,
   type MarkType,
   Score,
@@ -198,43 +199,57 @@ async function collectOne(
     }, net);
     if (answer.notModified) return { ...base, outcome: "unchanged" };
     // One link can serve every version of a project. A new version there is a
-    // new entry.
+    // new entry. In a feed of releases the version alone names the entry.
     const keyOf = (entry: { link: string; title: string }) => {
       const version = versionOf(feed.kind, entry);
-      return version ? `${entry.link} ${version}` : entry.link;
+      if (feed.kind === "releases") return `${version}`;
+      const page = linkKey(entry.link);
+      return version ? `${page} ${version}` : page;
     };
+    const startedAt = before?.startedAt ?? time;
+    const known = new Map(base.history.map((k) => [k.key, k]));
+    const seen = new Map<string, FeedRecordType["history"][number]>();
+    // The first dates decide which entries are the newest. An entry without a
+    // date is as new as the day when it came, but not on the first run.
+    const age = (head: Head) => {
+      const { published, firstSeen } = seen.get(keyOf(head))!;
+      return published ?? (firstSeen === startedAt ? "" : firstSeen);
+    };
+    const arrange = (heads: Head[]) => {
+      const own = heads.filter((head) => {
+        const key = keyOf(head);
+        if (seen.has(key)) return false;
+        // GitHub gives only the time of the last edit. What we saw first is
+        // the better date, so an edit does not make an entry new. That is also
+        // true for an entry that had no date.
+        seen.set(
+          key,
+          known.get(key) ??
+            { key, published: head.published, firstSeen: time },
+        );
+        return true;
+      });
+      const ages = new Map(own.map((head) => [head, age(head)]));
+      return own.sort((a, b) => ages.get(b)!.localeCompare(ages.get(a)!));
+    };
+    const heads: Head[] = [];
     const parsed = parseFeed(
       answer.body,
       answer.contentType,
       answer.finalUrl,
-      {
-        maxEntries: MAX_HISTORY,
-        maxTextChars: MAX_TEXT,
-      },
+      { maxEntries: MAX_ENTRIES, maxTextChars: MAX_TEXT },
       now,
-      keyOf,
+      (all) => {
+        for (const head of arrange(all)) heads.push(head);
+        return heads;
+      },
     );
-    const startedAt = before?.startedAt ?? time;
-    const known = new Map(base.history.map((k) => [k.key, k]));
-    const seen = new Map<string, FeedRecordType["history"][number]>();
-    const all = parsed.entries.map((entry) => {
-      const key = keyOf(entry);
-      // GitHub gives only the time of the last edit. What we saw first is the
-      // better date, so an edit does not make an entry new. That is also true
-      // for an entry that had no date.
-      const { published, firstSeen } = known.get(key) ??
-        { published: entry.published, firstSeen: time };
-      seen.set(key, { key, published, firstSeen });
+    const entries = parsed.entries.map((entry) => {
+      const { published, firstSeen } = seen.get(keyOf(entry))!;
       return { ...entry, published, firstSeen };
     });
-    // The first dates decide which entries are the newest. An entry without a
-    // date is as new as the day when it came, but not on the first run.
-    const age = (e: FeedRecordType["entries"][number]) =>
-      e.published ?? (e.firstSeen === startedAt ? "" : e.firstSeen);
-    all.sort((a, b) => age(b).localeCompare(age(a)));
-    const entries = all.slice(0, MAX_ENTRIES);
     const history = [
-      ...seen.values(),
+      ...heads.map((head) => seen.get(keyOf(head))!),
       ...base.history.filter((k) => !seen.has(k.key)),
     ].slice(0, MAX_HISTORY);
     // A stored address must not hold a Swamp expression. Without the address
@@ -251,7 +266,7 @@ async function collectOne(
       lastModified: from && answer.lastModified,
       entries,
       history,
-      truncated: parsed.truncated || all.length > MAX_ENTRIES,
+      truncated: parsed.truncated,
       skipped: parsed.skipped,
     };
   } catch (error) {
@@ -521,9 +536,12 @@ export const model = {
         const marks: MarksType | null = await load(context, "marks", Marks);
         const collection = await load(context, "collection", Collection);
         // An item, or a newer version of it, can be sent after the list was
-        // made.
+        // made. Its first entry decides, as in a new list: the entries that
+        // joined it cannot take it away.
         const sent = await load(context, "sent", Sent);
-        const open = list.items.filter((i) => !wasSent(i, sent?.items ?? []));
+        const open = list.items.filter((i) =>
+          !wasSent(i.parts[0], sent?.items ?? [])
+        );
         const scored = new Set(current.map((s) => s.id));
         const unscored = open.filter((i) => !scored.has(i.id)).length;
         const result = writeBrief(
@@ -599,7 +617,7 @@ export const model = {
             sentAt: now,
             feeds: item.feeds,
             topics: item.topics,
-            keys: item.keys,
+            parts: item.parts,
             credits: item.credits,
           });
         }

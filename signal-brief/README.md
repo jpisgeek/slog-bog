@@ -208,7 +208,8 @@ releases in other feeds are normal links. A link without a version, to a page
 that a release also has, joins that release for six days. Two versions of one
 project can both be candidates; a brief takes one. If a title does not have
 exactly one version number, the whole title stands for the version and the dates
-decide.
+decide. The `id` of such a feed names its project: when you follow another
+project, use a new `id`.
 
 **Dates** are stored in UTC. A date without a zone counts as UTC. An entry
 without a date, or with one more than a day in the future, counts from the time

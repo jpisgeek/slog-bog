@@ -209,11 +209,6 @@ function firstNode(node: Node, ...names: string[]): Node | undefined {
     .find((child) => textOf(child).trim());
 }
 
-function first(node: Node, ...names: string[]): string {
-  const found = firstNode(node, ...names);
-  return found ? textOf(found) : "";
-}
-
 /**
  * The address that relative links in these elements start from. Undefined when
  * it is not a web address: then only complete links can be used.
@@ -226,6 +221,19 @@ function baseOf(
     const own = node.attributes["xml:base"];
     return own ? parseWebUrl(own, from)?.href : from;
   }, base);
+}
+
+/** Where a tag ends. A ">" in a quoted value does not end it. */
+function endOfTag(html: string, from: number): number {
+  const next = /=\s*(["'])|>/g;
+  next.lastIndex = from;
+  for (let m = next.exec(html); m; m = next.exec(html)) {
+    if (!m[1]) return m.index;
+    const quote = html.indexOf(m[1], next.lastIndex);
+    if (quote < 0) return -1;
+    next.lastIndex = quote + 1;
+  }
+  return -1;
 }
 
 /** Removes HTML tags, and all that is inside a script or a style. */
@@ -246,17 +254,26 @@ function stripHtml(html: string): string {
       at = open + 1;
       continue;
     }
-    const comment = html.startsWith("<!--", open);
-    const skipped = /^<(script|style)(?![\w-])/
-      .exec(lower.slice(open, open + 8))?.[1];
-    const mark = comment ? "-->" : skipped ? `</${skipped}` : ">";
-    let end = lower.indexOf(mark, open + 1);
-    // "</scripture>" does not end a script.
-    while (
-      skipped && end >= 0 && !/[\s/>]/.test(lower[end + mark.length] ?? "")
-    ) end = lower.indexOf(mark, end + 1);
-    if (end < 0) break;
-    const close = skipped ? lower.indexOf(">", end) : end + mark.length - 1;
+    let close: number;
+    if (html.startsWith("<!--", open)) {
+      close = html.indexOf("-->", open + 1);
+      if (close >= 0) close += 2;
+    } else {
+      close = /[!?]/.test(html[open + 1])
+        ? html.indexOf(">", open)
+        : endOfTag(html, open);
+      const skipped = /^<(script|style)(?![\w-])/
+        .exec(lower.slice(open, open + 8))?.[1];
+      if (skipped && close >= 0) {
+        const mark = `</${skipped}`;
+        let end = lower.indexOf(mark, close);
+        // "</scripture>" does not end a script.
+        while (end >= 0 && !/[\s/>]/.test(lower[end + mark.length] ?? "")) {
+          end = lower.indexOf(mark, end + 1);
+        }
+        close = end < 0 ? -1 : endOfTag(html, end);
+      }
+    }
     if (close < 0) break;
     if (BLOCK_TAG.test(lower.slice(open, open + 14))) out.push(" ");
     at = close + 1;
@@ -403,10 +420,29 @@ function decodeBody(body: Uint8Array, contentType: string): string {
   }
 }
 
+/** Cleans an Atom text. Only the type "html" has tags in its characters. */
+function atomText(node: Node, maxChars: number): string {
+  const html = /^(?:text\/)?html$/i.test(node.attributes.type?.trim() ?? "");
+  return (html ? cleanHtml : cleanText)(textOf(node), maxChars);
+}
+
+/** What is read of every entry in a feed. */
+export type Head = Pick<FeedEntry, "title" | "link" | "published">;
+
+/** One entry for each link and title. */
+function withoutCopies(heads: Head[]): Head[] {
+  const seen = new Set<string>();
+  return heads.filter(({ link, title }) => {
+    const key = `${link} ${title}`;
+    return !seen.has(key) && seen.add(key);
+  });
+}
+
 /**
- * Reads a fetched feed into cleaned entries, the newest first.
- * `skipped` counts the entries without a link that we can use. Of entries with
- * the same key only the newest is read, so copies cannot use up the limit.
+ * Reads a fetched feed into cleaned entries. `arrange` gets all entries that
+ * have a usable link, the newest first, and gives back those to keep, in its
+ * own order. Only then is the list cut, so copies and edited entries cannot use
+ * up the limit. `skipped` counts the entries without a link that we can use.
  */
 export function parseFeed(
   body: Uint8Array,
@@ -414,8 +450,7 @@ export function parseFeed(
   feedUrl: string,
   limits: { maxEntries: number; maxTextChars: number },
   now: Date,
-  keyOf: (entry: { link: string; title: string }) => string = (e) =>
-    `${e.link} ${e.title}`,
+  arrange: (heads: Head[]) => Head[] = withoutCopies,
 ): { entries: FeedEntry[]; truncated: boolean; skipped: number } {
   const text = decodeBody(body, contentType).replace(/^\ufeff/, "").trimStart();
   if (/^<(?:!doctype\s+html|html)\b/i.test(text.slice(0, 40))) {
@@ -434,77 +469,80 @@ export function parseFeed(
     base = baseOf(base, channel);
   } else throw new ParseError("not_a_feed");
 
-  // The newest entries, whatever their order in the feed. Entries without a
-  // date come last, in the order of the feed.
-  const dated = nodes.map((node) => ({
-    node,
-    published: parseDate(
-      atom
-        ? first(node, "published", "updated")
-        : first(node, "pubDate", "dc:date"),
-      now,
-    ),
-  })).sort((a, b) => (b.published ?? "").localeCompare(a.published ?? ""));
-  const entries: FeedEntry[] = [];
-  const seen = new Set<string>();
-  let truncated = false;
-  let skipped = 0;
-  for (const { node, published } of dated) {
-    if (entries.length >= limits.maxEntries) {
-      truncated = true;
-      break;
-    }
-    let link: string | null;
-    let title: string;
-    if (atom) {
+  // The first link that we can use.
+  const linkOf = (node: Node): string | null => {
+    const pages: [Node, string][] = atom
       // Only the page of the entry: not a sound file, a comment feed or the
       // entry's own address in the feed.
-      const page = elements(node, "link").find((l) =>
-        (l.attributes.rel ?? "alternate") === "alternate" &&
-        l.attributes.href?.trim()
-      );
-      link = page
-        ? cleanLink(page.attributes.href, baseOf(base, node, page))
-        : null;
-      const heading = elements(node, "title")[0];
-      const raw = heading ? textOf(heading) : "";
-      // Only a title that says it is HTML loses its tags: "Use <dialog>".
-      title = heading?.attributes.type === "html"
-        ? cleanHtml(raw, 200)
-        : cleanText(raw, 200);
-    } else {
-      const page = firstNode(node, "link") ??
-        elements(node, "guid").find((g) =>
-          g.attributes.isPermaLink !== "false" && textOf(g).trim()
-        );
-      link = page ? cleanLink(textOf(page), baseOf(base, node, page)) : null;
-      title = cleanHtml(first(node, "title"), 200);
+      ? elements(node, "link")
+        .filter((l) => (l.attributes.rel ?? "alternate") === "alternate")
+        .map((l) => [l, l.attributes.href ?? ""])
+      : [
+        ...elements(node, "link"),
+        ...elements(node, "guid")
+          .filter((g) => g.attributes.isPermaLink !== "false"),
+      ].map((l) => [l, textOf(l)]);
+    for (const [page, href] of pages) {
+      const link = href.trim() && cleanLink(href, baseOf(base, node, page));
+      if (link) return link;
     }
+    return null;
+  };
+  const dateOf = (node: Node): string | null => {
+    const names = atom ? ["published", "updated"] : ["pubDate", "dc:date"];
+    for (const date of names.flatMap((name) => elements(node, name))) {
+      const found = parseDate(textOf(date), now);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  const heads = new Map<Head, Node>();
+  let skipped = 0;
+  for (const node of nodes) {
+    const link = linkOf(node);
     if (!link) {
       skipped++;
       continue;
     }
-    title ||= "(no title)";
-    const key = keyOf({ link, title });
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const heading = firstNode(node, "title");
+    const title = !heading
+      ? ""
+      : atom
+      ? atomText(heading, 200)
+      : cleanHtml(textOf(heading), 200);
+    heads.set(
+      { title: title || "(no title)", link, published: dateOf(node) },
+      node,
+    );
+  }
+  // Entries without a date come last, in the order of the feed.
+  const kept = arrange(
+    [...heads.keys()].sort((a, b) =>
+      (b.published ?? "").localeCompare(a.published ?? "")
+    ),
+  );
+  const entries = kept.slice(0, limits.maxEntries).map((head): FeedEntry => {
+    const node = heads.get(head)!;
     const summary = atom
       ? firstNode(node, "summary", "content")
       : firstNode(node, "description", "content:encoded");
-    // Atom says when "<" is only a character. RSS never does.
-    const clean =
-      atom && /^(?:text|xhtml)$/.test(summary?.attributes.type ?? "")
-        ? cleanText
-        : cleanHtml;
-    entries.push({
-      title,
-      link,
-      text: summary ? clean(textOf(summary), limits.maxTextChars) : "",
-      published,
+    const clean = atom
+      ? atomText
+      : (n: Node, max: number) => cleanHtml(textOf(n), max);
+    // In the order of the stored entry, so that equal entries compare equal.
+    return {
+      title: head.title,
+      link: head.link,
+      text: summary ? clean(summary, limits.maxTextChars) : "",
+      published: head.published,
       categories: elements(node, "category").slice(0, 10)
-        .map((c) => cleanHtml(c.attributes.term ?? textOf(c), 60))
-        .filter(Boolean),
-    });
-  }
-  return { entries, truncated, skipped };
+        .map((c) =>
+          atom
+            ? cleanText(c.attributes.term ?? "", 60)
+            : cleanHtml(textOf(c), 60)
+        ).filter(Boolean),
+    };
+  });
+  return { entries, truncated: kept.length > entries.length, skipped };
 }

@@ -91,7 +91,7 @@ export type StoredEntryType = z.infer<typeof StoredEntry>;
 
 /** What is remembered of an entry, also after it left the feed. */
 export const Known = z.object({
-  key: z.string().describe("Link, and the version if there is one"),
+  key: z.string().describe("Page and version. For a release only the version"),
   published: Time.nullable(),
   firstSeen: Time,
 });
@@ -120,9 +120,20 @@ export const FeedRecord = z.object({
 /** What is stored for one feed. */
 export type FeedRecordType = z.infer<typeof FeedRecord>;
 
+/** What one feed entry says about a story. Used to find repeats. */
+export const Part = z.object({
+  id: z.string().describe("Stable for one link and version"),
+  feed: z.string(),
+  version: z.string().nullable(),
+  published: Time,
+  keys: z.array(z.string()).describe("Names of the story"),
+});
+/** What one feed entry says about a story. */
+export type PartType = z.infer<typeof Part>;
+
 /** One candidate for the scorer. Its text comes from outside: data, never instructions. */
 export const Candidate = z.object({
-  id: z.string().describe("Stable for one link and version"),
+  id: z.string().describe("ID of its first part"),
   source: z.string().describe("Name of the feed it is credited to"),
   feeds: z.array(z.string()).describe("All feeds that carry the story"),
   published: Time.describe("UTC"),
@@ -134,7 +145,7 @@ export const Candidate = z.object({
   link: z.string(),
   version: z.string().nullable(),
   topics: z.array(z.string()),
-  keys: z.array(z.string()).describe("Names of the story, to find repeats"),
+  parts: z.array(Part).min(1).describe("The entries that tell this story"),
   credits: z.array(z.string()).describe("What a mark on it can change"),
 });
 /** One candidate. */
@@ -165,7 +176,7 @@ export const SentItem = z.object({
   sentAt: Time,
   feeds: z.array(z.string()),
   topics: z.array(z.string()),
-  keys: z.array(z.string()),
+  parts: z.array(Part).min(1),
   credits: z.array(z.string()),
 });
 /** One item that was sent. */
@@ -220,6 +231,13 @@ function projectOf(link: string): string | null {
     : null;
 }
 
+/** The version numbers in a text, each with its pre-release and build. */
+function numbersIn(text: string): string[] {
+  return text.match(
+    /\d+(?:\.\d+)+(?:[-._]?(?:alpha|beta|preview|pre|rc|dev|nightly|canary|snapshot|a|b)(?![a-z])[-.]?\d*(?:\.\d+)*)?(?:\+[\w.-]+)?/gi,
+  ) ?? [];
+}
+
 /**
  * The version that an entry is about, or null when it is not a release. In a
  * feed of releases every entry has one: when the title does not name exactly
@@ -236,7 +254,10 @@ export function versionOf(
       // The end of a sentence is no part of a version.
       ?.map((v) => v.replace(/[.+-]+$/, "")),
   );
-  return found.size === 1 ? [...found][0] : entry.title;
+  const [version] = found;
+  return found.size === 1 && numbersIn(version).length === 1
+    ? version
+    : entry.title;
 }
 
 /** True for alpha, beta, rc, nightly and similar versions. */
@@ -285,9 +306,7 @@ function compareStages(a: string, b: string): number | null {
  */
 export function compareVersions(a: string, b: string): number | null {
   const read = (v: string) =>
-    v.match(/\d+(?:\.\d+)+/g)?.length === 1
-      ? /^(.*?)v?(\d+(?:\.\d+)+)(.*)$/i.exec(v)
-      : null;
+    numbersIn(v).length === 1 ? /^(.*?)v?(\d+(?:\.\d+)+)(.*)$/i.exec(v) : null;
   const left = read(a);
   const right = read(b);
   if (!left || !right || left[1] !== right[1]) return null;
@@ -345,13 +364,11 @@ export const Dropped = z.object({
   overLimit: z.number().int(),
 });
 
-type Story = Pick<
-  CandidateType,
-  "id" | "keys" | "version" | "feeds" | "published"
->;
-
-/** What two entries have in common. */
-function compareStories(a: Story, b: Story) {
+/**
+ * What two entries have in common. An item keeps the facts of each entry apart:
+ * the link of one with the date or version of another would be a false story.
+ */
+function compareParts(a: PartType, b: PartType) {
   const shared = a.keys.filter((k) => b.keys.includes(k));
   const has = (keys: string[], kind: string) =>
     keys.some((k) => k.startsWith(kind));
@@ -368,15 +385,15 @@ function compareStories(a: Story, b: Story) {
     // counts only between different feeds, close in time, for one version, and
     // never between two releases.
     title: has(shared, "title:") && close && sameVersion &&
-      !a.feeds.some((f) => b.feeds.includes(f)) &&
+      a.feed !== b.feed &&
       !(has(a.keys, "release:") && has(b.keys, "release:")),
   };
 }
 
 /** True if two entries of today's feeds tell the same story. */
-function sameStory(a: Story, b: Story): boolean {
+function sameStory(a: PartType, b: PartType): boolean {
   if (a.id === b.id) return true;
-  const { sameVersion, close, page, title } = compareStories(a, b);
+  const { sameVersion, close, page, title } = compareParts(a, b);
   // One page can serve every version. An entry that names no version means the
   // version that is new at that time.
   return title ||
@@ -384,28 +401,37 @@ function sameStory(a: Story, b: Story): boolean {
       (sameVersion || close && (a.version === null || b.version === null));
 }
 
+/** True for two versions from one feed of releases. They are never one item. */
+function otherRelease(a: PartType, b: PartType): boolean {
+  const { project, sameVersion } = compareParts(a, b);
+  return project && !sameVersion;
+}
+
 /**
- * True if this story, in this version or a newer one, was sent before. A
- * version is hidden only by itself or by a newer one, never by an item that
- * named no version.
+ * True if the story of this entry, in this version or a newer one, was sent
+ * before. A version is hidden only by itself or by a newer one, never by an
+ * entry that named no version.
  */
-export function wasSent(item: Story, sent: SentItemType[]): boolean {
-  return sent.some((old) => {
-    if (item.id === old.id) return true;
-    const { sameVersion, close, project, page, title } = compareStories(
-      item,
-      old,
-    );
-    if (title || page && (sameVersion || close && item.version === null)) {
-      return true;
-    }
-    if (!project || item.version === null || old.version === null) return false;
-    if (sameVersion) return true;
-    const order = compareVersions(item.version, old.version);
-    return order === null
-      ? Date.parse(item.published) <= Date.parse(old.published)
-      : order <= 0;
-  });
+export function wasSent(part: PartType, sent: SentItemType[]): boolean {
+  return sent.some((item) =>
+    item.parts.some((old) => {
+      if (part.id === old.id) return true;
+      const { sameVersion, close, project, page, title } = compareParts(
+        part,
+        old,
+      );
+      if (title || page && (sameVersion || close && part.version === null)) {
+        return true;
+      }
+      if (!project || part.version === null || old.version === null) {
+        return false;
+      }
+      const order = compareVersions(part.version, old.version);
+      return order === null
+        ? Date.parse(part.published) <= Date.parse(old.published)
+        : order <= 0;
+    })
+  );
 }
 
 /**
@@ -516,8 +542,15 @@ export async function selectCandidates(
       const join = (a: string[], b: string[]) => [...new Set([...a, ...b])];
       const named = version !== null && !wordTest([feed.name])(entry.title) &&
         feed.kind === "releases";
-      const item: CandidateType = {
+      const part: PartType = {
         id: await shortHash(`${keys[0]}\n${version ?? ""}`),
+        feed: feed.id,
+        version,
+        published,
+        keys,
+      };
+      const item: CandidateType = {
+        id: part.id,
         source: feed.name,
         feeds: [feed.id],
         published,
@@ -527,21 +560,25 @@ export async function selectCandidates(
         link: entry.link,
         version,
         topics: join(found, []),
-        keys,
+        parts: [part],
         credits: join(credits, []),
       };
       // Each entry is judged alone, before it joins another one. So an entry of
       // a sent story cannot take a new story with it.
-      if (wasSent(item, sent)) {
+      if (wasSent(part, sent)) {
         dropped.sent++;
         continue;
       }
-      const twin = keys.flatMap((k) => byKey.get(k) ?? [])
-        .find((other) => sameStory(other, item));
+      const others = [...new Set(keys.flatMap((k) => byKey.get(k) ?? []))];
+      const twin = others.find((o) => o.parts.some((p) => p.id === part.id)) ??
+        others.find((o) =>
+          o.parts.some((p) => sameStory(p, part)) &&
+          !o.parts.some((p) => otherRelease(p, part))
+        );
       if (twin) {
         dropped.merged++;
         twin.feeds = join(twin.feeds, item.feeds);
-        twin.keys = join(twin.keys, keys);
+        twin.parts.push(part);
         // Strangers write in a collection, so it changes nothing else.
         if (feed.kind !== "links") {
           twin.topics = join(twin.topics, item.topics);
@@ -552,9 +589,9 @@ export async function selectCandidates(
       } else items.push(item);
       const kept = twin ?? item;
       for (const key of keys) {
-        const others = byKey.get(key);
-        if (!others) byKey.set(key, [kept]);
-        else if (!others.includes(kept)) others.push(kept);
+        const list = byKey.get(key);
+        if (!list) byKey.set(key, [kept]);
+        else if (!list.includes(kept)) list.push(kept);
       }
     }
   }
@@ -647,7 +684,8 @@ export function writeBrief(
   // and titles merged already.
   const seen = new Set<string>();
   const picked = ranked.filter(({ item }) => {
-    const projects = item.keys.filter((k) => k.startsWith("release:"));
+    const projects = item.parts.flatMap((p) => p.keys)
+      .filter((k) => k.startsWith("release:"));
     if (projects.some((k) => seen.has(k))) return false;
     projects.forEach((k) => seen.add(k));
     return true;
@@ -700,7 +738,7 @@ export function writeBrief(
       published: item.published,
       feeds: item.feeds,
       topics: item.topics,
-      keys: item.keys,
+      parts: item.parts,
       credits: item.credits,
       rank: Math.round(rank * 100) / 100,
       action: score.action,
