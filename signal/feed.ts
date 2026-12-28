@@ -257,7 +257,7 @@ const TRACKING =
 export function cleanLink(value: string, base: string): string | null {
   const url = parseWebUrl(value, base);
   if (!url) return null;
-  // "nas.local." is the same name as "nas.local".
+  // A final dot does not change which host a name means.
   const host = url.hostname.replace(/\.+$/, "");
   if (
     /^(?:\[|[\d.]+$)/.test(host) ||
