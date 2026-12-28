@@ -209,11 +209,9 @@ is unknown and set to something, and names it. An unknown field that is off
 and `verify` says "unknown field, not checked": this model does not know what it
 means, and off can also mean that a protection is off. Look such a field up in
 the Lima release notes. `inspect`, `stop` and `destroy` do not depend on the
-configuration. Lima treats a provisioning script with `{{` in it as a template.
-If that changes the text, the guest would get another script than the reviewed
-one, and `start` refuses the VM. If it is not a valid template, Lima keeps the
-script as it is. The rendered configuration, scripts included, can be 1 MiB at
-most.
+configuration. A provisioning script with `{{` in it is refused, because Lima
+reads it as a template and could give the guest another script than the reviewed
+one. The rendered configuration, scripts included, can be 1 MiB at most.
 
 This model does not roll back a create that fails part-way, on purpose, because
 a half-made VM with its logs is worth more to the person fixing it than a clean
@@ -319,13 +317,19 @@ legacy lockStaleSec input is retained for compatibility but no longer unlocks
 anything. A legacy or unreadable lock file fails closed for manual inspection;
 this model never deletes one automatically. All model versions sharing a home
 must use this lock protocol; the operator must not alter lock files during runs.
-On a command deadline or caller cancellation, the owned limactl process gets
-SIGTERM, then SIGKILL after a 250 ms grace period if still running. Output
-readers are cancelled too, so inherited pipes cannot keep the call pending. The
-model waits for that child to exit before releasing its mutation lock and
-preserves the caller's cancellation reason. This is not a VM rollback or a
-guarantee that guest activity or detached descendants have stopped; inspect
-state before retrying a cancelled mutation.
+Create and destroy also take one lock for the Mac user, on the user's home
+folder itself, so only one of them runs at a time, whatever the Lima home. They
+wait for it up to 60 seconds and then stop with a message, and nothing is
+changed. No file is made for it, and the end of the process releases it, a crash
+too. It does not hold back a `limactl` that is run by hand, or one that goes on
+after a crash of Swamp: look with `inspect` before the next create. On a command
+deadline or caller cancellation, the owned limactl process gets SIGTERM, then
+SIGKILL after a 250 ms grace period if still running. Output readers are
+cancelled too, so inherited pipes cannot keep the call pending. The model waits
+for that child to exit before releasing its mutation lock and preserves the
+caller's cancellation reason. This is not a VM rollback or a guarantee that
+guest activity or detached descendants have stopped; inspect state before
+retrying a cancelled mutation.
 
 See [SECURITY.md](https://github.com/jpisgeek/slog-bog/blob/main/SECURITY.md)
 for the release gates every version passes before it reaches the registry.

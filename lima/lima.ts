@@ -367,6 +367,11 @@ export async function loadProvisionScripts(g: GlobalArgs): Promise<string[]> {
         }…, found ${actual.slice(0, 12)}…`,
       );
     }
+    if (text.includes("{{")) {
+      throw new Error(
+        `provision script contains "{{", which Lima reads as a template and can change: ${p.file}`,
+      );
+    }
     out.push(text);
   }
   return out;
@@ -1086,6 +1091,63 @@ export async function acquireLock(
   }
 }
 
+/** How long a create or destroy waits for another one of the same Mac user. */
+const USER_LOCK_WAIT_MS = 60_000;
+
+/**
+ * One create or destroy at a time for each Mac user, whatever the Lima home:
+ * one home can lie inside the future VM directory of another, and Lima deletes
+ * that whole directory when a create fails. The lock is an OS advisory lock on
+ * the user's own home folder, so it needs no file, and the end of the process,
+ * a crash too, releases it.
+ */
+export async function acquireUserLock(
+  signal: AbortSignal,
+  waitMs = USER_LOCK_WAIT_MS,
+): Promise<() => void> {
+  // Not $HOME: two runs of the same user can have different values there.
+  const folder = await Deno.open(os.userInfo().homedir, { read: true });
+  const deadline = Date.now() + waitMs;
+  try {
+    while (!await folder.tryLock(true)) {
+      signal.throwIfAborted();
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `another create or destroy of this Mac user is still running after a wait of ${
+            waitMs / 1000
+          }s; run this again when it is done. Nothing was changed`,
+        );
+      }
+      await new Promise((done) => setTimeout(done, Math.min(250, waitMs)));
+    }
+    signal.throwIfAborted();
+  } catch (e) {
+    folder.close();
+    throw e;
+  }
+  return () => folder.close();
+}
+
+/** The user lock first, then the lock of this VM. The paths are checked before the first directory is made. */
+async function lockCreateOrDestroy(
+  g: GlobalArgs,
+  method: "create" | "destroy",
+  ctx: Ctx,
+): Promise<() => Promise<void>> {
+  const releaseUser = await acquireUserLock(ctx.signal);
+  try {
+    await (method === "create" ? validatePaths(g) : validateHome(g));
+    const release = await acquireLock(g, method, ctx.logger);
+    return async () => {
+      await release();
+      releaseUser();
+    };
+  } catch (e) {
+    releaseUser();
+    throw e;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Observation
 // ---------------------------------------------------------------------------
@@ -1466,22 +1528,20 @@ export async function validatePaths(g: GlobalArgs): Promise<void> {
  */
 export async function requireNoForeignContent(g: GlobalArgs): Promise<void> {
   const dir = instanceDir(g);
-  let found: string | undefined;
+  let found = false;
   try {
     if (await Deno.realPath(dir) !== dir) throw new Error("aliased");
     for await (const entry of Deno.readDir(dir)) {
-      if (entry.isDirectory) found ??= entry.name;
+      if (entry.isDirectory) found = true;
     }
   } catch {
     throw new Error(
       "refusing to destroy: cannot check what the VM's directory holds. Nothing was deleted",
     );
   }
-  if (found !== undefined) {
+  if (found) {
     throw new Error(
-      `refusing to destroy: the VM's directory holds a directory that Lima did not make (${
-        safeText(found, 64)
-      }), and it would be deleted too. Move it away first. Nothing was deleted`,
+      "refusing to destroy: the VM's directory holds a directory that Lima did not make, and it would be deleted too. Move it away first. Nothing was deleted",
     );
   }
 }
@@ -1521,6 +1581,18 @@ export function configChecks(
   ];
 }
 
+/** What `systemctl is-system-running` can answer. */
+const SYSTEM_STATES = [
+  "initializing",
+  "starting",
+  "running",
+  "degraded",
+  "maintenance",
+  "stopping",
+  "offline",
+  "unknown",
+];
+
 /** Compare the guest's own mount list ("target type;…") with the approved mounts. */
 export function guestMountsCheck(g: GlobalArgs, line: string) {
   const name = "guest-mounts";
@@ -1537,13 +1609,18 @@ export function guestMountsCheck(g: GlobalArgs, line: string) {
   const shares = all.filter((s) => / (virtiofs|9p|fuse\.sshfs)$/.test(s));
   const approved = g.mounts.map((m) => `${m.location} virtiofs`);
   // Only numbers: a path in the guest is the guest's own text.
-  const extra = shares.filter((s) => !approved.includes(s)).length;
-  const missing = approved.filter((s) => !shares.includes(s)).length;
+  const missing = [...approved];
+  let extra = 0;
+  for (const share of shares) {
+    const at = missing.indexOf(share);
+    if (at < 0) extra++;
+    else missing.splice(at, 1);
+  }
   return {
     name,
-    pass: canonical([...shares].sort()) === canonical([...approved].sort()),
+    pass: extra === 0 && missing.length === 0,
     detail:
-      `${approved.length} approved, ${shares.length} in the guest: ${missing} missing, ${extra} not approved`,
+      `${approved.length} approved, ${shares.length} in the guest: ${missing.length} missing, ${extra} not approved`,
   };
 }
 
@@ -1889,7 +1966,7 @@ export const model = {
         }
         const tooLarge = configTooLarge(rendered);
         if (tooLarge) throw new Error(`refusing to create: ${tooLarge}`);
-        const release = await acquireLock(g, "create", ctx.logger);
+        const release = await lockCreateOrDestroy(g, "create", ctx);
         try {
           await validatePaths(g);
           const again = await observe(g, id, ctx.signal, "create");
@@ -2053,16 +2130,24 @@ export const model = {
         } else {
           const lines = guest.stdout.trim().split("\n");
           const [arch = "", os = "", mountsLine = "", ready = ""] = lines;
+          // Only values that this model knows: the rest is the guest's own text.
+          const system = os.trim();
+          const identified = arch.trim() === g.arch &&
+            /^ubuntu [0-9]{2}\.[0-9]{2}$/.test(system);
           checks.push({
             name: "guest-identity",
-            pass: arch.trim() === g.arch && os.startsWith("ubuntu "),
-            detail: safeText(`${arch.trim()} ${os.trim()}`),
+            pass: identified,
+            detail: identified
+              ? `${g.arch} ${system}`
+              : `the guest does not report ${g.arch} and an Ubuntu release`,
           });
           checks.push(guestMountsCheck(g, mountsLine));
           checks.push({
             name: "guest-readiness",
             pass: ready.trim() === "running",
-            detail: safeText(ready.trim() || "(no answer)"),
+            detail: SYSTEM_STATES.includes(ready.trim())
+              ? ready.trim()
+              : "no known systemd state",
           });
         }
         const verification = {
@@ -2146,7 +2231,7 @@ export const model = {
           args.preservation === "backup-verified" && !args.backupRef?.trim()
         ) throw new Error("backup-verified needs backupRef");
         const id = identity(ctx);
-        const release = await acquireLock(g, "destroy", ctx.logger);
+        const release = await lockCreateOrDestroy(g, "destroy", ctx);
         try {
           await validateHome(g);
           const obs = await observe(g, id, ctx.signal, "destroy");

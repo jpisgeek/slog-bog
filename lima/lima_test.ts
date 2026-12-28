@@ -25,6 +25,7 @@ import {
 import os from "node:os";
 import {
   acquireLock,
+  acquireUserLock,
   canonical,
   childEnv,
   compareConfig,
@@ -53,9 +54,12 @@ const DIGEST = "sha256:" + "7d".repeat(32);
 const CREATE_ID = "11111111-2222-4333-8444-555555555555";
 // The account in the cleaned fixtures. The model compares with the host user,
 // so the tests answer for it (and need no --allow-sys).
+const LOCK_HOME = new URL(".", import.meta.url).pathname;
 os.userInfo = (() => ({
   username: "operator",
   uid: 501,
+  // The user lock of the tests must not wait for a real create on this Mac.
+  homedir: LOCK_HOME,
 })) as unknown as typeof os.userInfo;
 const HOME = Deno.env.get("HOME") ?? "/Users/nobody";
 
@@ -1906,7 +1910,7 @@ Deno.test("a Lima home inside a VM is refused, and destroy keeps a VM that holds
   try {
     const { inst } = await ownedFixture(f);
     const inner = GlobalArgsSchema.parse(
-      withFake(f, { limaHome: `${inst.dir}/deep/inner` }),
+      withFake(f, { limaHome: `${inst.dir}/SECRET/inner` }),
     );
     // The VM's directory has a lima.yaml; the inner home need not exist yet.
     await assertRejects(
@@ -1919,9 +1923,14 @@ Deno.test("a Lima home inside a VM is refused, and destroy keeps a VM that holds
         confirmName: "assistant-vm",
         preservation: "no-unique-data",
       }, fakeCtx(withFake(f)).ctx as any);
-    await Deno.mkdir(`${inst.dir}/deep/inner/b`, { recursive: true });
-    await assertRejects(destroy, Error, "directory that Lima did not make");
-    await Deno.remove(`${inst.dir}/deep`, { recursive: true });
+    await Deno.mkdir(`${inst.dir}/SECRET/inner/b`, { recursive: true });
+    const refused = await assertRejects(
+      destroy,
+      Error,
+      "directory that Lima did not make",
+    );
+    assert(!refused.message.includes("SECRET"));
+    await Deno.remove(`${inst.dir}/SECRET`, { recursive: true });
     // A link is only unlinked by the delete, so it does not block.
     await Deno.symlink(f.dir, `${inst.dir}/link`);
     await requireNoForeignContent(GlobalArgsSchema.parse(withFake(f)));
@@ -1990,17 +1999,182 @@ Deno.test("a config that Lima's list could not give back is refused by plan and 
   }
 });
 
-Deno.test("a script with {{: start refuses only when Lima changed the text", () => {
-  const g = GlobalArgsSchema.parse(args({
-    provision: [{ mode: "system", file: "/srv/p.sh", sha256: "0".repeat(64) }],
-  }));
-  const script = "echo '{{'";
-  const kept = printed(g, [script]);
-  assertEquals(compareConfig(g, [script], kept).blocking, []);
-  const evaluated = printed(g, ["echo assistant-vm"]);
-  assertEquals(compareConfig(g, ["echo {{.Name}}"], evaluated).blocking, [
-    "provision[0].script (differs)",
-  ]);
+Deno.test("a script with {{ is refused before create and start", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const { inst } = await ownedFixture(f);
+    const file = `${f.dir}/template.sh`;
+    // Short here, a megabyte after Lima evaluates it.
+    const script = '{{printf "%0999999d" 1}}';
+    await Deno.writeTextFile(file, script);
+    const g = withFake(f, {
+      provision: [{ mode: "system", file, sha256: await sha256Hex(script) }],
+    });
+    await assertRejects(
+      () => behavior.methods.start.execute({}, fakeCtx(g).ctx as any),
+      Error,
+      'contains "{{"',
+    );
+    await f.set("out.list", "");
+    await Deno.remove(inst.dir, { recursive: true });
+    const r = fakeCtx(g);
+    await behavior.methods.plan.execute({}, r.ctx as any);
+    const plan = r.written["plan-assistant-vm"] as any;
+    assertEquals(plan.action, "blocked-prerequisites");
+    assertStringIncludes(plan.prerequisites.join(), 'contains "{{"');
+    await assertRejects(
+      () =>
+        behavior.methods.create.execute(
+          { configHash: "0".repeat(64) },
+          fakeCtx(g).ctx as any,
+        ),
+      Error,
+      'contains "{{"',
+    );
+    assert(!(await f.calls()).some((c) => / (create|start) /.test(c)));
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("user lock: a time limit with a clear message, a cancel, and nothing left behind", async () => {
+  const signal = new AbortController().signal;
+  const before = [...Deno.readDirSync(LOCK_HOME)].length;
+  const release = await acquireUserLock(signal);
+  const started = Date.now();
+  await assertRejects(
+    () => acquireUserLock(signal, 300),
+    Error,
+    "another create or destroy of this Mac user is still running after a wait of 0.3s",
+  );
+  assert(Date.now() - started >= 300);
+  const stop = new AbortController();
+  const waiting = assertRejects(
+    () => acquireUserLock(stop.signal),
+    Error,
+    "caller cancelled",
+  );
+  stop.abort(new Error("caller cancelled"));
+  await waiting;
+  // One that waits gets the lock as soon as it is free.
+  const next = acquireUserLock(signal, 5_000);
+  release();
+  (await next)();
+  assertEquals([...Deno.readDirSync(LOCK_HOME)].length, before);
+});
+
+Deno.test("user lock: another process holds it, and its crash frees it", async () => {
+  const signal = new AbortController().signal;
+  const source = `import os from "node:os";
+os.userInfo = () => ({ homedir: ${JSON.stringify(LOCK_HOME)} });
+const { acquireUserLock } = await import(${
+    JSON.stringify(new URL("./lima.ts", import.meta.url).href)
+  });
+await acquireUserLock(new AbortController().signal);
+console.log("locked"); setInterval(()=>{},1000);`;
+  const child = new Deno.Command(Deno.execPath(), {
+    args: ["eval", "--cached-only", source],
+    stdin: "null",
+    stdout: "piped",
+    stderr: "null",
+  }).spawn();
+  try {
+    const reader = child.stdout.getReader();
+    const first = await reader.read();
+    reader.releaseLock();
+    assertStringIncludes(new TextDecoder().decode(first.value), "locked");
+    await assertRejects(
+      () => acquireUserLock(signal, 100),
+      Error,
+      "still running",
+    );
+  } finally {
+    child.kill("SIGKILL");
+    await child.status;
+    await child.stdout.cancel();
+  }
+  (await acquireUserLock(signal, 100))();
+});
+
+Deno.test("create and destroy hold the user lock, and check the paths under it before they make a directory", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const g = withFake(f);
+    const inner = withFake(f, { limaHome: `${f.home}/assistant-vm/inner` });
+    const hash = async (a: Record<string, unknown>) =>
+      await sha256Hex(
+        canonical(renderTemplate(GlobalArgsSchema.parse(a), [])),
+      );
+    const inst = {
+      name: "assistant-vm",
+      status: "Stopped",
+      dir: `${f.home}/assistant-vm`,
+      config: printed(g),
+    };
+    const busy =
+      `n=0; : > "${f.dir}/busy-$sub"; while [ ! -e "${f.dir}/go" ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done`;
+    await onCall(f, "create", `${busy}\n${makesVm(f, inst)}`);
+    await onCall(
+      f,
+      "delete",
+      `${busy}\nrm -r "${inst.dir}"; : > "${f.dir}/out.list"`,
+    );
+    const held = async (sub: string) => {
+      const deadline = Date.now() + 10_000;
+      while (!await Deno.stat(`${f.dir}/busy-${sub}`).catch(() => null)) {
+        assert(Date.now() < deadline, `${sub} did not start`);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      await assertRejects(
+        () => acquireUserLock(new AbortController().signal, 50),
+        Error,
+        "still running",
+      );
+    };
+    // The fake answers with the home that it was given.
+    await onCall(
+      f,
+      "info",
+      `sed "s#\"${f.home}\"#\"$LIMA_HOME\"#" "${f.dir}/out.info"; exit 0`,
+    );
+    const outer = behavior.methods.create.execute(
+      { configHash: await hash(g) },
+      fakeCtx(g).ctx as any,
+    );
+    await held("create");
+    // The inner create passes its first checks now, then waits for the lock.
+    const nested = assertRejects(
+      async () =>
+        await behavior.methods.create.execute(
+          { configHash: await hash(inner) },
+          fakeCtx(inner).ctx as any,
+        ),
+      Error,
+      "inside the directory of a Lima VM",
+    );
+    await new Promise((r) => setTimeout(r, 300));
+    await assertRejects(() => Deno.lstat(inst.dir), Deno.errors.NotFound);
+    await Deno.writeTextFile(`${f.dir}/go`, "");
+    await outer;
+    await nested;
+    await assertRejects(
+      () => Deno.lstat(`${inst.dir}/inner`),
+      Deno.errors.NotFound,
+    );
+    await Deno.remove(`${f.dir}/go`);
+    const destroyed = behavior.methods.destroy.execute({
+      confirmName: "assistant-vm",
+      preservation: "no-unique-data",
+    }, fakeCtx(g).ctx as any);
+    await held("delete");
+    await Deno.writeTextFile(`${f.dir}/go`, "");
+    await destroyed;
+    (await acquireUserLock(new AbortController().signal, 50))();
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
 });
 
 Deno.test("guest mounts must have the approved place and be virtiofs", () => {
@@ -2013,6 +2187,11 @@ Deno.test("guest mounts must have the approved place and be virtiofs", () => {
   assert(!pass("/ ext4;/srv/share fuse.sshfs;"));
   assert(!pass("/ ext4;/srv/share 9p;"));
   assert(!pass("/ ext4;/srv/share virtiofs;/srv/share virtiofs;"));
+  assertEquals(
+    guestMountsCheck(g, "/ ext4;/srv/share virtiofs;/srv/share virtiofs;")
+      .detail,
+    "1 approved, 2 in the guest: 0 missing, 1 not approved",
+  );
   assertEquals(guestMountsCheck(g, "/ ext4;/SECRET virtiofs;"), {
     name: "guest-mounts",
     pass: false,
@@ -2054,6 +2233,23 @@ Deno.test("verify: a degraded guest is read, and an unreachable one says so", as
     checks = await verify();
     assertEquals(checks["guest-mounts"].pass, false);
     assert(!JSON.stringify(checks).includes("SECRET"));
+    for (
+      const text of [
+        "SECRET\nubuntu 24.04\n/ ext4;\nrunning",
+        "aarch64\nubuntu SECRET\n/ ext4;\nrunning",
+        "aarch64\nubuntu 24.04 SECRET\n/ ext4;\nrunning",
+        "aarch64\nubuntu 24.04\n/ ext4;\nSECRET",
+        "aarch64\nubuntu 24.04\n/ SECRET;\nrunning SECRET",
+      ]
+    ) {
+      await f.set("out.shell", text);
+      checks = await verify();
+      assert(!JSON.stringify(checks).includes("SECRET"), text);
+      assert(
+        !checks["guest-identity"].pass || !checks["guest-readiness"].pass,
+        text,
+      );
+    }
     // Definition and VM changed alike after create: the marker still tells.
     await f.set(
       "out.list",
