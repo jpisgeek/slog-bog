@@ -30,6 +30,7 @@ import {
   compareConfig,
   configChecks,
   GlobalArgsSchema,
+  guestMountsCheck,
   limactlArgs,
   markerPath,
   model as behavior,
@@ -160,6 +161,11 @@ Deno.test("mounts under the home, system, volumes, or temp trees are refused", (
     );
   }
   assert(!mountIsDenied("/srv/share", HOME));
+  // A home with unusual characters, or a trailing slash, is protected too.
+  for (const home of ["/Users/Example User", "/Users/example/"]) {
+    assert(mountIsDenied("/Users", home), home);
+    assert(mountIsDenied(home.replace(/\/$/, ""), home), home);
+  }
   assert(
     GlobalArgsSchema.safeParse(
       args({ mounts: [{ location: "/srv/share", writable: true }] }),
@@ -1829,6 +1835,19 @@ Deno.test("a mount that is, holds, or lies in the Lima home is refused", async (
   await check(`${dir}-lima`);
 });
 
+Deno.test("guest mounts must have the approved place and be virtiofs", () => {
+  const g = GlobalArgsSchema.parse(
+    args({ mounts: [{ location: "/srv/share" }] }),
+  );
+  const pass = (line: string) => guestMountsCheck(g, line).pass;
+  assert(pass("/ ext4;/srv/share virtiofs;"));
+  assert(!pass("/ ext4;"));
+  assert(!pass("/ ext4;/srv/share fuse.sshfs;"));
+  assert(!pass("/ ext4;/srv/share 9p;"));
+  assert(!pass("/ ext4;/srv/share virtiofs;/srv/more virtiofs;"));
+  assert(!pass(""));
+});
+
 Deno.test("verify: a degraded guest is read, and an unreachable one says so", async () => {
   using _host = fakeHost("darwin", "aarch64");
   const f = await fakeLimactl();
@@ -2100,7 +2119,7 @@ Deno.test("approved start and stopped destroy still work under their locks", asy
         'sub="$1"',
         `sub="$1"\n[ "$sub" = start ] && printf '%s' '${
           JSON.stringify({ ...inst, status: "Running" })
-        }' > "${f.dir}/out.list"\n[ "$sub" = delete ] && printf '' > "${f.dir}/out.list"`,
+        }' > "${f.dir}/out.list"\n[ "$sub" = delete ] && rm -r "${inst.dir}" && printf '' > "${f.dir}/out.list"`,
       ),
     );
     const started = fakeCtx(withFake(f));
@@ -2125,6 +2144,11 @@ Deno.test("approved start and stopped destroy still work under their locks", asy
       ),
     );
     assert((await f.calls()).includes("--tty=false delete assistant-vm"));
+    for (
+      const path of [inst.dir, `${f.home}/.swamp-owned/assistant-vm.json`]
+    ) {
+      await assertRejects(() => Deno.lstat(path), Deno.errors.NotFound);
+    }
   } finally {
     await Deno.remove(f.dir, { recursive: true });
   }

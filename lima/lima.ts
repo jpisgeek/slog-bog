@@ -70,7 +70,9 @@ export function deniedMountRoots(home: string | undefined): string[] {
     "/dev",
     "/tmp",
   ];
-  if (home && SAFE_ABS_PATH.test(home) && home !== "/") roots.push(home);
+  // Whatever its characters are: a home that is left out would be mountable.
+  const own = home?.replace(/\/+$/, "");
+  if (own) roots.push(own);
   return roots;
 }
 
@@ -1455,6 +1457,28 @@ export function configChecks(
   ];
 }
 
+/** Compare the guest's own mount list ("target type;…") with the approved mounts. */
+export function guestMountsCheck(g: GlobalArgs, line: string) {
+  const name = "guest-mounts";
+  // All mounts are read, so an empty answer means the query failed.
+  const all = line.split(";").map((s) => s.trim().replace(/\s+/g, " "))
+    .filter((s) => s !== "");
+  if (all.length === 0) {
+    return {
+      name,
+      pass: false,
+      detail: "the guest's mounts could not be read",
+    };
+  }
+  const shares = all.filter((s) => / (virtiofs|9p|fuse\.sshfs)$/.test(s));
+  return {
+    name,
+    pass: canonical([...shares].sort()) ===
+      canonical(g.mounts.map((m) => `${m.location} virtiofs`).sort()),
+    detail: safeText(`guest=${JSON.stringify(shares)}`),
+  };
+}
+
 async function requireStartConfig(g: GlobalArgs, obs: Observation) {
   const scripts = await loadProvisionScripts(g);
   const hash = await sha256Hex(canonical(renderTemplate(g, scripts)));
@@ -1929,22 +1953,7 @@ export const model = {
             pass: arch.trim() === g.arch && os.startsWith("ubuntu "),
             detail: safeText(`${arch.trim()} ${os.trim()}`),
           });
-          // All mounts are read, so an empty answer means the query failed.
-          const allMounts = mountsLine.split(";").map((s) =>
-            s.trim().split(/\s+/)
-          ).filter(([target]) => target !== "");
-          const guestMounts = allMounts.filter(([, type]) =>
-            ["virtiofs", "9p", "fuse.sshfs"].includes(type)
-          ).map(([target]) => target);
-          checks.push({
-            name: "guest-mounts",
-            pass: allMounts.length > 0 &&
-              canonical([...guestMounts].sort()) ===
-                canonical(g.mounts.map((m) => m.location).sort()),
-            detail: allMounts.length > 0
-              ? safeText(`guest=${JSON.stringify(guestMounts)}`)
-              : "the guest's mounts could not be read",
-          });
+          checks.push(guestMountsCheck(g, mountsLine));
           checks.push({
             name: "guest-readiness",
             pass: ready.trim() === "running",
