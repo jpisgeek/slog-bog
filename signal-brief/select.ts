@@ -99,6 +99,7 @@ export const Known = z.object({
 /** What is stored for one feed. */
 export const FeedRecord = z.object({
   id: z.string(),
+  runId: z.string().describe("The collect that wrote this record"),
   url: z.string(),
   startedAt: Time.describe("First good answer from this address").nullable(),
   lastAttemptAt: Time,
@@ -220,9 +221,9 @@ function projectOf(link: string): string | null {
 }
 
 /**
- * The version that an entry is about, or null when it is not a release. A
- * title with two version numbers does not say which one is meant, so then the
- * whole title stands for the version.
+ * The version that an entry is about, or null when it is not a release. In a
+ * feed of releases every entry has one: when the title does not name exactly
+ * one version number, the whole title stands for the version.
  */
 export function versionOf(
   kind: SettingsType["feeds"][number]["kind"],
@@ -230,8 +231,12 @@ export function versionOf(
 ): string | null {
   const linked = releaseOf(entry.link);
   if (linked || kind !== "releases") return linked;
-  const found = new Set(entry.title.match(/\bv?\d+(?:\.\d+)+[\w.+-]*/gi));
-  return found.size > 1 ? entry.title : [...found][0] ?? null;
+  const found = new Set(
+    entry.title.match(/\bv?\d+(?:\.\d+)+[\w.+-]*/gi)
+      // The end of a sentence is no part of a version.
+      ?.map((v) => v.replace(/[.+-]+$/, "")),
+  );
+  return found.size === 1 ? [...found][0] : entry.title;
 }
 
 /** True for alpha, beta, rc, nightly and similar versions. */
@@ -240,15 +245,49 @@ export function isPrerelease(version: string): boolean {
     .test(version) || /\d\.\d+(?:\.\d+)?(?:a|b|rc)\d+$/i.test(version);
 }
 
+const STAGES: Record<string, number> = {
+  dev: 0,
+  a: 1,
+  alpha: 1,
+  b: 2,
+  beta: 2,
+  pre: 3,
+  preview: 3,
+  rc: 4,
+};
+
+/** Compares the ends of two pre-releases, such as "-rc.1" and "-rc.2". */
+function compareStages(a: string, b: string): number | null {
+  const read = (v: string) => v.toLowerCase().match(/\d+|[a-z]+/g) ?? [];
+  const x = read(a);
+  const y = read(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if (x[i] === y[i]) continue;
+    if (x[i] === undefined || y[i] === undefined) return x[i] ? 1 : -1;
+    const [left, right] = [x[i], y[i]].map((part) =>
+      /^\d/.test(part) ? Number(part) : STAGES[part]
+    );
+    // A number against a word, or a word that has no known place.
+    if (
+      left === undefined || right === undefined ||
+      /^\d/.test(x[i]) !== /^\d/.test(y[i])
+    ) return null;
+    if (left !== right) return Math.sign(left - right);
+  }
+  return 0;
+}
+
 /**
  * Compares two versions by their numbers. With equal numbers a pre-release is
- * the older one. Null when a comparison is not possible, also when the names
- * before the numbers differ, as in "pkg-a@1.2.0" and "pkg-b@0.9.0".
+ * the older one. Null when a comparison is not possible: more than one version
+ * number in one of them, or other names before the numbers, as in
+ * "pkg-a@1.2.0" and "pkg-b@0.9.0".
  */
 export function compareVersions(a: string, b: string): number | null {
-  // Text with a space is a whole title, see versionOf.
   const read = (v: string) =>
-    /\s/.test(v) ? null : /^(.*?)v?(\d+(?:\.\d+)+)(.*)$/i.exec(v);
+    v.match(/\d+(?:\.\d+)+/g)?.length === 1
+      ? /^(.*?)v?(\d+(?:\.\d+)+)(.*)$/i.exec(v)
+      : null;
   const left = read(a);
   const right = read(b);
   if (!left || !right || left[1] !== right[1]) return null;
@@ -259,8 +298,9 @@ export function compareVersions(a: string, b: string): number | null {
     if (step) return Math.sign(step);
   }
   if (left[3] === right[3]) return 0;
-  const early = Number(isPrerelease(b)) - Number(isPrerelease(a));
-  return early || null;
+  const early = [isPrerelease(a), isPrerelease(b)];
+  if (early[0] !== early[1]) return early[0] ? -1 : 1;
+  return early[0] ? compareStages(left[3], right[3]) : null;
 }
 
 /** Makes a test for whole words, in any case and any script. */
@@ -309,38 +349,58 @@ type Story = Pick<
   CandidateType,
   "id" | "keys" | "version" | "feeds" | "published"
 >;
-const isRelease = (key: string) => key.startsWith("release:");
 
-/** True if two entries, of one feed or of two, tell the same story. */
-function sameStory(a: Story, b: Story): boolean {
-  if (a.id === b.id) return true;
+/** What two entries have in common. */
+function compareStories(a: Story, b: Story) {
   const shared = a.keys.filter((k) => b.keys.includes(k));
-  if (shared.length === 0) return false;
+  const has = (keys: string[], kind: string) =>
+    keys.some((k) => k.startsWith(kind));
+  const sameVersion = a.version === b.version;
   const close =
     Math.abs(Date.parse(a.published) - Date.parse(b.published)) < 6 * DAY_MS;
-  // One page can serve every version. An entry that names no version means the
-  // version that is new at that time.
-  if (shared.some((k) => k.startsWith("link:"))) {
-    return a.version === b.version ||
-      close && (a.version === null || b.version === null);
-  }
-  // One feed can use a title again for another story, such as a daily post,
-  // and two projects can both write "Stable release now available". So a title
-  // counts only between different feeds, close in time, for one version.
-  return shared.some((k) => k.startsWith("title:")) && close &&
-    !a.feeds.some((f) => b.feeds.includes(f)) &&
-    a.version === b.version &&
-    !(a.keys.some(isRelease) && b.keys.some(isRelease));
+  return {
+    sameVersion,
+    close,
+    project: has(shared, "release:"),
+    page: has(shared, "link:"),
+    // One feed can use a title again for another story, such as a daily post.
+    // Two projects can both write "Stable release now available". So a title
+    // counts only between different feeds, close in time, for one version, and
+    // never between two releases.
+    title: has(shared, "title:") && close && sameVersion &&
+      !a.feeds.some((f) => b.feeds.includes(f)) &&
+      !(has(a.keys, "release:") && has(b.keys, "release:")),
+  };
 }
 
-/** True if this story, in this version or a newer one, was sent before. */
+/** True if two entries of today's feeds tell the same story. */
+function sameStory(a: Story, b: Story): boolean {
+  if (a.id === b.id) return true;
+  const { sameVersion, close, page, title } = compareStories(a, b);
+  // One page can serve every version. An entry that names no version means the
+  // version that is new at that time.
+  return title ||
+    page &&
+      (sameVersion || close && (a.version === null || b.version === null));
+}
+
+/**
+ * True if this story, in this version or a newer one, was sent before. A
+ * version is hidden only by itself or by a newer one, never by an item that
+ * named no version.
+ */
 export function wasSent(item: Story, sent: SentItemType[]): boolean {
   return sent.some((old) => {
-    if (sameStory(item, old)) return true;
-    if (
-      item.version === null || old.version === null ||
-      !item.keys.some((k) => isRelease(k) && old.keys.includes(k))
-    ) return false;
+    if (item.id === old.id) return true;
+    const { sameVersion, close, project, page, title } = compareStories(
+      item,
+      old,
+    );
+    if (title || page && (sameVersion || close && item.version === null)) {
+      return true;
+    }
+    if (!project || item.version === null || old.version === null) return false;
+    if (sameVersion) return true;
     const order = compareVersions(item.version, old.version);
     return order === null
       ? Date.parse(item.published) <= Date.parse(old.published)
@@ -433,7 +493,7 @@ export async function selectCandidates(
       const page = `link:${linkKey(entry.link)}`;
       const heading = titleKey(entry.title);
       const keys = [
-        ...(feed.kind === "releases" && version ? [`release:${feed.id}`] : []),
+        ...(feed.kind === "releases" ? [`release:${feed.id}`] : []),
         page,
         ...(heading ? [heading] : []),
       ];
@@ -583,13 +643,13 @@ export function writeBrief(
     b.rank - a.rank || b.item.published.localeCompare(a.item.published) ||
     a.item.id.localeCompare(b.item.id)
   );
-  // One item for each story or project, the best one. Titles do not count
-  // here: the candidates already have equal titles of different feeds merged.
+  // One item for each project, the best one. The candidates have equal pages
+  // and titles merged already.
   const seen = new Set<string>();
   const picked = ranked.filter(({ item }) => {
-    const stories = item.keys.filter((k) => !k.startsWith("title:"));
-    if (stories.some((k) => seen.has(k))) return false;
-    stories.forEach((k) => seen.add(k));
+    const projects = item.keys.filter((k) => k.startsWith("release:"));
+    if (projects.some((k) => seen.has(k))) return false;
+    projects.forEach((k) => seen.add(k));
     return true;
   }).slice(0, settings.maxItems);
 

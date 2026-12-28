@@ -2,8 +2,8 @@
  * Reading RSS and Atom, and cleaning the text in them.
  *
  * A feed is hostile input. The reader is one forward scan with no regular
- * expression over the whole document, no document types and no entities of the
- * feed's own, so its cost grows with the size of the feed and nothing else.
+ * expression over the whole document, no document types, no entities of the
+ * feed's own and a limit for the number of parts.
  *
  * @module
  */
@@ -143,7 +143,8 @@ function parseXml(xml: string): Node {
     } else if (xml[open + 1] === "/") {
       const end = skipTo(">", open);
       if (
-        stack.length === 1 || xml.slice(open + 2, end).trim() !== parent.name
+        stack.length === 1 ||
+        xml.slice(open + 2, end).trimEnd() !== parent.name
       ) throw new ParseError("bad_xml");
       stack.pop();
       at = end + 1;
@@ -151,7 +152,12 @@ function parseXml(xml: string): Node {
       NAME.lastIndex = open + 1;
       const name = NAME.exec(xml)?.[0];
       if (!name || stack.length > MAX_DEPTH) throw new ParseError("bad_xml");
-      const node: Node = { name, attributes: {}, children: [] };
+      // No prototype, so every attribute name is an ordinary one.
+      const node: Node = {
+        name,
+        attributes: Object.create(null),
+        children: [],
+      };
       at = open + 1 + name.length;
       ATTRIBUTE.lastIndex = at;
       for (let m = ATTRIBUTE.exec(xml); m; m = ATTRIBUTE.exec(xml)) {
@@ -159,9 +165,7 @@ function parseXml(xml: string): Node {
         if (Object.hasOwn(node.attributes, m[1])) {
           throw new ParseError("bad_xml");
         }
-        if (m[1] !== "__proto__") {
-          node.attributes[m[1]] = decodeEntities(m[2] ?? m[3]);
-        }
+        node.attributes[m[1]] = decodeEntities(m[2] ?? m[3]);
         at = ATTRIBUTE.lastIndex;
       }
       while (/\s/.test(xml[at] ?? "")) at++;
@@ -210,11 +214,17 @@ function first(node: Node, ...names: string[]): string {
   return found ? textOf(found) : "";
 }
 
-/** The address that relative links in these elements start from. */
-function baseOf(base: string, ...nodes: Node[]): string {
+/**
+ * The address that relative links in these elements start from. Undefined when
+ * it is not a web address: then only complete links can be used.
+ */
+function baseOf(
+  base: string | undefined,
+  ...nodes: Node[]
+): string | undefined {
   return nodes.reduce((from, node) => {
     const own = node.attributes["xml:base"];
-    return own ? parseWebUrl(own, from)?.href ?? from : from;
+    return own ? parseWebUrl(own, from)?.href : from;
   }, base);
 }
 
@@ -292,7 +302,7 @@ const TRACKING =
  * Cleans a link: web addresses only, no tracking parts, no fragment. Braces
  * and "@" are encoded, so a link holds no Swamp expression and no mention.
  */
-export function cleanLink(value: string, base: string): string | null {
+export function cleanLink(value: string, base?: string): string | null {
   const url = parseWebUrl(value, base);
   if (!url) return null;
   // A final dot does not change which host a name means. A name without an
@@ -395,7 +405,8 @@ function decodeBody(body: Uint8Array, contentType: string): string {
 
 /**
  * Reads a fetched feed into cleaned entries, the newest first.
- * `skipped` counts the entries without a link that we can use.
+ * `skipped` counts the entries without a link that we can use. Of entries with
+ * the same key only the newest is read, so copies cannot use up the limit.
  */
 export function parseFeed(
   body: Uint8Array,
@@ -403,6 +414,8 @@ export function parseFeed(
   feedUrl: string,
   limits: { maxEntries: number; maxTextChars: number },
   now: Date,
+  keyOf: (entry: { link: string; title: string }) => string = (e) =>
+    `${e.link} ${e.title}`,
 ): { entries: FeedEntry[]; truncated: boolean; skipped: number } {
   const text = decodeBody(body, contentType).replace(/^\ufeff/, "").trimStart();
   if (/^<(?:!doctype\s+html|html)\b/i.test(text.slice(0, 40))) {
@@ -433,6 +446,7 @@ export function parseFeed(
     ),
   })).sort((a, b) => (b.published ?? "").localeCompare(a.published ?? ""));
   const entries: FeedEntry[] = [];
+  const seen = new Set<string>();
   let truncated = false;
   let skipped = 0;
   for (const { node, published } of dated) {
@@ -459,16 +473,21 @@ export function parseFeed(
         ? cleanHtml(raw, 200)
         : cleanText(raw, 200);
     } else {
-      const guid = elements(node, "guid")[0];
-      const href = first(node, "link") ||
-        (guid && guid.attributes.isPermaLink !== "false" ? textOf(guid) : "");
-      link = href.trim() ? cleanLink(href, baseOf(base, node)) : null;
+      const page = firstNode(node, "link") ??
+        elements(node, "guid").find((g) =>
+          g.attributes.isPermaLink !== "false" && textOf(g).trim()
+        );
+      link = page ? cleanLink(textOf(page), baseOf(base, node, page)) : null;
       title = cleanHtml(first(node, "title"), 200);
     }
     if (!link) {
       skipped++;
       continue;
     }
+    title ||= "(no title)";
+    const key = keyOf({ link, title });
+    if (seen.has(key)) continue;
+    seen.add(key);
     const summary = atom
       ? firstNode(node, "summary", "content")
       : firstNode(node, "description", "content:encoded");
@@ -478,7 +497,7 @@ export function parseFeed(
         ? cleanText
         : cleanHtml;
     entries.push({
-      title: title || "(no title)",
+      title,
       link,
       text: summary ? clean(textOf(summary), limits.maxTextChars) : "",
       published,

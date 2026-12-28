@@ -52,6 +52,7 @@ const HOUR_MS = 3_600_000;
 const Time = z.iso.datetime();
 
 const Collection = z.object({
+  runId: z.string(),
   collectedAt: Time,
   lastGoodAt: Time.nullable().describe("Last run with an answer from a feed"),
   changed: z.number().int(),
@@ -162,14 +163,16 @@ async function collectOne(
   stored: FeedRecordType | null,
   settings: SettingsType,
   net: NetDeps,
-  now: Date,
+  run: { id: string; now: Date },
   signal?: AbortSignal,
 ): Promise<FeedRecordType> {
+  const { now } = run;
   // A new address is a new feed.
   const before = stored?.url === feed.url ? stored : null;
   const time = now.toISOString();
   const base = {
     id: feed.id,
+    runId: run.id,
     url: feed.url,
     startedAt: before?.startedAt ?? null,
     lastAttemptAt: time,
@@ -194,27 +197,41 @@ async function collectOne(
       signal,
     }, net);
     if (answer.notModified) return { ...base, outcome: "unchanged" };
-    const parsed = parseFeed(answer.body, answer.contentType, answer.finalUrl, {
-      maxEntries: MAX_HISTORY,
-      maxTextChars: MAX_TEXT,
-    }, now);
+    // One link can serve every version of a project. A new version there is a
+    // new entry.
+    const keyOf = (entry: { link: string; title: string }) => {
+      const version = versionOf(feed.kind, entry);
+      return version ? `${entry.link} ${version}` : entry.link;
+    };
+    const parsed = parseFeed(
+      answer.body,
+      answer.contentType,
+      answer.finalUrl,
+      {
+        maxEntries: MAX_HISTORY,
+        maxTextChars: MAX_TEXT,
+      },
+      now,
+      keyOf,
+    );
+    const startedAt = before?.startedAt ?? time;
     const known = new Map(base.history.map((k) => [k.key, k]));
     const seen = new Map<string, FeedRecordType["history"][number]>();
-    const all: FeedRecordType["entries"] = [];
-    for (const entry of parsed.entries) {
-      // One link can serve every version of a project. A new version there is
-      // a new entry. The same version twice is one entry, the newest.
-      const version = versionOf(feed.kind, entry);
-      const key = version ? `${entry.link} ${version}` : entry.link;
-      if (seen.has(key)) continue;
-      const old = known.get(key);
-      // GitHub gives only the time of the last edit. The first time that we
-      // saw is the better one, so an edit does not make an entry new.
-      const published = old?.published ?? entry.published;
-      const firstSeen = old?.firstSeen ?? time;
+    const all = parsed.entries.map((entry) => {
+      const key = keyOf(entry);
+      // GitHub gives only the time of the last edit. What we saw first is the
+      // better date, so an edit does not make an entry new. That is also true
+      // for an entry that had no date.
+      const { published, firstSeen } = known.get(key) ??
+        { published: entry.published, firstSeen: time };
       seen.set(key, { key, published, firstSeen });
-      all.push({ ...entry, published, firstSeen });
-    }
+      return { ...entry, published, firstSeen };
+    });
+    // The first dates decide which entries are the newest. An entry without a
+    // date is as new as the day when it came, but not on the first run.
+    const age = (e: FeedRecordType["entries"][number]) =>
+      e.published ?? (e.firstSeen === startedAt ? "" : e.firstSeen);
+    all.sort((a, b) => age(b).localeCompare(age(a)));
     const entries = all.slice(0, MAX_ENTRIES);
     const history = [
       ...seen.values(),
@@ -228,7 +245,7 @@ async function collectOne(
       outcome: JSON.stringify(entries) === JSON.stringify(base.entries)
         ? "unchanged"
         : "changed",
-      startedAt: before?.startedAt ?? time,
+      startedAt,
       validatorsFrom: from,
       etag: from && answer.etag,
       lastModified: from && answer.lastModified,
@@ -258,6 +275,7 @@ export async function collect(
 ): Promise<{ dataHandles: Handle[] }> {
   const settings = context.globalArgs;
   const now = new Date();
+  const runId = crypto.randomUUID();
   const queue: {
     feed: SettingsType["feeds"][number];
     stored: FeedRecordType | null;
@@ -273,7 +291,14 @@ export async function collect(
     for (let next = queue.shift(); next; next = queue.shift()) {
       const { feed, stored } = next;
       records.push(
-        await collectOne(feed, stored, settings, net, now, context.signal),
+        await collectOne(
+          feed,
+          stored,
+          settings,
+          net,
+          { id: runId, now },
+          context.signal,
+        ),
       );
     }
   }));
@@ -291,6 +316,7 @@ export async function collect(
     .sort((a, b) => a.feed.localeCompare(b.feed));
   const before = await load(context, "collection", Collection);
   const collection: CollectionType = {
+    runId,
     collectedAt: now.toISOString(),
     lastGoodAt: failed.length < records.length
       ? now.toISOString()
@@ -397,7 +423,7 @@ export const model = {
         const records = new Map<string, FeedRecordType>();
         for (const feed of context.globalArgs.feeds) {
           const record = await load(context, `feed-${feed.id}`, FeedRecord);
-          if (record && record.lastAttemptAt > collection.collectedAt) {
+          if (record && record.runId !== collection.runId) {
             throw new Error("The last collect did not finish. Run collect.");
           }
           if (record) records.set(feed.id, record);
@@ -638,8 +664,7 @@ export const model = {
         for (const feed of settings.feeds) {
           const stored = await load(context, `feed-${feed.id}`, FeedRecord);
           const record = stored?.url === feed.url ? stored : null;
-          unfinished ||= (record?.lastAttemptAt ?? "") >
-            (collection?.collectedAt ?? "");
+          unfinished ||= record !== null && record.runId !== collection?.runId;
           const ok = record !== null && record.outcome !== "failed";
           if (!ok) {
             problems.push(

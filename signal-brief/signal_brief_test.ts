@@ -31,6 +31,7 @@ import {
   markEffect,
   MAX_MESSAGE,
   Settings,
+  versionOf,
   wordTest,
 } from "./select.ts";
 import { collect, type Context, model } from "./signal_brief.ts";
@@ -367,6 +368,23 @@ Deno.test("an Atom entry links to its page, from the right base", () => {
     "https://articles.example/blog/2026/two",
     "https://other.example/three",
   ]);
+  // A base that is no web address: only complete links are left.
+  const odd = parse(
+    `<feed xml:base="ftp://files.example/">
+      <entry><title>a</title><link href="tool"/></entry>
+      <entry><title>b</title><link href="https://a.example/b"/></entry>
+      <entry xml:base="https://c.example/"><title>c</title><link href="c"/></entry>
+    </feed>`,
+  );
+  assertEquals(odd.skipped, 1);
+  assertEquals(odd.entries.map((e) => e.link), [
+    "https://a.example/b",
+    "https://c.example/c",
+  ]);
+  const onLink = parse(
+    `<rss><channel><item><title>r</title><link xml:base="https://articles.example/">story</link></item></channel></rss>`,
+  );
+  assertEquals(onLink.entries[0].link, "https://articles.example/story");
   const inChannel = parse(
     `<rss xml:base="https://r.example/"><channel xml:base="c/"><item><title>r</title><link>x</link></item></channel></rss>`,
   );
@@ -402,6 +420,8 @@ Deno.test("bad XML is refused, and a web page is not a feed", () => {
       "<!bogus><rss><channel/></rss>",
       "<rss><!DOCTYPE rss><channel/></rss>",
       "<rss><channel/></rss><!DOCTYPE rss>",
+      "<feed></ feed>",
+      '<feed __proto__="a" __proto__="b"/>',
     ]
   ) {
     assertEquals(
@@ -454,7 +474,8 @@ Deno.test("three million characters of hostile markup are read in time", () => {
     (t: string) => cleanHtml(t, 400),
     (t: string) => cleanText(t, 400),
   ];
-  // Quadratic work on this size takes minutes. This takes parts of a second.
+  // Quadratic work on this size takes minutes, and a good reader needs parts of
+  // a second. This finds such a fault; it does not measure how the time grows.
   const limit = 5000;
   documents.forEach((xml, i) => {
     const start = performance.now();
@@ -593,8 +614,28 @@ Deno.test("pre-releases and versions", () => {
   assertEquals(compareVersions("spring", "v1.0"), null);
   assertEquals(compareVersions("v2.0.0-rc.1", "v2.0.0"), -1);
   assertEquals(compareVersions("v2.0.0", "v2.0.0-rc.1"), 1);
-  assertEquals(compareVersions("v2.0.0-rc.1", "v2.0.0-rc.2"), null);
+  for (
+    const [older, newer] of [
+      ["v2.0.0-rc.1", "v2.0.0-rc.2"],
+      ["v2.0.0-rc.9", "v2.0.0-rc.10"],
+      ["1.0.0-alpha", "1.0.0-alpha.1"],
+      ["1.0.0-alpha.7", "1.0.0-beta.2"],
+      ["1.0b2", "1.0rc1"],
+    ]
+  ) {
+    assertEquals(compareVersions(older, newer), -1, older);
+    assertEquals(compareVersions(newer, older), 1, older);
+  }
+  assertEquals(compareVersions("1.0-nightly-abc", "1.0-nightly-def"), null);
   assertEquals(compareVersions("Python 3.13 in Tool 2.5", "v3.12.1"), null);
+  assertEquals(compareVersions("3.13/2.4", "3.12/2.5"), null);
+  const version = (title: string, kind: "releases" | "links" = "releases") =>
+    versionOf(kind, { link: "https://t.example/", title });
+  assertEquals(version("Tool v2.0."), "v2.0");
+  assertEquals(version("Tool v2.0-rc.1, today"), "v2.0-rc.1");
+  assertEquals(version("3.13/2.4"), "3.13/2.4");
+  assertEquals(version("Spring release"), "Spring release");
+  assertEquals(version("Tool v2.0", "links"), null);
 });
 
 Deno.test("words match whole words in any case", () => {
@@ -882,7 +923,7 @@ Deno.test("an ETag goes only to the address that gave it", async () => {
 });
 
 Deno.test("a cancelled or broken collect does not mix two runs", async () => {
-  const { context, read } = memory(SETTINGS);
+  const { context, store, read } = memory(SETTINGS);
   const feeds = (word: string) => ({
     l: rss(rssItem(`${word} links`, `https://x.example/${word}1`)),
     b: rss(rssItem(`${word} blog`, `https://x.example/${word}2`)),
@@ -911,8 +952,10 @@ Deno.test("a cancelled or broken collect does not mix two runs", async () => {
     JSON.stringify([read("feed-links"), read("feed-blog")]),
     before,
   );
-  // A write that fails in the middle: the half run is not used.
-  await new Promise((done) => setTimeout(done, 5));
+  // A write that fails in the middle: the half run is not used, also when the
+  // clock of this computer was set back.
+  const future = new Date(Date.now() + HOUR).toISOString();
+  store.set("collection", { ...read("collection"), collectedAt: future });
   let writes = 0;
   const broken: Context = {
     ...context,
@@ -998,6 +1041,48 @@ Deno.test("an old entry without a date does not come back as new", async () => {
   assertEquals(read("candidates").dropped.undated, 11);
 });
 
+Deno.test("a date that comes later does not make an old entry new", async () => {
+  const { context, read } = memory(SETTINGS);
+  const link = "https://x.example/1";
+  await collectFrom(context, { b: rss(rssItem("Old", link, null)) });
+  await collectFrom(context, { b: rss(rssItem("Old", link)) });
+  await run("candidates", context);
+  assertEquals(read("candidates").items, []);
+  assertEquals(read("candidates").dropped.undated, 1);
+});
+
+Deno.test("copies and edits in a feed do not push out a story", async () => {
+  const { context, read } = memory(SETTINGS);
+  const now = ago(0.1).toUTCString();
+  await collectFrom(context, {
+    b: rss(
+      ...Array(600).fill(rssItem("Copy", "https://x.example/copy", now)),
+      rssItem("Another story", "https://x.example/other"),
+    ),
+  });
+  await run("candidates", context);
+  // deno-lint-ignore no-explicit-any
+  const titles = () => read("candidates").items.map((i: any) => i.title);
+  assertEquals(titles(), ["Copy", "Another story"]);
+
+  const old = (date: string) =>
+    Array.from(
+      { length: 50 },
+      (_, i) => rssItem(`Old ${i}`, `https://y.example/${i}`, date),
+    );
+  await collectFrom(context, { l: rss(...old(ago(240).toUTCString())) });
+  await collectFrom(context, {
+    l: rss(
+      ...old(now),
+      rssItem("From yesterday", "https://y.example/new", ago(24).toUTCString()),
+      rssItem("Without a date", "https://y.example/undated", null),
+    ),
+  });
+  await run("candidates", context);
+  assertEquals(titles(), ["Without a date", "From yesterday"]);
+  assertEquals(read("feed-links").entries.length, 50);
+});
+
 /** Collects, lists, and gives the titles, or the whole items. */
 async function listOf(
   context: Context,
@@ -1071,6 +1156,105 @@ Deno.test("one page in a release feed and in a collection is one story", async (
   await send(context, read, [newest.id]);
   assertEquals(await listOf(context, read, feeds), []);
   assertEquals(await listOf(context, read, { l: feeds.l }), []);
+});
+
+Deno.test("a sent link without a version hides no release", async () => {
+  const { context, read } = memory(SETTINGS);
+  const page = "https://tool.example/download";
+  const [link] = await listOf(context, read, {
+    l: rss(rssItem("Tool v1.0", page, ago(24).toUTCString())),
+  });
+  assertEquals(link.version, null);
+  await send(context, read, [link.id]);
+  const items = await listOf(context, read, {
+    t: rss(rssItem("Tool v2.0", page)),
+  });
+  assertEquals(items.map((i) => i.version), ["v2.0"]);
+});
+
+Deno.test("a release that was sent with an article does not come back", async () => {
+  const { context, read } = memory(SETTINGS);
+  const page = "https://github.com/o/tool/releases/tag/spring";
+  const [both] = await listOf(context, read, {
+    b: rss(rssItem("We made something", "https://tool.example/download")),
+    t: rss(rssItem("Spring", "https://tool.example/download")),
+  });
+  assertEquals([both.feeds, both.version], [["blog", "tool"], "Spring"]);
+  await send(context, read, [both.id]);
+  assertEquals(
+    await listOf(context, read, {
+      t: rss(
+        rssItem("Spring", "https://mirror.example/x", ago(0).toUTCString()),
+      ),
+    }),
+    [],
+  );
+  const next = await listOf(context, read, {
+    t: rss(rssItem("Autumn", page, ago(0).toUTCString())),
+  });
+  assertEquals(next.map((i) => i.version), ["spring"]);
+});
+
+Deno.test("releases without a number are never joined by title", async () => {
+  const settings = {
+    ...SETTINGS,
+    feeds: [...FEEDS, {
+      id: "other",
+      name: "Other",
+      kind: "releases",
+      url: "http://o.example/f",
+    }],
+  };
+  const { context, read } = memory(settings);
+  const title = "New stable release available today";
+  const items = await listOf(context, read, {
+    t: rss(rssItem(title, "https://tool.example/download")),
+    o: rss(rssItem(title, "https://other.example/download")),
+  });
+  assertEquals(items.length, 2);
+  await send(context, read, [items[0].id]);
+  await run("candidates", context);
+  assertEquals(read("candidates").items.length, 1);
+});
+
+Deno.test("a collection cannot push a release out of the brief", async () => {
+  const { context, read } = memory({ ...SETTINGS, maxAgeDays: 14 });
+  const title = "A long title about one new thing";
+  const page = "https://tool.example/download";
+  const items = await listOf(context, read, {
+    b: rss(rssItem(title, "https://blog.example/a")),
+    l: rss(rssItem(title, page)),
+    t: rss(rssItem("Tool v1.0", page, ago(200).toUTCString())),
+  });
+  assertEquals(items.length, 2);
+  await model.methods.score.execute({
+    listId: read("candidates").listId,
+    scorer: "m",
+    scores: items.map((i) => score(i.id)),
+  }, context);
+  await run("brief", context);
+  assertEquals(read("brief").items.length, 2);
+});
+
+Deno.test("a collection adds no topic, credit, text or version", async () => {
+  const { context, read } = memory(SETTINGS);
+  const title = "A long title about one new thing";
+  const [item, ...rest] = await listOf(context, read, {
+    b: rss(rssItem(title, "https://blog.example/a", undefined, "")),
+    l: rss(
+      rssItem(
+        title,
+        "https://github.com/o/thing",
+        undefined,
+        "openssh, by a stranger",
+      ),
+    ),
+  });
+  assertEquals(rest, []);
+  assertEquals(
+    [item.feeds, item.topics, item.credits, item.text, item.version],
+    [["blog", "links"], [], ["feed:blog"], "", null],
+  );
 });
 
 Deno.test("an entry of a sent story does not hide a new story", async () => {
