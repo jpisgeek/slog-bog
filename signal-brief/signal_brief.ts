@@ -301,7 +301,7 @@ const ItemId = Score.shape.id;
 
 /** The model definition. */
 export const model = {
-  type: "@jpisgeek/signal",
+  type: "@jpisgeek/signal-brief",
   version: "2026.12.28.1",
   globalArguments: Settings,
   resources: {

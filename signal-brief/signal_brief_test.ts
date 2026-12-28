@@ -33,7 +33,7 @@ import {
   Settings,
   wordTest,
 } from "./select.ts";
-import { collect, type Context, model } from "./signal.ts";
+import { collect, type Context, model } from "./signal_brief.ts";
 
 // All tests are offline: the feeds come from a server on this computer.
 
@@ -461,6 +461,13 @@ Deno.test("links are cleaned", () => {
       "nas.local",
       "nas.local.",
       "a.lan.",
+      ".",
+      "..",
+      "nas",
+      "nas.",
+      "router.home",
+      "x.corp",
+      "localhost.localdomain",
     ]
   ) assertEquals(cleanLink(`https://${host}/x`, base), null, host);
   assertEquals(
@@ -903,6 +910,44 @@ Deno.test("removing a scheme joins nothing in the brief", async () => {
     assertEquals(markdown.match(/:\/\//g).length, 5, markdown);
     assertEquals(markdown.match(/<https:\/\/x\.example\/\d>/g).length, 5);
   }
+});
+
+Deno.test("text that is only a scheme gives a placeholder", async () => {
+  const { context, read } = memory(SETTINGS);
+  await collectFrom(context, {
+    l: rss(rssItem("https://", "https://x.example/1")),
+  });
+  await run("candidates", context);
+  await model.methods.score.execute({
+    scorer: "m",
+    scores: [score(read("candidates").items[0].id, 5, { reason: "http://" })],
+  }, context);
+  await run("brief", context);
+  const { markdown } = read("brief");
+  assert(markdown.includes("**1. (no title)**"), markdown);
+  assert(markdown.includes("(no reason)"), markdown);
+});
+
+Deno.test("an address without a scheme is broken in the brief", async () => {
+  const { context, read } = memory(SETTINGS);
+  await collectFrom(context, {
+    l: rss(
+      rssItem("Join discord.gg/abc and/or read", "https://x.example/1"),
+    ),
+  });
+  await run("candidates", context);
+  await model.methods.score.execute({
+    scorer: "m",
+    scores: [
+      score(read("candidates").items[0].id, 5, {
+        reason: "See DISCORD.COM/invite/abc or discord.gg./abc",
+      }),
+    ],
+  }, context);
+  await run("brief", context);
+  const { markdown } = read("brief");
+  assertFalse(/discord\.(?:gg|com)\.?\//i.test(markdown), markdown);
+  assert(markdown.includes("discord.gg\u200b/abc and/or read"), markdown);
 });
 
 Deno.test("low scores and 'ignore' give one line, with the dead feeds", async () => {

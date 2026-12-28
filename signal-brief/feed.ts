@@ -257,11 +257,13 @@ const TRACKING =
 export function cleanLink(value: string, base: string): string | null {
   const url = parseWebUrl(value, base);
   if (!url) return null;
-  // A final dot does not change which host a name means.
+  // A final dot does not change which host a name means. A name without an
+  // inner dot is a local one.
   const host = url.hostname.replace(/\.+$/, "");
   if (
-    /^(?:\[|[\d.]+$)/.test(host) ||
-    /(?:^|\.)(?:localhost|local|internal|lan|home\.arpa)$/.test(host)
+    !host.includes(".") || /^(?:\[|[\d.]+$)/.test(host) ||
+    /\.(?:localhost|localdomain|local|internal|lan|home|corp|home\.arpa)$/
+      .test(host)
   ) return null;
   for (const key of [...url.searchParams.keys()]) {
     if (TRACKING.test(key)) url.searchParams.delete(key);

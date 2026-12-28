@@ -193,7 +193,7 @@ function requestOnce(
 ): Promise<Hop> {
   return new Promise<Hop>((resolve, reject) => {
     const headers: Record<string, string> = {
-      "user-agent": "swamp-signal (feed reader)",
+      "user-agent": "swamp-signal-brief (feed reader)",
       "accept":
         "application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.1",
       "accept-encoding": "identity",

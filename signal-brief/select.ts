@@ -486,15 +486,17 @@ export const MAX_MESSAGE = 2000;
  * Makes outside text plain in Discord: no formatting, mention or link. A
  * scheme becomes a space, never nothing, so its neighbours cannot join into a
  * new scheme. cleanText runs last, on the text as it will be, so no change
- * here can form a Swamp expression.
+ * here can form a Swamp expression. An address without a scheme, such as an
+ * invite, gets an invisible space before its slash.
  */
-function plain(text: string, maxChars: number): string {
+function plain(text: string, maxChars: number, empty = ""): string {
   const unlinked = cleanText(text, 1000)
     .replace(/\s*[\u2013\u2014]\s*/g, " - ")
     .replace(/[\w+.-]*:\/\//g, " ");
-  return cleanText(unlinked, maxChars)
+  return (cleanText(unlinked, maxChars) || empty)
     .replace(/[\\*_~`|>#[\]<]/g, "\\$&")
-    .replace(/@/g, "@\u200b");
+    .replace(/@/g, "@\u200b")
+    .replace(/(\.[\p{L}\p{N}-]{2,}\.*)\//gu, "$1\u200b/");
 }
 
 /** Picks the best items and writes them as one Discord message. */
@@ -534,10 +536,12 @@ export function writeBrief(
         : " (read: page blocked)";
       const action = score.action === "test" ? "Test" : "Watch";
       const date = item.published.slice(0, 10);
-      return `**${i + 1}. ${plain(item.title, titleChars)}** (${
+      return `**${i + 1}. ${plain(item.title, titleChars, "(no title)")}** (${
         plain(item.source, 60)
       }, ${item.dateKnown ? "" : "seen "}${date})\n` +
-        `${action}: ${plain(score.reason, reasonChars)}${note} <${item.link}>`;
+        `${action}: ${
+          plain(score.reason, reasonChars, "(no reason)")
+        }${note} <${item.link}>`;
     }).join("\n");
 
   let count = picked.length;
