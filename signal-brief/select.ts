@@ -37,6 +37,12 @@ export const TopicSettings = z.object({
   ),
 });
 
+/** 0 to 5. Steps of a hundredth, so no two values differ by less. */
+const Points = z.number().min(0).max(5).refine(
+  (n) => Math.round(n * 100) / 100 === n,
+  "at most two decimals",
+).describe("0 to 5, with at most two decimals");
+
 /** All settings. They live in the definition, never in the code. */
 export const Settings = z.object({
   feeds: z.array(FeedSettings).min(1).max(50).refine(
@@ -60,7 +66,7 @@ export const Settings = z.object({
   maxItems: z.number().int().min(1).max(5).default(5).describe(
     "Most items in a brief",
   ),
-  minScore: z.number().min(0).max(5).default(3).describe(
+  minScore: Points.default(3).describe(
     "Lowest rank that gets into a brief: the score plus the effect of marks",
   ),
   timeoutSeconds: z.number().int().min(1).max(120).default(20).describe(
@@ -159,7 +165,7 @@ export type CandidateType = z.infer<typeof Candidate>;
 /** The fixed format for one score, the same for every scorer. */
 export const Score = z.strictObject({
   id: z.string().regex(/^[0-9a-f]{12}$/).describe("ID of a candidate"),
-  score: z.number().min(0).max(5).describe("0 to 5"),
+  score: Points,
   reason: z.string().trim().min(1).max(500).describe(
     "Why it matters to the reader, in one sentence",
   ),
@@ -269,8 +275,9 @@ const EARLY = "alpha|beta|rc|release[ -]?candidate|nightly|canary|snapshot" +
 
 /**
  * True for alpha, beta, rc, nightly and similar versions. In a title one of the
- * words is enough. In a tag it counts only after the number, or right at the
- * start before it, because "dev-server-v1.2.0" is a stable version.
+ * words is enough. In a tag it counts only after the version number, or right
+ * before a number at the start or after another number, as in "v2-rc.1.2". So
+ * "dev-server-v1.2.0" is a stable version.
  */
 export function isPrerelease(version: string, isTag: boolean): boolean {
   if (!isTag) {
@@ -282,7 +289,10 @@ export function isPrerelease(version: string, isTag: boolean): boolean {
   const rest = version.slice(
     Math.max(0, dotted < 0 ? version.search(/\d/) : dotted),
   );
-  return new RegExp(`^${words}[-_.]?v?\\d`, "i").test(version) ||
+  return new RegExp(
+    `(?:^|(?<![a-z0-9])v?\\d+[-_.]?)${words}[-_.]?v?\\d`,
+    "i",
+  ).test(version) ||
     new RegExp(`(?<![a-z])${words}(?![a-z])`, "i").test(rest) ||
     /\d\.\d+[-.]?[ab][-.]?\d+(?!\w)/i.test(version);
 }
@@ -332,10 +342,14 @@ export function wordTest(words: string[]): (text: string) => boolean {
   return (text) => pattern.test(text);
 }
 
-/** A title for comparing, or null when it is too short to name one story. */
+/**
+ * A title for comparing, or null when it is too short to name one story, or so
+ * long that its end may be cut.
+ */
 function titleKey(title: string): string | null {
   const key = title.toLowerCase();
-  return key.split(" ").length >= 4 && key.length >= 20 ? key : null;
+  const words = key.split(" ").filter((w) => /[\p{L}\p{N}]/u.test(w));
+  return words.length >= 4 && key.length >= 20 && key.length < 199 ? key : null;
 }
 
 async function shortHash(text: string): Promise<string> {
@@ -380,7 +394,7 @@ export function wasSent(part: PartType, sent: SentItemType[]): boolean {
       if (part.id === old.id) return true;
       const order = part.tag && old.tag ? compareTags(part.tag, old.tag) : null;
       return order === null
-        ? Date.parse(part.published) <= Date.parse(old.published)
+        ? Date.parse(part.published) < Date.parse(old.published)
         : order <= 0;
     })
   );
@@ -630,10 +644,10 @@ export function writeBrief(
   const ranked = candidates.flatMap((item) => {
     const score = byId.get(item.id);
     if (!score || score.action === "ignore") return [];
-    const sum = score.score + markEffect(item.credits, marks);
-    const rank = Math.round(sum * 1e6) / 1e6;
-    // Only the error of the computer goes away: 2.9999999999999996 is 3.
-    return sum >= settings.minScore - 1e-12 ? [{ item, score, rank }] : [];
+    // Both have two decimals, so this takes away only the computer's error.
+    const rank =
+      Math.round((score.score + markEffect(item.credits, marks)) * 100) / 100;
+    return rank >= settings.minScore ? [{ item, score, rank }] : [];
   }).sort((a, b) =>
     b.rank - a.rank || b.item.published.localeCompare(a.item.published) ||
     a.item.id.localeCompare(b.item.id)

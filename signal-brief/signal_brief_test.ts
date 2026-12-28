@@ -33,6 +33,7 @@ import {
   linkKey,
   markEffect,
   MAX_MESSAGE,
+  Score,
   Settings,
   tagOf,
   wordTest,
@@ -546,13 +547,16 @@ Deno.test("a long base address does not use up the memory", () => {
   assertEquals(skipped, 1);
   assert(performance.now() - start < 3000);
   assertEquals(parseWebUrl(`https://a.example/${"\u4e2d".repeat(500)}`), null);
-  const at = (count: number) =>
+  const at = (link: string, count: number) =>
     parse(
       `<feed><entry><title>a</title>${
-        '<link href="ftp://a.example/"/>'.repeat(count)
+        link.repeat(count)
       }<link href="https://a.example/"/></entry></feed>`,
     ).entries.length;
-  assertEquals([at(9), at(10)], [1, 0]);
+  const page = '<link href="ftp://a.example/"/>';
+  assertEquals([at(page, 9), at(page, 10)], [1, 0]);
+  // A sound file is no link to a page, so it does not count.
+  assertEquals(at('<link rel="enclosure" href="a.mp3"/>', 10), 1);
 });
 
 Deno.test("the first summary with text counts, and blocks keep words apart", () => {
@@ -914,6 +918,9 @@ Deno.test("pre-releases and versions", () => {
       "spring-beta",
       "v2-beta",
       "dev-server-v1.2.0-dev.3",
+      "v2-rc.1.2",
+      "tool-2-beta-1.2",
+      "tool-v2.dev1.2",
       "3.0.0-canary.4",
     ]
   ) assert(isPrerelease(v, true), v);
@@ -930,6 +937,7 @@ Deno.test("pre-releases and versions", () => {
       "dev-server-v1.2.0",
       "@storybook/preview@8.0.0",
       "k8s-dev-server-v1.2.0",
+      "k8-dev-1.0",
     ]
   ) {
     assertFalse(isPrerelease(v, true), v);
@@ -1882,7 +1890,10 @@ Deno.test("one page in a release feed and in a collection is one story", async (
   const page = "https://tool.example/download";
   const feeds = {
     l: rss(rssItem("Look at this openssh thing", page)),
-    t: rss(rssItem("Tool v2.0", page), rssItem("Tool v1.0", page)),
+    t: rss(
+      rssItem("Tool v2.0", page),
+      rssItem("Tool v1.0", page, ago(3).toUTCString()),
+    ),
   };
   const items = await listOf(context, read, feeds);
   assertEquals(items.map((i) => [i.version, i.feeds]).sort(), [
@@ -2543,6 +2554,88 @@ Deno.test("an entry without a date counts from when it was first seen", async ()
   assertEquals([items[0].title, items[0].dateKnown], ["New one", false]);
 });
 
+Deno.test("a sent release hides no older one of another project", async () => {
+  const other = {
+    ...FEEDS[2],
+    id: "other",
+    name: "Other",
+    url: "http://o.example/f",
+  };
+  const { context, read } = memory({ ...SETTINGS, feeds: [FEEDS[2], other] });
+  const feeds = {
+    t: atom(release("o/tool", "v2.0", 1)),
+    o: atom(release("o/other", "v1.0", 5)),
+  };
+  const items = await listOf(context, read, feeds);
+  await send(context, read, [items.find((i) => i.version === "v2.0").id]);
+  const next = await listOf(context, read, feeds);
+  assertEquals(next.map((i) => i.version), ["v1.0"]);
+});
+
+Deno.test("a release with the same date as the sent one is new", async () => {
+  const { context, read } = memory(SETTINGS);
+  // A fraction of a thousandth is not stored.
+  const at = (tag: string, end: string) =>
+    release("o/tool", tag).replace(/\.\d{3}Z/, `.${end}Z`);
+  const spring = at("spring", "123100");
+  const [first] = await listOf(context, read, { t: atom(spring) });
+  await send(context, read, [first.id]);
+  const tags = async (...entries: string[]) =>
+    (await listOf(context, read, { t: atom(...entries) }))
+      .map((i) => i.version);
+  assertEquals(await tags(at("summer", "123900"), spring), ["summer"]);
+  assertEquals(await tags(at("winter", "122"), spring), []);
+});
+
+Deno.test("only a whole title of four words joins two articles", async () => {
+  const count = async (one: string, two = one) => {
+    const { context, read } = memory(SETTINGS);
+    const items = await listOf(context, read, {
+      b: rss(rssItem(one, "https://a.example/1")),
+      l: rss(rssItem(two, "https://b.example/1")),
+    });
+    return items.length;
+  };
+  assertEquals(await count("Infrastructure \u2014 \u2014 maintenance"), 2);
+  assertEquals(await count("Infrastructure \u2014 and more maintenance"), 1);
+  const long = "Important infrastructure maintenance update ".repeat(5);
+  assertEquals(await count(`${long}East`, `${long}West`), 2);
+  const words = (length: number) => "one two three four ".padEnd(length, "x");
+  assertEquals([await count(words(198)), await count(words(199))], [1, 2]);
+  // The cut can fall behind a space.
+  const cut = "one two three four ".padEnd(196, "x") + " ";
+  assertEquals(await count(`${cut}East and more`, `${cut}West and more`), 2);
+});
+
+Deno.test("scores and the limit have two decimals", async () => {
+  const { context, read } = memory(SETTINGS);
+  const items = await listOf(context, read, {
+    t: atom(release("o/tool", "v2.0", 1), release("o/tool", "v1.0", 3)),
+  });
+  const id = (v: string) => items.find((i) => i.version === v).id;
+  const store = (v2: number, v1: number) =>
+    model.methods.score.execute({
+      listId: read("candidates").listId,
+      scorer: "m",
+      scores: [score(id("v2.0"), v2), score(id("v1.0"), v1)],
+    }, context);
+  for (const bad of [2.9999999999995, 2.996, 4.0000004, 1e-7]) {
+    assertFalse(Score.safeParse(score(id("v2.0"), bad)).success, `${bad}`);
+    assertFalse(Settings.safeParse({ ...SETTINGS, minScore: bad }).success);
+  }
+  for (let i = 0; i <= 500; i++) {
+    assert(Score.safeParse(score(id("v2.0"), Number(`${i / 100}`))).success);
+  }
+  // The better one of a project, however small the difference.
+  await store(4, 4.01);
+  await run("brief", context);
+  assertEquals(
+    // deno-lint-ignore no-explicit-any
+    read("brief").items.map((i: any) => i.version),
+    ["v1.0"],
+  );
+});
+
 Deno.test("a score just under the limit does not get into the brief", async () => {
   const { context, read } = memory(SETTINGS);
   const [item] = await listOf(context, read, {
@@ -2551,7 +2644,7 @@ Deno.test("a score just under the limit does not get into the brief", async () =
   await model.methods.score.execute({
     listId: read("candidates").listId,
     scorer: "m",
-    scores: [score(item.id, 2.996)],
+    scores: [score(item.id, 2.99)],
   }, context);
   await run("brief", context);
   assertEquals(read("brief").items, []);

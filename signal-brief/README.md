@@ -71,7 +71,7 @@ adds to the first
 | `scorer`          | string                           | yes      |         | Name of the model or router that made the scores                                     |
 | `scores`          | array of object                  | yes      |         | One entry for each candidate                                                         |
 | `scores[].id`     | string                           | yes      |         | ID of a candidate                                                                    |
-| `scores[].score`  | number                           | yes      |         | 0 to 5                                                                               |
+| `scores[].score`  | number                           | yes      |         | 0 to 5, with at most two decimals                                                    |
 | `scores[].reason` | string                           | yes      |         | Why it matters to the reader, in one sentence                                        |
 | `scores[].action` | `test` \| `watch` \| `ignore`    | yes      |         | What to do with it                                                                   |
 | `scores[].read`   | `full` \| `snippet` \| `blocked` | yes      |         | full: the page was read. snippet: only the feed text. blocked: the page did not open |
@@ -182,9 +182,9 @@ scores:
     read: full # full, snippet or blocked
 ```
 
-One unknown ID, repeated ID or wrong value refuses the whole call, and so does
-the `listId` of an older list. `brief` gives the "nothing today" line only when
-every candidate has a score.
+A score is 0 to 5, with at most two decimals. One unknown ID, repeated ID or
+wrong value refuses the whole call, and so does the `listId` of an older list.
+`brief` gives the "nothing today" line only when every candidate has a score.
 
 **Text from this extension in other Swamp calls:** Swamp evaluates expressions
 in `--input`, `--input-file` and `--stdin`. `score` takes its arguments as plain
@@ -192,13 +192,13 @@ data. For every other method, add `--literal-inputs` when you give it a title, a
 text or the brief.
 
 **Repeats:** a story is one link without its tracking parts, or one title in two
-feeds within six days. Such a title has at least four words and 20 characters.
-The first feed in the settings gives title and link; feeds of the kind `links`
-come last. So a feed that copies the title of another one can take its place:
-choose feeds that you trust that far. A sent story does not come back. A merged
-entry also brings its own link with it: after the item was sent, that link is
-not news either. So a stranger who copies a title in a collection, with a link
-to another page, can hide that page if the item is sent.
+feeds within six days. Such a title has at least four words, and 20 to 198
+characters. The first feed in the settings gives title and link; feeds of the
+kind `links` come last. So a feed that copies the title of another one can take
+its place: choose feeds that you trust that far. A sent story does not come
+back. A merged entry also brings its own link with it: after the item was sent,
+that link is not news either. So a stranger who copies a title in a collection,
+with a link to another page, can hide that page if the item is sent.
 
 **Releases** are the entries in a feed of the kind `releases`. They are never
 merged with other entries, and nothing in another feed can hide them. An entry
@@ -210,19 +210,20 @@ The version is the tag in the link, as on GitHub, GitLab, Codeberg and Forgejo.
 After a release was sent, the project comes back only with a newer version. Two
 plain tags are compared by number: a name without digits, the number, and at
 most one of alpha, beta and rc, as in `rust-v1.2.0-alpha.3`. For all other tags
-the dates decide. In a feed without tags, the title (its first 197 characters)
-with its page is the version and the dates decide, so there a new title is a new
-release. Two versions can both be candidates; a brief takes one for each feed.
-The `id` of such a feed names its project: when you follow another project, use
-a new `id`.
+the dates decide, and one with the same date as the sent one is new. In a feed
+without tags, the title (its first 197 characters) with its page is the version
+and the dates decide, so there a new title is a new release. Two versions can
+both be candidates; a brief takes one for each feed. The `id` of such a feed
+names its project: when you follow another project, use a new `id`.
 
 **Pre-releases** in such a feed are left out unless you set `prereleases`. The
 words are alpha, beta, rc, release candidate, nightly, canary, snapshot,
 insider, preview and prerelease. In a tag, also pre, dev and a short form such
 as `1.0b2`. The tag decides, whatever the title says: the word has to come after
-the number, or right before it at the start. So `dev-server-v1.2.0` is stable.
-In a tag without a number it can be anywhere. Without a tag, one of the words
-anywhere in the title decides.
+the version number, or right before a number at the start or after another
+number, as in `v2-rc.1.2`. So `dev-server-v1.2.0` is stable. In a tag without a
+number it can be anywhere. Without a tag, one of the words anywhere in the title
+decides.
 
 **Parts of a page:** `/changelog`, `/changelog#one` and `/changelog#two` are
 three stories.
@@ -248,16 +249,16 @@ edit the definition or the stored data is trusted. The bot, its Discord account
 and the pages that it opens are outside this extension.
 
 **Limits:** the newest 50 entries of a feed, the first ten categories of an
-entry, 400 characters of text for each entry, the first ten links of an entry,
-2,000 entries in a feed (more are refused), 100,000 elements, attributes and
-texts in a feed, 5 redirects, 4 feeds at a time. When the candidate list is too
-long, the feed with the most items loses its lowest ones first; of feeds with
-equal numbers, the one with the lowest item in the list. The body must be
-uncompressed; a server that compresses it anyway counts as failed. XML whose
-tags or attributes do not fit together counts as failed. The reader accepts
-smaller faults, and an unknown entity stays as text. An Atom entry needs a link
-to its page. The connection goes straight to the server, so an HTTP proxy from
-the environment is not used.
+entry, 400 characters of text for each entry, the first ten links of an entry
+(in Atom, the first ten to a page), 2,000 entries in a feed (more are refused),
+100,000 elements, attributes and texts in a feed, 5 redirects, 4 feeds at a
+time. When the candidate list is too long, the feed with the most items loses
+its lowest ones first; of feeds with equal numbers, the one with the lowest item
+in the list. The body must be uncompressed; a server that compresses it anyway
+counts as failed. XML whose tags or attributes do not fit together counts as
+failed. The reader accepts smaller faults, and an unknown entity stays as text.
+An Atom entry needs a link to its page. The connection goes straight to the
+server, so an HTTP proxy from the environment is not used.
 
 Thanks to Sven Dowideit. His MIT-licensed `@svendowideit/news` was studied
 first, and it is the better choice if you want a web page with your news. No
