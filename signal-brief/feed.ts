@@ -314,10 +314,13 @@ export function cleanHtml(html: string, maxChars: number): string {
 
 const TRACKING =
   /^(?:utm_.*|fbclid|gclid|mc_cid|mc_eid|ref|ref_src|cmpid|igshid)$/i;
+const TRACKING_PART =
+  /^#(?:$|atom|rss|utm_|xtor=|comments?$|respond$|top$)|:~:/i;
 
 /**
- * Cleans a link: web addresses only, no tracking parts, no fragment. Braces
- * and "@" are encoded, so a link holds no Swamp expression and no mention.
+ * Cleans a link: web addresses only, no tracking parts. A fragment stays when
+ * it can name a part of the page, such as one entry of a changelog. Braces and
+ * "@" are encoded, so a link holds no Swamp expression and no mention.
  */
 export function cleanLink(value: string, base?: string): string | null {
   const url = parseWebUrl(value, base);
@@ -333,7 +336,7 @@ export function cleanLink(value: string, base?: string): string | null {
   for (const key of [...url.searchParams.keys()]) {
     if (TRACKING.test(key)) url.searchParams.delete(key);
   }
-  url.hash = "";
+  if (TRACKING_PART.test(url.hash)) url.hash = "";
   const href = url.href.replace(
     /[{}@|`]/g,
     (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
@@ -409,6 +412,13 @@ export function parseDate(value: string, now: Date): string | null {
 
 /** Decodes the bytes with the character set that the feed names. */
 function decodeBody(body: Uint8Array, contentType: string): string {
+  // The mark at the start is more certain than any name.
+  const mark = [["utf-16le", 0xff, 0xfe], ["utf-16be", 0xfe, 0xff]] as const;
+  for (const [name, one, two] of mark) {
+    if (body[0] === one && body[1] === two) {
+      return new TextDecoder(name).decode(body);
+    }
+  }
   const head = new TextDecoder("latin1").decode(body.subarray(0, 200));
   const label = /charset=["']?([\w-]{1,40})/i.exec(contentType)?.[1] ??
     /^[^<]*<\?xml[^>]*\bencoding=["']([\w-]{1,40})["']/.exec(head)?.[1] ??

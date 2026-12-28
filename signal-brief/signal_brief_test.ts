@@ -14,6 +14,7 @@ import {
   isPublicAddress,
   type NetDeps,
   parseWebUrl,
+  redirectTarget,
   safeEtag,
 } from "./net.ts";
 import {
@@ -170,8 +171,17 @@ Deno.test("only http and https without a user name", () => {
       "data:text/xml,x",
       "https://user:pass@example.com/",
       "nonsense",
+      "https://${{vault.get(a,b)}}.example.com/",
+      "https://{a}.example.com/",
     ]
   ) assertEquals(parseWebUrl(url), null, url);
+  const from = new URL("https://a.example/x");
+  assertEquals(redirectTarget("http://a.example/x", from), null);
+  assertEquals(redirectTarget("/y", from)?.href, "https://a.example/y");
+  assertEquals(
+    redirectTarget("https://b.example/", new URL("http://a.example/"))?.href,
+    "https://b.example/",
+  );
   assert(parseWebUrl("https://example.com/feed"));
 });
 
@@ -434,6 +444,25 @@ Deno.test("the first usable link and date count", () => {
   assertEquals(item.entries[0].link, "https://a.example/r");
 });
 
+Deno.test("a feed in UTF-16 is read by its mark", () => {
+  const xml = rss(rssItem("Größe", "https://a.example/1"));
+  for (const little of [true, false]) {
+    const view = new DataView(new ArrayBuffer(xml.length * 2 + 2));
+    view.setUint16(0, 0xfeff, little);
+    [...xml].forEach((c, i) =>
+      view.setUint16(i * 2 + 2, c.charCodeAt(0), little)
+    );
+    const { entries } = parseFeed(
+      new Uint8Array(view.buffer),
+      "text/xml",
+      "https://feed.example.com/x",
+      LIMITS,
+      NOW,
+    );
+    assertEquals(entries[0].title, "Größe");
+  }
+});
+
 Deno.test("bad XML is refused, and a web page is not a feed", () => {
   for (
     const xml of [
@@ -646,7 +675,7 @@ Deno.test("links are cleaned", () => {
   const base = "https://a.example/";
   assertEquals(
     cleanLink("https://b.example/p?utm_source=x&id=1&ref=y#part", base),
-    "https://b.example/p?id=1",
+    "https://b.example/p?id=1#part",
   );
   const odd = cleanLink("https://b.example/@everyone?q=${{vault.x}}", base)!;
   assertFalse(/[{}@]/.test(odd), odd);
@@ -706,6 +735,7 @@ Deno.test("pre-releases and versions", () => {
       ["1.0.0-alpha.7", "1.0.0-beta.2"],
       ["1.0b2", "1.0rc1"],
       ["v2.0.0-rc.1.2", "v2.0.0"],
+      ["v2.0.0-insiders.1.2", "v2.0.0"],
       ["v2.0.0-rc.1.2", "v2.0.0-rc.1.10"],
     ]
   ) {
@@ -723,6 +753,26 @@ Deno.test("pre-releases and versions", () => {
   assertEquals(version("Tool 2.4-Python3.13"), "Tool 2.4-Python3.13");
   assertEquals(version("Tool v2.0.0-rc.1.2 is out"), "v2.0.0-rc.1.2");
   assertEquals(version("Spring release"), "Spring release");
+  assertEquals(version("Tool2.0.1"), "2.0.1");
+  assertEquals(version("release_1.2.3"), "1.2.3");
+  assertEquals(version("go1.22.3 (released today)"), "1.22.3");
+  assertEquals(version("v2.0.0: a faster dev server"), "v2.0.0");
+  assertEquals(version("v2.1.0: pre-commit hooks"), "v2.1.0");
+  assertEquals(version("v2.1.0 pre-commit hooks"), "v2.1.0");
+  assertEquals(version("Tool v2.0 Beta 3"), "v2.0-beta.3");
+  assertEquals(version("Tool 2.0 (preview)"), "2.0-preview");
+  assertEquals(version("Tool 2.0 Release Candidate 1"), "2.0-rc.1");
+  assertEquals(version("Beta 2.0"), "2.0-beta");
+  assertFalse(isPrerelease(version("Our new dev server")!));
+  assert(isPrerelease(version("Nightly build of today")!));
+  const linked = (link: string) =>
+    versionOf("articles", { link, title: "Any 1.0" });
+  assertEquals(
+    linked("https://hospital.example/news/releases/beta-blockers"),
+    null,
+  );
+  assertEquals(linked("https://gitlab.com/o/t/-/releases/v1.0"), "v1.0");
+  assertEquals(linked("https://github.com/o/t/releases/latest"), null);
   assertEquals(version("Tool v2.0", "links"), null);
 });
 
@@ -1137,6 +1187,180 @@ Deno.test("a date that comes later does not make an old entry new", async () => 
   await run("candidates", context);
   assertEquals(read("candidates").items, []);
   assertEquals(read("candidates").dropped.undated, 1);
+});
+
+Deno.test("no feed can put a Swamp expression into the stored data", async () => {
+  const { context, store, read } = memory(SETTINGS);
+  const bad = "${{vault.get(a,b)}}";
+  const link = (part: string) => `https://${part}`;
+  const items = [
+    link(`${bad}.example.com/x`),
+    link(`{{a}}.example.com/x`),
+    link(`a.example/${bad}`),
+    link(`b.example/?q=${bad}&amp;${bad}=1`),
+    link(`c.example/#${bad}`),
+    link(`github.com/o/t/releases/tag/${bad}`),
+    link(`github.com/o/t/releases/tag/%24%7B%7Bvault.get(a,b)%7D%7D`),
+  ].map((l) =>
+    `<item><title>New ${bad} and $\u200b{{x}}</title><link>${l}</link>` +
+    `<pubDate>${ago(1).toUTCString()}</pubDate><category>${bad}</category>` +
+    `<description>${bad}</description></item>`
+  );
+  const list = await listOf(context, read, {
+    b: rss(...items),
+    l: rss(...items),
+  });
+  assert(list.length > 3);
+  // deno-lint-ignore no-explicit-any
+  await send(context, read, list.slice(0, 5).map((i: any) => i.id));
+  const check = (value: unknown, path: string): void => {
+    if (typeof value === "string") {
+      assertFalse(/\$\{|\{\{/.test(value), `${path}: ${value}`);
+    } else if (value && typeof value === "object") {
+      for (const [k, v] of Object.entries(value)) check(v, `${path}.${k}`);
+    }
+  };
+  for (const [name, data] of store) check(data, name);
+});
+
+Deno.test("parts of one page are different stories", async () => {
+  const { context, read } = memory(SETTINGS);
+  const at = (part: string, hours = 2) =>
+    rssItem(
+      `Part ${part}`,
+      `https://x.example/log${part}`,
+      ago(hours).toUTCString(),
+    );
+  const items = await listOf(context, read, {
+    b: rss(at("#csv"), at("#dark", 3)),
+    l: rss(at("", 1)),
+  });
+  assertEquals(items.map((i) => [i.title, i.feeds.length]).sort(), [
+    ["Part #csv", 2],
+    ["Part #dark", 1],
+  ]);
+  // deno-lint-ignore no-explicit-any
+  await send(context, read, items.map((i: any) => i.id));
+  const next = await listOf(context, read, {
+    b: rss(at("#sso", 1), at("#csv"), at("#dark", 3)),
+  });
+  // A link to the whole page was sent with the first part. It hides no part.
+  assertEquals(next.map((i) => i.title), ["Part #sso"]);
+  const { items: sent } = read("sent");
+  // deno-lint-ignore no-explicit-any
+  assertEquals(sent.flatMap((i: any) => i.parts).length, 3);
+});
+
+Deno.test("a later part of a page is news", async () => {
+  const { context, read } = memory(SETTINGS);
+  const at = (part: string) =>
+    rssItem(`Part ${part}`, `https://x.example/log${part}`);
+  const [first] = await listOf(context, read, { b: rss(at("#csv")) });
+  await send(context, read, [first.id]);
+  const next = await listOf(context, read, { b: rss(at("#sso"), at("#csv")) });
+  assertEquals(next.map((i) => i.title), ["Part #sso"]);
+});
+
+Deno.test("a stranger's title does not hide a release", async () => {
+  const { context, read } = memory(SETTINGS);
+  const title = "Tool 1.2.0: faster garden planning";
+  const tag = (project: string) =>
+    `https://github.com/${project}/releases/tag/v1.2.0`;
+  const [fake] = await listOf(context, read, {
+    l: rss(rssItem(title, tag("evil/x"))),
+  });
+  await send(context, read, [fake.id]);
+  const items = await listOf(context, read, {
+    t: rss(rssItem(title, tag("o/tool"))),
+  });
+  assertEquals(items.map((i) => i.link), [tag("o/tool")]);
+});
+
+Deno.test("another kind makes a new feed", async () => {
+  const { context, read } = memory(SETTINGS);
+  const old = rssItem("Tool v1.0", "https://x.example/1", null);
+  await collectFrom(context, { b: rss(old) });
+  const feeds = FEEDS.map((f) =>
+    f.id === "blog" ? { ...f, kind: "releases" } : f
+  );
+  context.globalArgs = Settings.parse({ ...SETTINGS, feeds });
+  assertEquals(await listOf(context, read, { b: rss(old) }), []);
+  assertEquals(read("candidates").dropped.undated, 1);
+});
+
+Deno.test("on the first run, entries without a date come last", async () => {
+  const { context, read } = memory(SETTINGS);
+  const dated = Array.from(
+    { length: 50 },
+    (_, i) => rssItem(`Dated ${i}`, `https://x.example/${i}`),
+  );
+  const undated = Array.from(
+    { length: 5 },
+    (_, i) => rssItem(`Undated ${i}`, `https://y.example/${i}`, null),
+  );
+  await listOf(context, read, { b: rss(...undated, ...dated) });
+  assertEquals(read("candidates").dropped.undated, 0);
+  assertEquals(read("feed-blog").entries.length, 50);
+});
+
+Deno.test("the lists that are remembered have a limit", async () => {
+  const { context, store, read } = memory(SETTINGS);
+  const [item] = await listOf(context, read, {
+    b: rss(rssItem("New", "https://x.example/new")),
+    l: rss(
+      ...Array.from(
+        { length: 600 },
+        (_, i) =>
+          rssItem(`T${i}`, `https://y.example/${i}`, ago(200).toUTCString()),
+      ),
+    ),
+  });
+  assertEquals(read("feed-links").history.length, 500);
+  await send(context, read, [item.id]);
+  const [one] = read("sent").items;
+  const copies = <T extends object>(from: T, count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      ...from,
+      id: i.toString(16).padStart(12, "0"),
+    }));
+  store.set("sent", { ...read("sent"), items: copies(one, 5000) });
+  await model.methods.sent.execute({ ids: [item.id] }, context);
+  assertEquals(read("sent").items.length, 5000);
+  assertEquals(read("sent").items.at(-1).id, item.id);
+  await model.methods.mark.execute({ id: item.id, value: "useful" }, context);
+  const [mark] = read("marks").marks;
+  store.set("marks", { marks: copies(mark, 2000) });
+  await model.methods.mark.execute({ id: item.id, value: "noise" }, context);
+  assertEquals(read("marks").marks.length, 2000);
+  assertEquals(read("marks").marks.at(-1).value, "noise");
+});
+
+Deno.test("an item exactly on the limit gets into the brief", async () => {
+  const { context, store, read } = memory(SETTINGS);
+  const [item] = await listOf(context, read, {
+    b: rss(rssItem("OpenSSH news", "https://x.example/1")),
+  });
+  assertEquals(item.credits, ["topic:ssh", "feed:blog"]);
+  const noise = (id: string, credits: string[]) => ({
+    id: id.padStart(12, "0"),
+    value: "noise",
+    credits,
+    markedAt: ago(1).toISOString(),
+  });
+  // Topic -1 and feed -0.1: the sum is 2.9999999999999996 without rounding.
+  store.set("marks", {
+    marks: [
+      ...["1", "2", "3", "4"].map((id) => noise(id, ["topic:ssh"])),
+      noise("5", ["feed:blog"]),
+    ],
+  });
+  await model.methods.score.execute({
+    listId: read("candidates").listId,
+    scorer: "m",
+    scores: [score(item.id, 4.1)],
+  }, context);
+  await run("brief", context);
+  assertEquals(read("brief").items[0].rank, 3);
 });
 
 Deno.test("another spelling of a link does not make an old entry new", async () => {

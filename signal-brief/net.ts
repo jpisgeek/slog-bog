@@ -133,7 +133,11 @@ export const publicNet: NetDeps = {
   allow: isPublicAddress,
 };
 
-/** Reads an http or https address without a user name, or returns null. */
+/**
+ * Reads an http or https address without a user name, or returns null. A URL
+ * may have braces in its host, and there they are never encoded. So such a host
+ * could carry a Swamp expression, and it is refused.
+ */
 export function parseWebUrl(value: string, base?: string): URL | null {
   if (value.length > 2000) return null;
   let url: URL;
@@ -143,8 +147,15 @@ export function parseWebUrl(value: string, base?: string): URL | null {
     return null;
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-  if (url.username || url.password || !url.hostname) return null;
-  return url;
+  if (url.username || url.password) return null;
+  return /^(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])$/.test(url.hostname) ? url : null;
+}
+
+/** Where a redirect goes, or null when it must not be followed. */
+export function redirectTarget(location: string, from: URL): URL | null {
+  const next = parseWebUrl(location, from.href);
+  // Never from a protected connection to an open one.
+  return from.protocol === "https:" && next?.protocol === "http:" ? null : next;
 }
 
 /**
@@ -322,10 +333,8 @@ export async function fetchFeed(
         lastModified: own ? options.lastModified : null,
       }, signal);
       if (!("redirect" in answer)) return answer;
-      const next: URL | null = parseWebUrl(answer.redirect, url.href);
-      if (!next || (url.protocol === "https:" && next.protocol === "http:")) {
-        throw new FetchError("bad_redirect");
-      }
+      const next: URL | null = redirectTarget(answer.redirect, url);
+      if (!next) throw new FetchError("bad_redirect");
       url = next;
     }
     throw new FetchError("too_many_redirects");

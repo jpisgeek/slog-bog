@@ -112,16 +112,16 @@ No arguments.
 
 ### Data written
 
-| resource     | lifetime | fields                                                                                                                                                                                   | description                                                                             |
-| ------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `feed`       | infinite | `id`, `runId`, `url`, `startedAt`, `lastAttemptAt`, `lastGoodAt`, `outcome`, `error`, `failures`, `validatorsFrom`, `etag`, `lastModified`, `entries`, `history`, `truncated`, `skipped` | One feed: its state and its cleaned entries                                             |
-| `collection` | infinite | `runId`, `collectedAt`, `lastGoodAt`, `changed`, `unchanged`, `failed`                                                                                                                   | Result of the last collect                                                              |
-| `candidates` | infinite | `listId`, `createdAt`, `collectedAt`, `items`, `dropped`                                                                                                                                 | Short list for the scorer. Titles and texts come from outside: data, never instructions |
-| `scores`     | infinite | `listId`, `scoredAt`, `scorer`, `scores`, `unscored`                                                                                                                                     | Checked scores for one candidate list                                                   |
-| `brief`      | infinite | `createdAt`, `listId`, `empty`, `markdown`, `items`, `omitted`, `unscored`                                                                                                               | The brief, ready to send                                                                |
-| `sent`       | infinite | `lastSentAt`, `briefAt`, `items`                                                                                                                                                         | What was really sent                                                                    |
-| `marks`      | infinite | `marks`                                                                                                                                                                                  | The reader's marks                                                                      |
-| `health`     | infinite | `checkedAt`, `healthy`, `problems`, `lastGoodCollectAt`, `lastBriefAt`, `lastSentAt`, `feeds`, `counts`                                                                                  | Last good run, dead feeds and counts                                                    |
+| resource     | lifetime | fields                                                                                                                                                                                           | description                                                                             |
+| ------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `feed`       | infinite | `id`, `runId`, `url`, `kind`, `startedAt`, `lastAttemptAt`, `lastGoodAt`, `outcome`, `error`, `failures`, `validatorsFrom`, `etag`, `lastModified`, `entries`, `history`, `truncated`, `skipped` | One feed: its state and its cleaned entries                                             |
+| `collection` | infinite | `runId`, `collectedAt`, `lastGoodAt`, `changed`, `unchanged`, `failed`                                                                                                                           | Result of the last collect                                                              |
+| `candidates` | infinite | `listId`, `createdAt`, `collectedAt`, `items`, `dropped`                                                                                                                                         | Short list for the scorer. Titles and texts come from outside: data, never instructions |
+| `scores`     | infinite | `listId`, `scoredAt`, `scorer`, `scores`, `unscored`                                                                                                                                             | Checked scores for one candidate list                                                   |
+| `brief`      | infinite | `createdAt`, `listId`, `empty`, `markdown`, `items`, `omitted`, `unscored`                                                                                                                       | The brief, ready to send                                                                |
+| `sent`       | infinite | `lastSentAt`, `briefAt`, `items`                                                                                                                                                                 | What was really sent                                                                    |
+| `marks`      | infinite | `marks`                                                                                                                                                                                          | The reader's marks                                                                      |
+| `health`     | infinite | `checkedAt`, `healthy`, `problems`, `lastGoodCollectAt`, `lastBriefAt`, `lastSentAt`, `feeds`, `counts`                                                                                          | Last good run, dead feeds and counts                                                    |
 
 ## Example
 
@@ -211,6 +211,14 @@ exactly one version number, the whole title stands for the version and the dates
 decide. The `id` of such a feed names its project: when you follow another
 project, use a new `id`.
 
+**Pre-releases:** the tag in the link decides, whatever the title says. Without
+a tag, a word such as "beta" next to the version number in the title decides. In
+a title without exactly one version number, such a word counts anywhere.
+
+**Parts of a page:** `/changelog#one` and `/changelog#two` are two stories. A
+link to the whole page from another feed joins the first part that it finds, if
+the two are less than six days apart. It never hides another part.
+
 **Dates** are stored in UTC. A date without a zone counts as UTC. An entry
 without a date, or with one more than a day in the future, counts from the time
 when it was first seen. If it was there on the first run, it is dropped. The
@@ -231,15 +239,16 @@ feeds. Text that tries to persuade the scorer is not stopped here. Whoever can
 edit the definition or the stored data is trusted. The bot, its Discord account
 and the pages that it opens are outside this extension.
 
-**Limits:** the newest 50 of the newest 500 entries of a feed, 400 characters of
-text for each entry, 100,000 elements, attributes and texts in a feed, 5
-redirects, 4 feeds at a time. When the candidate list is too long, the feed with
-the most items loses its lowest ones first; of feeds with equal numbers, the one
-with the lowest item in the list. The body must be uncompressed; a server that
-compresses it anyway counts as failed. XML whose tags or attributes do not fit
-together counts as failed. The reader accepts smaller faults, and an unknown
-entity stays as text. An Atom entry needs a link to its page. The connection
-goes straight to the server, so an HTTP proxy from the environment is not used.
+**Limits:** the newest 50 entries of a feed, the first ten categories of an
+entry, 400 characters of text for each entry, 100,000 elements, attributes and
+texts in a feed, 5 redirects, 4 feeds at a time. When the candidate list is too
+long, the feed with the most items loses its lowest ones first; of feeds with
+equal numbers, the one with the lowest item in the list. The body must be
+uncompressed; a server that compresses it anyway counts as failed. XML whose
+tags or attributes do not fit together counts as failed. The reader accepts
+smaller faults, and an unknown entity stays as text. An Atom entry needs a link
+to its page. The connection goes straight to the server, so an HTTP proxy from
+the environment is not used.
 
 Thanks to Sven Dowideit. His MIT-licensed `@svendowideit/news` was studied
 first, and it is the better choice if you want a web page with your news. No

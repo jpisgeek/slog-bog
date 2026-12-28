@@ -26,6 +26,7 @@ import {
   Dropped,
   FeedRecord,
   type FeedRecordType,
+  isRecordOf,
   linkKey,
   Mark,
   type MarkType,
@@ -168,13 +169,14 @@ async function collectOne(
   signal?: AbortSignal,
 ): Promise<FeedRecordType> {
   const { now } = run;
-  // A new address is a new feed.
-  const before = stored?.url === feed.url ? stored : null;
+  // A new address or another kind is a new feed.
+  const before = isRecordOf(stored, feed) ? stored : null;
   const time = now.toISOString();
   const base = {
     id: feed.id,
     runId: run.id,
     url: feed.url,
+    kind: feed.kind,
     startedAt: before?.startedAt ?? null,
     lastAttemptAt: time,
     lastGoodAt: time,
@@ -681,7 +683,7 @@ export const model = {
         let unfinished = false;
         for (const feed of settings.feeds) {
           const stored = await load(context, `feed-${feed.id}`, FeedRecord);
-          const record = stored?.url === feed.url ? stored : null;
+          const record = isRecordOf(stored, feed) ? stored : null;
           unfinished ||= record !== null && record.runId !== collection?.runId;
           const ok = record !== null && record.outcome !== "failed";
           if (!ok) {
