@@ -1,0 +1,104 @@
+package: "@jpisgeek/signal-brief"
+purpose: >-
+  A short news brief from RSS and Atom feeds, for a bot that does the scoring.
+  This extension does the fixed work: fetch, clean, remove repeats, check the
+  scores, write the brief and remember what was sent. It calls no AI model,
+  posts nothing, needs no key and has no schedule.
+example: |
+  globalArguments:
+    feeds:
+      - id: example-blog
+        name: Example Blog
+        url: https://blog.example.com/feed.xml
+      - id: example-tool
+        name: Example Tool
+        kind: releases
+        url: https://github.com/example/tool/releases.atom
+        topics: [gardening]
+      - id: example-links
+        name: Example Links
+        kind: links
+        url: https://links.example.com/rss
+    topics:
+      - id: gardening
+        level: top
+        words: [garden, greenhouse, compost]
+      - id: astronomy
+        level: some
+        words: [telescope]
+    blockedWords: [horoscope]
+    maxAgeDays: 3
+caveats: |
+  **One round:**
+
+  1. `collect` fetches the feeds.
+  2. `candidates` writes the short list, in the resource `candidates`.
+  3. Your bot reads the list and scores it.
+  4. `score` checks and stores the scores. Give them in a file:
+     `swamp model method run <name> score --input-file scores.yaml`.
+  5. `brief` writes the message, in the resource `brief`, field `markdown`.
+  6. Your bot sends the message. Turn off mentions when you send it.
+  7. `sent` records the IDs that really went out. Use `ids: []` for a brief
+     without items, so that `status` knows that a message went out.
+
+  `mark` takes the reader's opinion of a sent item. `status` shows what is
+  late or dead. It reports problems in the data and does not fail.
+
+  **Scores:** any model or router can be the scorer if it gives this format:
+
+  ```yaml
+  scorer: name-of-the-model
+  scores:
+    - id: 0123456789ab
+      score: 4
+      reason: One sentence that says why it matters to the reader.
+      action: test # test, watch or ignore
+      read: full # full, snippet or blocked
+  ```
+
+  One unknown ID, repeated ID or wrong value refuses the whole call. `brief`
+  gives the "nothing today" line only when every candidate has a score.
+
+  **Repeats:** a story is one link without its tracking parts, or one title in
+  two feeds within six days. A release is one project and version. A sent
+  story does not come back. A sent project comes back only with a newer version.
+  Two versions of one project can both be candidates; a brief takes one.
+
+  **Dates** are stored in UTC. A date without a zone counts as UTC. An entry
+  without a date, or with one more than a day in the future, counts from the
+  time when it was first seen. If it was there on the first run, it is dropped.
+  GitHub release feeds give the time of the last edit, so the first time that
+  was seen is kept.
+
+  **Marks** move the item's topics by 0.25 (at most 1 point) and its own feed
+  or project by 0.1 (at most 0.5). A GitHub, GitLab or Codeberg project counts
+  alone. A feed of the kind `links`, such as Hacker News, never gets a mark
+  itself.
+
+  **Threat model.** One person runs this for one bot and chooses the feeds. The
+  feeds, the servers behind them and their redirects are hostile. They must not
+  reach a private address, plant a Swamp expression, put a live link or a
+  mention in the brief (except the one link of each item), or stop the run of the other feeds. Text that tries to
+  persuade the scorer is not stopped here. Whoever can edit the definition or
+  the stored data is trusted. The bot, its Discord account and the pages that it
+  opens are outside this extension.
+
+  **Limits:** the newest 50 entries of a feed, 400 characters of text for each
+  entry, 5 redirects, 4 feeds at a time. The body must be uncompressed; a
+  server that compresses it anyway counts as failed. XML with a structural error
+  counts as failed. The connection goes straight to the server, so an HTTP proxy
+  from the environment is not used.
+
+  Thanks to Sven Dowideit. His MIT-licensed `@svendowideit/news` was studied
+  first, and it is the better choice if you want a web page with your news. No
+  code of it is used here.
+security: >-
+  Feed text is outside data. Before it is stored, HTML, control characters and
+  invisible characters are removed, the length is cut, and Swamp expression
+  marks are split, so a feed cannot plant a vault reference. The text can still
+  try to persuade a model: give the scorer no tools and no secrets, and treat
+  titles and texts as data. Only http and https are used. Every address of a
+  host must be public, also after each redirect, and the connection uses the
+  checked address. In the brief, formatting, links and mentions from outside are
+  disabled. No subprocess, environment or vault access. Errors are fixed codes,
+  never text from a server.

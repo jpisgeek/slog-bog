@@ -1,0 +1,29 @@
+manifestVersion: 1
+name: "@jpisgeek/signal-brief"
+version: 2026.12.28.1
+description: >
+  A short news brief from RSS and Atom feeds, for a bot that does the scoring.
+  Fetches only what changed, removes repeats, old entries, blocked words and
+  pre-releases, checks the bot's scores against a fixed format, writes at most
+  five items as one Discord message, and remembers what was sent. It calls no
+  AI model, posts nothing, needs no key and has no schedule. Feed text is
+  treated as hostile, and private network addresses are refused.
+repository: https://github.com/jpisgeek/slog-bog/tree/signal-brief-2026.12.28.1/signal-brief
+license: MIT
+paths:
+  base: manifest
+models:
+  - signal_brief.ts
+additionalFiles:
+  - README.md
+  - LICENSE
+platforms:
+  - darwin-aarch64
+  - linux-x86_64
+  - linux-aarch64
+labels:
+  - news
+  - rss
+  - atom
+  - discord
+dependencies: []
