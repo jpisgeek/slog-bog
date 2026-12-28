@@ -21,6 +21,7 @@ cat > "$work/bin/swamp" <<'STUB'
 # Stub swamp. Emulates the push dry run's review warnings from the report file.
 set -euo pipefail
 echo "$*" >> "$STUB_STATE/swamp.log"
+[ "${STUB_EARLY_EXIT:-}" != 4 ] || exit 4
 # "swamp app build" (run in the app folder): restore the committed dist/.
 [ "$1 $2" = "app build" ] && { git checkout -q HEAD -- dist; exit 0; }
 # "swamp extension info": the registry lookup, as the real command answers it.
@@ -69,7 +70,46 @@ if [ "$1 $2" = "extension pull" ]; then
   exit 0
 fi
 [ "$1 $2" = "extension push" ] || exit 0
-case " $* " in *" --dry-run "*) ;; *) echo "$*" > "$STUB_STATE/push.args"; exit 0 ;; esac
+case " $* " in
+  *" --dry-run "*) ;;
+  *" --yes "*|*" --json "*) exit 9 ;;
+  *)
+    echo "$*" >> "$STUB_STATE/push.args"
+    [ -t 0 ] || exit 0
+    ref=@t/pubtest@2026.1.1.1
+    channel="$5"
+    log() { printf '2026-01-01T00:00:00.000Z [%s] extension·push: %s\n' "$1" "$2"; }
+    ask() { printf '%s [y/N] ' "$1"; read -r answer && [ "$answer" = y ] || exit 9; }
+    log INF "Extension: \"$ref\""
+    case "${STUB_SCREEN:-}" in
+      issue|extra|reword|duplicate)
+        log WRN "Extension review warnings:"
+        row='  ["medium"] "Adversarial review" — "reviews/pubtest/swamp-extension-review/_t_pubtest-STUBHASH.json": "error-handling: x.ts:1 a low item"'
+        [ "$STUB_SCREEN" != reword ] || row="$row changed"
+        log WRN "$row"
+        [ "$STUB_SCREEN" != duplicate ] || log WRN "$row"
+        ask "Continue with push despite warnings?" ;;
+      bump) ask "Bump to 2026.1.1.2 and publish it to 'beta'?" ;;
+      drift)
+        log WRN "Version drift warnings (non-blocking):"
+        log WRN "  unable to check for version drift — no previously published version found in the registry (this is expected on first publish)" ;;
+      license) log WRN "License missing" ;;
+      wrong) channel=rc ;;
+    esac
+    echo "  y = publish $ref to $channel now"
+    echo "  N = exit; nothing is pushed"
+    case "${STUB_SCREEN:-}" in
+      question) channel=rc ;;
+      edit) echo "// changed" >> pubtest/pubtest.ts ;;
+    esac
+    ask "Push $ref to registry (channel: $channel)?"
+    echo yes >> "$STUB_STATE/upload"
+    [ "${STUB_SCREEN:-}" != die ] || exit 1
+    [ "${STUB_SCREEN:-}" != silent ] || exit 0
+    log INF "Pushed \"$ref\""
+    log INF "Channel: \"$channel\""
+    exit 0 ;;
+esac
 n=$(( $(cat "$STUB_STATE/dry.count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_STATE/dry.count"
 [ "${STUB_EDIT_ON_DRY:-}" = "$n" ] && echo "// changed" >> pubtest/pubtest.ts
 exec python3 - "$n" <<'PY'
@@ -88,7 +128,14 @@ else:
     for d in json.load(open(path))["dimensions"]:
         if d["verdict"] == "issue":
             review.append({"ruleId": "adversarial-review-dimension-issue", "file": path, "message": d["id"] + ": " + d["note"]})
-r = {"status": "dry_run", "warnings": {"review": review} if review else {},
+if env("STUB_CHANGE") == "removed":
+    review.clear()
+elif env("STUB_CHANGE") == "reword":
+    review[0]["message"] += " changed"
+elif env("STUB_CHANGE") == "duplicate":
+    review *= 2
+r = {"status": "dry_run", "name": "@t/" + ext, "version": "2026.1.1.1",
+     "contentHash": "STUBHASH", "warnings": {"review": review} if review else {},
      "registryChecks": [{"name": "authentication", "status": "passed"}],
      "unresolvedWarnings": [{"ruleId": w["ruleId"], "file": w["file"]} for w in review]}
 if env("STUB_DRY_ON", n) == n:
@@ -352,6 +399,119 @@ has() { printf '%s\n' "$out" | grep -q -F -- "$1"; }
 pushed() { [ -f "$STUB_STATE/push.args" ]; }
 report() { ls "$case_dir"/reviews/pubtest/swamp-extension-review/*.json >/dev/null 2>&1; }
 verdict_file() { ls "$case_dir"/reviews/pubtest/*.md 2>/dev/null | head -1; }
+
+# --- approval files ----------------------------------------------------------
+new_case
+run_publish "" --prepare facts --channel beta
+facts="$case_dir/facts"
+check "prepare writes facts without pushing" eval '[ $rc = 0 ] && [ -s "$facts" ] && [ "$(dry_runs)" = 2 ] && ! pushed'
+digest_of() { shasum -a 256 "$1" | cut -d " " -f1; }
+digest="$(digest_of "$facts")"
+run_publish "" --prepare facts
+check "prepare never replaces a file" eval '[ $rc != 0 ] && [ "$(digest_of "$facts")" = "$digest" ] && ! pushed'
+approve() { run_publish "" --approved facts --approved-sha256 "$digest" "$@"; }
+approve
+check "approved pushes once on approved channel" eval '[ $rc = 0 ] && [ "$(wc -l < "$STUB_STATE/push.args")" -eq 1 ] && grep -q -- "--channel beta" "$STUB_STATE/push.args" && [ "$(codex_calls)" = 1 ]'
+rm -f "$STUB_STATE/push.args" "$STUB_STATE/upload"
+run_publish "" --approved facts --approved-sha256 "$(printf '%064d' 0)"
+check "wrong digest refuses" eval '[ $rc = 1 ] && ! pushed'
+approve --channel stable
+check "channel override refuses" eval '[ $rc = 2 ] && ! pushed'
+SLOG_BOG_PUBLISH_STOPPED=1 approve
+check "kill switch stops approval" eval '[ $rc = 1 ] && ! pushed'
+cp "$facts" "$facts.orig"
+for key in schema name package version channel contentHash registryState verdictSha256 reportSha256 files warnings extra missing; do
+  python3 - "$facts" "$key" <<'PY'
+import json, sys
+path, key = sys.argv[1:]
+facts = json.load(open(path + ".orig"))
+if key == "missing":
+    del facts["files"]
+else:
+    facts[key] = dict(schema=True, files=[], warnings=[dict(ruleId="x", message="x")],
+                      channel="rc").get(key, "changed")
+json.dump(facts, open(path, "w"))
+PY
+  digest="$(digest_of "$facts")"
+  approve --channel beta
+  check "changed approval field $key refuses" eval '[ $rc != 0 ] && [ $rc != 4 ] && ! pushed'
+done
+mv "$facts.orig" "$facts"
+digest="$(digest_of "$facts")"
+STUB_EARLY_EXIT=4 approve
+check "early tool failure cannot report uncertain upload" eval '[ $rc = 1 ] && ! pushed'
+STUB_INFO=live approve
+check "fresh registry state must match" eval '[ $rc != 0 ] && ! pushed'
+for screen in extra bump wrong license die; do
+  STUB_SCREEN="$screen" approve
+  if [ "$screen" = die ]; then
+    check "failure after consent is unclear" eval '[ $rc = 4 ] && [ -s "$STUB_STATE/upload" ]'
+  else
+    check "unexpected screen $screen refuses" eval '[ $rc = 3 ] && ! [ -e "$STUB_STATE/upload" ]'
+  fi
+done
+rm -f "$STUB_STATE/upload"
+STUB_SCREEN=silent approve
+check "zero without publication is unclear" eval '[ $rc = 4 ] && [ -s "$STUB_STATE/upload" ]'
+rm -f "$STUB_STATE/upload"
+STUB_SCREEN=question approve
+check "wrong final question alone refuses" eval '[ $rc = 3 ] && ! [ -e "$STUB_STATE/upload" ]'
+STUB_SCREEN=drift approve
+check "unexpected first publish drift refuses" eval '[ $rc = 3 ] && ! [ -e "$STUB_STATE/upload" ]'
+never='{"check":"version-drift","output":"no previously published version found","cause":"never-published"}'
+drift="{\"warnings\":{\"versionDrift\":[$never]}}"
+STUB_DRY_MERGE="$drift" approve
+check "missing screen drift refuses" eval '[ $rc = 3 ] && ! [ -e "$STUB_STATE/upload" ]'
+STUB_DRY_MERGE="$drift" STUB_SCREEN=drift approve
+check "first publish drift is allowed for missing package" eval '[ $rc = 0 ]'
+rm -f "$(verdict_file)"
+approve
+check "missing verdict never calls the model" eval '[ $rc != 0 ] && [ "$(codex_calls)" = 1 ]'
+
+new_case
+run_publish "" --prepare facts
+digest="$(digest_of "$case_dir/facts")"
+STUB_EDIT_ON_DRY=4 approve
+check "edit during approved dry run 2 stops before push" eval '[ $rc = 1 ] && ! pushed && has "content hash changed"'
+
+new_case
+export STUB_INFO=live
+run_publish "" --prepare facts
+digest="$(digest_of "$case_dir/facts")"
+STUB_SCREEN=drift approve
+check "live state forbids drift" eval '[ $rc = 3 ] && has "unexpected warning for registry state" && ! [ -e "$STUB_STATE/upload" ]'
+STUB_SCREEN=edit approve
+check "edit before final prompt refuses consent" eval '[ $rc = 3 ] && has "content changed before consent" && ! [ -e "$STUB_STATE/upload" ]'
+
+new_case
+run_publish "" --prepare facts
+digest="$(digest_of "$case_dir/facts")"
+reports="$case_dir/reviews/pubtest/swamp-extension-review"
+cp "$reports/_t_pubtest-STUBHASH.json" "$reports/second.json"
+approve
+check "two reports for one version refuse" eval '[ $rc = 1 ] && has "need exactly one report" && ! pushed'
+
+new_case
+run_publish JP-GO --channel ""
+check "empty channel means stable" eval '[ $rc = 0 ] && pushed && has "channel   : stable"'
+
+new_case
+export STUB_REPORT=issue
+run_publish "" --prepare facts
+check "prepare preserves review issues" eval '[ $rc = 0 ] && ! pushed'
+digest="$(digest_of "$case_dir/facts")"
+for change in removed reword duplicate; do
+  STUB_CHANGE="$change" approve
+  check "dry run warning $change refuses" eval '[ $rc != 0 ] && [ $rc != 4 ] && ! pushed'
+done
+for screen in removed reword duplicate issue; do
+  STUB_SCREEN="$screen" approve
+  if [ "$screen" = issue ]; then
+    check "exact warning accepted" eval '[ $rc = 0 ] && [ -s "$STUB_STATE/upload" ]'
+  else
+    check "warning $screen refuses" eval '[ $rc = 3 ] && ! [ -e "$STUB_STATE/upload" ]'
+  fi
+done
 
 # --- cases -------------------------------------------------------------------
 new_case

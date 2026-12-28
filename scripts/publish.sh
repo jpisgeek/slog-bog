@@ -5,6 +5,9 @@
 # Usage:
 #   scripts/publish.sh <name> [--review-only] [--skip-review] [--channel beta|rc]
 #
+#   scripts/publish.sh <name> --prepare <facts.json> [--channel stable|beta|rc]
+#   scripts/publish.sh <name> --approved <facts.json> --approved-sha256 <digest>
+#
 #   <name>          extension directory at the repo root (holds manifest.yaml)
 #   --review-only   run gates 1–6 (through the security review) and stop
 #   --skip-review   reuse an existing PASS verdict for the current hash; do
@@ -84,17 +87,58 @@ fi
 name="${1:-}"; shift || true
 [ -n "$name" ] || { sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2; }
 review_only=0; skip_review=0; channel=""; allow_untested=0
+prepare=""; approved=""; digest=""; factory=0
+# Reserve status 4 for an uncertain upload, even when an earlier tool exits 4.
+cleanup() {
+  local rc=$?
+  if [ "$#" = 2 ]; then rm -rf "$1" "$2" || true; fi
+  if [ -n "$approved" ] && [ "$rc" = 4 ]; then exit 1; fi
+  exit "$rc"
+}
+refuse() {
+  echo "REFUSING: $2" >&2
+  exit "$1"
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     --review-only) review_only=1 ;;
     --skip-review) skip_review=1 ;;
     --allow-untested) allow_untested=1 ;;
-    --channel) channel="${2:-}"; shift ;;
+    --channel)
+      [ "$#" -ge 2 ] || refuse 2 "missing channel"
+      channel="${2:-stable}"
+      shift ;;
+    --prepare|--approved|--approved-sha256)
+      [ -n "${2:-}" ] || refuse 2 "missing value for $1"
+      case "$1" in
+        --prepare) [ -z "$prepare" ] || refuse 2 "duplicate --prepare"; prepare="$2" ;;
+        --approved) [ -z "$approved" ] || refuse 2 "duplicate --approved"; approved="$2" ;;
+        --approved-sha256) [ -z "$digest" ] || refuse 2 "duplicate --approved-sha256"; digest="$2" ;;
+      esac
+      shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
 
+if [ -n "$approved$digest$prepare" ]; then
+  factory=1
+  [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || refuse 2 "invalid extension name"
+  [ "$review_only$allow_untested" = 00 ] || refuse 2 "review-only and allow-untested cannot be used with approval files"
+  if [ -n "$approved$digest" ]; then
+    [ -n "$approved" ] && [ -n "$digest" ] && [ -z "$prepare" ] || refuse 2 "use --approved with --approved-sha256 and without --prepare"
+    trap cleanup EXIT
+    skip_review=1
+    snapshot="$(python3 scripts/push-approved.py read "$approved" "$digest")"
+    selected="${snapshot%% *}"
+    [ -z "$channel" ] || [ "$channel" = "$selected" ] || refuse 2 "channel differs from approval"
+    channel="$selected"
+  else
+    [ ! -e "$prepare" ] && [ ! -L "$prepare" ] || refuse 2 "prepare output already exists"
+    channel="${channel:-stable}"
+  fi
+  case "$channel" in stable|beta|rc) ;; *) refuse 2 "invalid channel" ;; esac
+fi
 manifest="$name/manifest.yaml"
 [ -f "$manifest" ] || { echo "no manifest at $manifest" >&2; exit 2; }
 model="${REVIEW_MODEL:-gpt-6-sol}"
@@ -210,7 +254,7 @@ fi
 # copy, so the reviewer gets exactly the bytes gitleaks scanned.
 command -v gitleaks >/dev/null || { echo "gitleaks not found" >&2; exit 1; }
 leakdir="$(mktemp -d)"; livedir="$(mktemp -d)"
-trap 'rm -rf "$leakdir" "$livedir"' EXIT
+trap 'cleanup "$leakdir" "$livedir"' EXIT
 for f in ${inventory[@]+"${inventory[@]}"} "${published[@]}"; do
   mkdir -p "$leakdir/$(dirname "$f")"; cp "$f" "$leakdir/$f"
 done
@@ -564,6 +608,18 @@ fi
 
 step "7/8 swamp extension push --dry-run (run 2, after the review)"
 dry_run adversarial-review-dimension-issue
+
+if [ "$factory" = 1 ]; then
+  [ "$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" = "$hash" ] || refuse 1 "content hash changed after dry run 2"
+  grep -Eq '^verdict:[[:space:]]*PASS[[:space:]]*$' "$verdict" || refuse 1 "missing PASS after dry run 2"
+  rule_holds "$verdict" || exit 1
+  [ "${SLOG_BOG_PUBLISH_STOPPED:-}" != 1 ] || refuse 1 "publishing stopped"
+  result=0
+  python3 scripts/push-approved.py finish "$prepare" "$name" "$pkg" "$version" "$channel" "$hash" \
+    "$no_version" "${published[@]}" <<< "$dry_result" 3<<< "${snapshot:-}" || result=$?
+  trap 'rm -rf "$leakdir" "$livedir" || true' EXIT
+  exit "$result"
+fi
 
 step "8/8 operator approval"
 case "$no_version" in
