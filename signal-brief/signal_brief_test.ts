@@ -2638,6 +2638,49 @@ Deno.test("scores and the limit have two decimals", async () => {
   );
 });
 
+Deno.test("a stored score in an old format counts as no score", async () => {
+  const { context, store, read } = memory(SETTINGS);
+  const feeds = {
+    b: rss(
+      rssItem("One", "https://x.example/1"),
+      rssItem("Two", "https://x.example/2"),
+    ),
+  };
+  const [one, two] = await listOf(context, read, feeds);
+  const give = (...scores: ReturnType<typeof score>[]) =>
+    model.methods.score.execute({
+      listId: read("candidates").listId,
+      scorer: "m",
+      scores,
+    }, context);
+  const age = () =>
+    store.set("scores", {
+      ...read("scores"),
+      // deno-lint-ignore no-explicit-any
+      scores: read("scores").scores.map((s: any) =>
+        s.id === one.id ? { ...s, score: 4.125 } : s
+      ),
+    });
+  const picked = async () => {
+    await run("brief", context);
+    // deno-lint-ignore no-explicit-any
+    return read("brief").items.map((i: any) => i.title);
+  };
+  await give(score(one.id));
+  age();
+  await assertRejects(() => run("brief", context), Error, "no scores yet");
+  await give(score(two.id));
+  assertEquals(read("scores").unscored, 1);
+  assertEquals(await picked(), ["Two"]);
+  await give(score(one.id, 5));
+  assertEquals(await picked(), ["One", "Two"]);
+  // The same for the scores of an older list.
+  age();
+  const next = await listOf(context, read, feeds);
+  await give(...next.map((i) => score(i.id)));
+  assertEquals((await picked()).length, 2);
+});
+
 Deno.test("a score just under the limit does not get into the brief", async () => {
   const { context, read } = memory(SETTINGS);
   const [item] = await listOf(context, read, {

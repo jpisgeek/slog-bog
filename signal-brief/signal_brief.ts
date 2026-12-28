@@ -159,6 +159,24 @@ async function load<T extends z.ZodType>(
   return data ? schema.parse(data) : null;
 }
 
+/**
+ * The stored scores for this list. One that does not fit the format of today
+ * counts as no score, so it blocks nothing and can be given again.
+ */
+async function scoresFor(
+  context: Context,
+  listId: string,
+): Promise<ScoreType[]> {
+  const stored = await load(
+    context,
+    "scores",
+    Scores.extend({ scores: z.array(z.unknown()) }),
+  );
+  return stored?.listId === listId
+    ? stored.scores.flatMap((s) => Score.safeParse(s).data ?? [])
+    : [];
+}
+
 /** Fetches one feed and gives its new record. It never throws for a feed. */
 async function collectOne(
   feed: SettingsType["feeds"][number],
@@ -499,12 +517,8 @@ export const model = {
         if (new Set(ids).size !== ids.length) {
           throw new Error("An ID is there twice, nothing stored");
         }
-        const before = await load(context, "scores", Scores);
-        const merged = new Map(
-          before?.listId === list.listId
-            ? before.scores.map((s) => [s.id, s])
-            : [],
-        );
+        const before = await scoresFor(context, list.listId);
+        const merged = new Map(before.map((s) => [s.id, s]));
         for (const score of args.scores) {
           merged.set(score.id, {
             ...score,
@@ -528,8 +542,7 @@ export const model = {
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, context: Context) => {
         const list = await needCandidates(context);
-        const scores = await load(context, "scores", Scores);
-        const current = scores?.listId === list.listId ? scores.scores : [];
+        const current = await scoresFor(context, list.listId);
         if (list.items.length > 0 && current.length === 0) {
           throw new Error("The candidates have no scores yet. Run score.");
         }
