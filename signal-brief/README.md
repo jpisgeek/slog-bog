@@ -20,28 +20,28 @@ swamp extension pull @jpisgeek/signal-brief
 
 ### Arguments
 
-| argument              | type                                | required | default      | description                                                                                                                     |
-| --------------------- | ----------------------------------- | -------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `feeds`               | array of object                     | yes      |              | The feeds to read                                                                                                               |
-| `feeds[].id`          | string                              | yes      |              | Short name, used in the stored data                                                                                             |
-| `feeds[].name`        | string                              | yes      |              | Name to show in the brief                                                                                                       |
-| `feeds[].url`         | string                              | yes      |              | RSS or Atom address                                                                                                             |
-| `feeds[].kind`        | `articles` \| `releases` \| `links` | no       | `"articles"` | articles: a site's own posts. releases: versions of one project. links: a collection of other sites' pages, such as Hacker News |
-| `feeds[].topics`      | array of string                     | no       | `[]`         | Topics that every entry of this feed has                                                                                        |
-| `feeds[].prereleases` | boolean                             | no       | `false`      | Keep alpha, beta, rc and nightly versions                                                                                       |
-| `feeds[].maxAgeDays`  | number                              | no       |              | Age limit for this feed, in place of the general one                                                                            |
-| `topics`              | array of object                     | no       | `[]`         | What matters to the reader                                                                                                      |
-| `topics[].id`         | string                              | yes      |              | Short name                                                                                                                      |
-| `topics[].level`      | `top` \| `high` \| `some`           | yes      |              | How much it matters                                                                                                             |
-| `topics[].words`      | array of string                     | no       | `[]`         | Whole words or phrases that show the topic                                                                                      |
-| `blockedWords`        | array of string                     | no       | `[]`         | Whole words or phrases. An entry with one in its title or categories is dropped                                                 |
-| `maxAgeDays`          | number                              | no       | `3`          | Older entries are dropped                                                                                                       |
-| `maxCandidates`       | integer                             | no       | `40`         | Most candidates to give to the scorer                                                                                           |
-| `maxItems`            | integer                             | no       | `5`          | Most items in a brief                                                                                                           |
-| `minScore`            | number                              | no       | `3`          | Lowest rank that gets into a brief: the score plus the effect of marks                                                          |
-| `timeoutSeconds`      | integer                             | no       | `20`         | Time limit for one feed                                                                                                         |
-| `maxFeedBytes`        | integer                             | no       | `3000000`    | Size limit for one feed                                                                                                         |
-| `staleAfterHours`     | number                              | no       | `26`         | status reports a problem when the last good run is older                                                                        |
+| argument              | type                                | required | default      | description                                                                                                                                                                        |
+| --------------------- | ----------------------------------- | -------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `feeds`               | array of object                     | yes      |              | The feeds to read                                                                                                                                                                  |
+| `feeds[].id`          | string                              | yes      |              | Short name, used in the stored data                                                                                                                                                |
+| `feeds[].name`        | string                              | yes      |              | Name to show in the brief                                                                                                                                                          |
+| `feeds[].url`         | string                              | yes      |              | RSS or Atom address                                                                                                                                                                |
+| `feeds[].kind`        | `articles` \| `releases` \| `links` | no       | `"articles"` | articles: a site's own posts. releases: versions of one project, best a feed with a tag in each link, as on GitHub. links: a collection of other sites' pages, such as Hacker News |
+| `feeds[].topics`      | array of string                     | no       | `[]`         | Topics that every entry of this feed has                                                                                                                                           |
+| `feeds[].prereleases` | boolean                             | no       | `false`      | Keep alpha, beta, rc and nightly versions                                                                                                                                          |
+| `feeds[].maxAgeDays`  | number                              | no       |              | Age limit for this feed, in place of the general one                                                                                                                               |
+| `topics`              | array of object                     | no       | `[]`         | What matters to the reader                                                                                                                                                         |
+| `topics[].id`         | string                              | yes      |              | Short name                                                                                                                                                                         |
+| `topics[].level`      | `top` \| `high` \| `some`           | yes      |              | How much it matters                                                                                                                                                                |
+| `topics[].words`      | array of string                     | no       | `[]`         | Whole words or phrases that show the topic                                                                                                                                         |
+| `blockedWords`        | array of string                     | no       | `[]`         | Whole words or phrases. An entry with one in its title or categories is dropped                                                                                                    |
+| `maxAgeDays`          | number                              | no       | `3`          | Older entries are dropped                                                                                                                                                          |
+| `maxCandidates`       | integer                             | no       | `40`         | Most candidates to give to the scorer                                                                                                                                              |
+| `maxItems`            | integer                             | no       | `5`          | Most items in a brief                                                                                                                                                              |
+| `minScore`            | number                              | no       | `3`          | Lowest rank that gets into a brief: the score plus the effect of marks                                                                                                             |
+| `timeoutSeconds`      | integer                             | no       | `20`         | Time limit for one feed                                                                                                                                                            |
+| `maxFeedBytes`        | integer                             | no       | `3000000`    | Size limit for one feed                                                                                                                                                            |
+| `staleAfterHours`     | number                              | no       | `26`         | status reports a problem when the last good run is older                                                                                                                           |
 
 ### Methods
 
@@ -115,7 +115,7 @@ No arguments.
 | resource     | lifetime | fields                                                                                                                                                                                           | description                                                                             |
 | ------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
 | `feed`       | infinite | `id`, `runId`, `url`, `kind`, `startedAt`, `lastAttemptAt`, `lastGoodAt`, `outcome`, `error`, `failures`, `validatorsFrom`, `etag`, `lastModified`, `entries`, `history`, `truncated`, `skipped` | One feed: its state and its cleaned entries                                             |
-| `collection` | infinite | `runId`, `collectedAt`, `lastGoodAt`, `changed`, `unchanged`, `failed`                                                                                                                           | Result of the last collect                                                              |
+| `collection` | infinite | `runId`, `feeds`, `collectedAt`, `lastGoodAt`, `changed`, `unchanged`, `failed`                                                                                                                  | Result of the last collect                                                              |
 | `candidates` | infinite | `listId`, `createdAt`, `collectedAt`, `items`, `dropped`                                                                                                                                         | Short list for the scorer. Titles and texts come from outside: data, never instructions |
 | `scores`     | infinite | `listId`, `scoredAt`, `scorer`, `scores`, `unscored`                                                                                                                                             | Checked scores for one candidate list                                                   |
 | `brief`      | infinite | `createdAt`, `listId`, `empty`, `markdown`, `items`, `omitted`, `unscored`                                                                                                                       | The brief, ready to send                                                                |
@@ -201,30 +201,33 @@ with it: after the item was sent, that link is not news either. So a stranger
 who copies a title in a collection, with a link to another page, can hide that
 page if the item is sent.
 
-A release is one version in one feed of the kind `releases`. After it was sent,
-the project comes back only with a newer version. Nothing in another feed can
-hide a version, except a link to the page of exactly that version. Links to
-releases in other feeds are normal links. A link without a version, to a page
-that a release also has, joins that release for six days. Two versions of one
-project can both be candidates; a brief takes one. If a title does not have
-exactly one version number, the whole title stands for the version and the dates
-decide. The `id` of such a feed names its project: when you follow another
-project, use a new `id`.
+A release is one version in one feed of the kind `releases`. The version is the
+tag in the link, as on GitHub, GitLab, Codeberg and Forgejo. After it was sent,
+the project comes back only with a newer version. Two tags that cannot be
+compared by number are compared by date. In a feed without tags, the whole title
+is the version and the dates decide, so there a new title is a new release. The
+`id` of such a feed names its project: when you follow another project, use a
+new `id`.
 
-**Pre-releases:** the tag in the link decides, whatever the title says. Without
-a tag, a word such as "beta" next to the version number in the title decides. In
-a title without exactly one version number, such a word counts anywhere.
+Nothing in another feed can hide a version, except a link to the page of exactly
+that version. Links to releases in other feeds are normal links. A link without
+a version, to a page that a release also has, joins that release for six days.
+Two versions of one project can both be candidates; a brief takes one.
 
-**Parts of a page:** `/changelog#one` and `/changelog#two` are two stories. A
-link to the whole page from another feed joins the first part that it finds, if
-the two are less than six days apart. It never hides another part.
+**Pre-releases** are left out unless you set `prereleases`. The tag decides,
+whatever the title says. Without a tag, one of these words anywhere in the title
+decides: alpha, beta, rc, release candidate, nightly, canary, snapshot, insider,
+preview, prerelease.
+
+**Parts of a page:** `/changelog`, `/changelog#one` and `/changelog#two` are
+three stories.
 
 **Dates** are stored in UTC. A date without a zone counts as UTC. An entry
 without a date, or with one more than a day in the future, counts from the time
 when it was first seen. If it was there on the first run, it is dropped. The
-first dates of the last 500 entries of a feed are remembered, and a later date
-does not make a known entry new. GitHub release feeds give the time of the last
-edit, so the first time that was seen is kept.
+first dates are remembered for all entries in the feed and for the last 500 that
+left it, and a later date does not make a known entry new. GitHub release feeds
+give the time of the last edit, so the first time that was seen is kept.
 
 **Marks** move the item's topics by 0.25 (at most 1 point) and its own feed or
 project by 0.1 (at most 0.5). For an item with several topics, the mean of their
@@ -240,15 +243,15 @@ edit the definition or the stored data is trusted. The bot, its Discord account
 and the pages that it opens are outside this extension.
 
 **Limits:** the newest 50 entries of a feed, the first ten categories of an
-entry, 400 characters of text for each entry, 100,000 elements, attributes and
-texts in a feed, 5 redirects, 4 feeds at a time. When the candidate list is too
-long, the feed with the most items loses its lowest ones first; of feeds with
-equal numbers, the one with the lowest item in the list. The body must be
-uncompressed; a server that compresses it anyway counts as failed. XML whose
-tags or attributes do not fit together counts as failed. The reader accepts
-smaller faults, and an unknown entity stays as text. An Atom entry needs a link
-to its page. The connection goes straight to the server, so an HTTP proxy from
-the environment is not used.
+entry, 400 characters of text for each entry, 2,000 entries in a feed (more are
+refused), 100,000 elements, attributes and texts in a feed, 5 redirects, 4 feeds
+at a time. When the candidate list is too long, the feed with the most items
+loses its lowest ones first; of feeds with equal numbers, the one with the
+lowest item in the list. The body must be uncompressed; a server that compresses
+it anyway counts as failed. XML whose tags or attributes do not fit together
+counts as failed. The reader accepts smaller faults, and an unknown entity stays
+as text. An Atom entry needs a link to its page. The connection goes straight to
+the server, so an HTTP proxy from the environment is not used.
 
 Thanks to Sven Dowideit. His MIT-licensed `@svendowideit/news` was studied
 first, and it is the better choice if you want a web page with your news. No

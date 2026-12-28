@@ -239,15 +239,21 @@ Deno.test("redirects are followed, but not for ever", async () => {
   await withServer((q, r) => {
     if (q.url === "/ok") r.end("done");
     else if (q.url === "/start") r.writeHead(301, { location: "/ok" }).end();
-    else r.writeHead(302, { location: "/loop" }).end();
+    else if (/^\/[1-9]$/.test(q.url ?? "")) {
+      const left = Number(q.url!.slice(1)) - 1;
+      r.writeHead(302, { location: left ? `/${left}` : "/ok" }).end();
+    } else r.writeHead(302, { location: "/loop" }).end();
   }, async (base, net) => {
     const answer = await fetchFeed(base + "/start", OPTIONS, net);
     assert(!answer.notModified);
     assertEquals(new TextDecoder().decode(answer.body), "done");
-    assertEquals(
-      await code(fetchFeed(base + "/loop", OPTIONS, net)),
-      "too_many_redirects",
-    );
+    assertFalse((await fetchFeed(base + "/5", OPTIONS, net)).notModified);
+    for (const path of ["/6", "/loop"]) {
+      assertEquals(
+        await code(fetchFeed(base + path, OPTIONS, net)),
+        "too_many_redirects",
+      );
+    }
   });
 });
 
@@ -442,10 +448,32 @@ Deno.test("the first usable link and date count", () => {
     `<rss><channel><item><title>r</title><link>ftp://f.example/r</link><guid>https://a.example/r</guid></item></channel></rss>`,
   );
   assertEquals(item.entries[0].link, "https://a.example/r");
+  const guid = parse(
+    `<rss><channel><item><title>r</title><guid>abc-123</guid></item></channel></rss>`,
+  );
+  assertEquals([guid.entries.length, guid.skipped], [0, 1]);
 });
 
-Deno.test("a feed in UTF-16 is read by its mark", () => {
+Deno.test("the first summary with text counts, and blocks keep words apart", () => {
+  const { entries } = parse(
+    `<rss xmlns:content="c"><channel><item><title>r</title><link>https://a.example/r</link>
+      <description>&lt;img src="a.png"&gt;</description>
+      <content:encoded>&lt;dt&gt;Fix&lt;/dt&gt;&lt;dd&gt;OpenSSH&lt;/dd&gt;&lt;section&gt;New&lt;/section&gt;</content:encoded>
+    </item></channel></rss>`,
+  );
+  assertEquals(entries[0].text, "Fix OpenSSH New");
+});
+
+Deno.test("a feed is read by the mark at its start", () => {
   const xml = rss(rssItem("Größe", "https://a.example/1"));
+  const marked = parseFeed(
+    bytes(`\ufeff${xml}`),
+    "text/xml; charset=iso-8859-1",
+    "https://feed.example.com/x",
+    LIMITS,
+    NOW,
+  );
+  assertEquals(marked.entries[0].title, "Größe");
   for (const little of [true, false]) {
     const view = new DataView(new ArrayBuffer(xml.length * 2 + 2));
     view.setUint16(0, 0xfeff, little);
@@ -501,6 +529,26 @@ Deno.test("a long feed is cut and says so; unusable links are counted", () => {
   );
   const cut = parse(rss(...many));
   assertEquals([cut.entries.length, cut.truncated], [50, true]);
+  const long = "x".repeat(600);
+  const wide = parse(
+    `<rss><channel><item><title>${long}</title><link>https://a.example/1</link><description>${long}</description>${
+      "<category>c</category>".repeat(12)
+    }</item><item><title>b</title><link>https://a.example/${long}</link></item></channel></rss>`,
+  );
+  const [entry] = wide.entries;
+  assertEquals(wide.skipped, 1);
+  assertEquals(
+    [entry.title.length, entry.text.length, entry.categories.length],
+    [200, 400, 10],
+  );
+  assertEquals(
+    assertThrows(
+      () =>
+        parse(rss(...Array(2001).fill(rssItem("a", "https://a.example/1")))),
+      ParseError,
+    ).code,
+    "too_complex",
+  );
   const full = parse(rss(...many.slice(0, 50), many[49]));
   assertEquals([full.entries.length, full.truncated], [50, false]);
   const bad = parse(rss(
@@ -571,7 +619,7 @@ Deno.test("four times the input does not take sixteen times the time", () => {
     ["entries", (n) =>
       rss(
         ...Array.from(
-          { length: n },
+          { length: n / 2 },
           (_, i) => rssItem(`T${i}`, `https://a.example/${i}`),
         ),
       )],
@@ -673,6 +721,18 @@ Deno.test("hostile text is made plain", () => {
 
 Deno.test("links are cleaned", () => {
   const base = "https://a.example/";
+  for (
+    const [part, kept] of [
+      ["#atom-everything", ""],
+      ["#rss", ""],
+      ["#utm_source=x", ""],
+      ["#:~:text=x", ""],
+      ["#csv:~:text=x", "#csv"],
+      ["#atomic-writes", "#atomic-writes"],
+      ["#rss-export", "#rss-export"],
+    ]
+  ) assertEquals(cleanLink(`/p${part}`, base), `https://a.example/p${kept}`);
+  assertEquals(cleanText("a\u{e0100}b\ufe01c\u2800d\u3164e", 10), "abcde");
   assertEquals(
     cleanLink("https://b.example/p?utm_source=x&id=1&ref=y#part", base),
     "https://b.example/p?id=1#part",
@@ -745,32 +805,44 @@ Deno.test("pre-releases and versions", () => {
   assertEquals(compareVersions("1.0-nightly-abc", "1.0-nightly-def"), null);
   assertEquals(compareVersions("Python 3.13 in Tool 2.5", "v3.12.1"), null);
   assertEquals(compareVersions("3.13/2.4", "3.12/2.5"), null);
+  // Nothing is read from a title: it is a version as a whole, or none.
   const version = (title: string, kind: "releases" | "links" = "releases") =>
     versionOf(kind, { link: "https://t.example/", title });
-  assertEquals(version("Tool v2.0."), "v2.0");
-  assertEquals(version("Tool v2.0-rc.1, today"), "v2.0-rc.1");
-  assertEquals(version("3.13/2.4"), "3.13/2.4");
-  assertEquals(version("Tool 2.4-Python3.13"), "Tool 2.4-Python3.13");
-  assertEquals(version("Tool v2.0.0-rc.1.2 is out"), "v2.0.0-rc.1.2");
-  assertEquals(version("Spring release"), "Spring release");
-  assertEquals(version("Tool2.0.1"), "2.0.1");
-  assertEquals(version("release_1.2.3"), "1.2.3");
-  assertEquals(version("go1.22.3 (released today)"), "1.22.3");
-  assertEquals(version("v2.0.0: a faster dev server"), "v2.0.0");
-  assertEquals(version("v2.1.0: pre-commit hooks"), "v2.1.0");
-  assertEquals(version("v2.1.0 pre-commit hooks"), "v2.1.0");
-  assertEquals(version("Tool v2.0 Beta 3"), "v2.0-beta.3");
-  assertEquals(version("Tool 2.0 (preview)"), "2.0-preview");
-  assertEquals(version("Tool 2.0 Release Candidate 1"), "2.0-rc.1");
-  assertEquals(version("Beta 2.0"), "2.0-beta");
-  assertFalse(isPrerelease(version("Our new dev server")!));
-  assert(isPrerelease(version("Nightly build of today")!));
+  assertEquals(version("Tool v2.0."), "Tool v2.0.");
+  assertEquals(version("Tool v2.0", "links"), null);
+  assertEquals(compareVersions("Tool v2.0", "Tool v1.0"), null);
+  for (
+    const title of [
+      "Tool 11.0 Preview 3 is now available",
+      "Tool nightly-2026.12.01",
+      "Tool beta-2.0",
+      "Tool release candidate 2",
+      "Tool 2.0rc1 is out",
+    ]
+  ) assert(isPrerelease(version(title)!), title);
+  for (
+    const title of [
+      "v2.1.0: pre-commit hooks",
+      "Our new dev server",
+      "Tool 2.0",
+    ]
+  ) assertFalse(isPrerelease(version(title)!), title);
+  for (const tag of ["v2.0.0-prerelease.1", "v2.0.0-release-candidate.1"]) {
+    assert(isPrerelease(tag), tag);
+    assertEquals(compareVersions(tag, "v2.0.0"), -1, tag);
+  }
   const linked = (link: string) =>
     versionOf("articles", { link, title: "Any 1.0" });
   assertEquals(
     linked("https://hospital.example/news/releases/beta-blockers"),
     null,
   );
+  for (const slash of ["/", "%2F"]) {
+    assertEquals(
+      linked(`https://codeberg.org/o/t/releases/tag/core${slash}v2.0.0-beta.1`),
+      "core/v2.0.0-beta.1",
+    );
+  }
   assertEquals(linked("https://gitlab.com/o/t/-/releases/v1.0"), "v1.0");
   assertEquals(linked("https://github.com/o/t/releases/latest"), null);
   assertEquals(version("Tool v2.0", "links"), null);
@@ -881,7 +953,11 @@ Deno.test("one full round, then a second one with nothing new", async () => {
       rssItem("No date at all", "https://n.example/1", null),
     ),
     b: rss(
-      rssItem("A long story about one thing", "https://blog.example/story"),
+      rssItem(
+        "A long story about one thing",
+        "https://blog.example/story",
+        ago(2.5).toUTCString(),
+      ),
     ),
     t: atom(
       release("o/tool", "v1.3.0-alpha.1", 1),
@@ -1140,7 +1216,7 @@ Deno.test("a new version behind the same link is a new entry", async () => {
   assertEquals(
     // deno-lint-ignore no-explicit-any
     read("candidates").items.map((i: any) => i.version),
-    ["v2.0"],
+    ["Tool v2.0"],
   );
 });
 
@@ -1223,32 +1299,18 @@ Deno.test("no feed can put a Swamp expression into the stored data", async () =>
   for (const [name, data] of store) check(data, name);
 });
 
-Deno.test("parts of one page are different stories", async () => {
+Deno.test("a page and its parts are different stories", async () => {
   const { context, read } = memory(SETTINGS);
-  const at = (part: string, hours = 2) =>
-    rssItem(
-      `Part ${part}`,
-      `https://x.example/log${part}`,
-      ago(hours).toUTCString(),
-    );
-  const items = await listOf(context, read, {
-    b: rss(at("#csv"), at("#dark", 3)),
-    l: rss(at("", 1)),
-  });
-  assertEquals(items.map((i) => [i.title, i.feeds.length]).sort(), [
-    ["Part #csv", 2],
-    ["Part #dark", 1],
-  ]);
-  // deno-lint-ignore no-explicit-any
-  await send(context, read, items.map((i: any) => i.id));
-  const next = await listOf(context, read, {
-    b: rss(at("#sso", 1), at("#csv"), at("#dark", 3)),
-  });
-  // A link to the whole page was sent with the first part. It hides no part.
-  assertEquals(next.map((i) => i.title), ["Part #sso"]);
-  const { items: sent } = read("sent");
-  // deno-lint-ignore no-explicit-any
-  assertEquals(sent.flatMap((i: any) => i.parts).length, 3);
+  const at = (part: string) =>
+    rssItem(`Part ${part}`, `https://x.example/log${part}`);
+  const parts = ["", "#csv", "#atomic-writes", "#rss-export"];
+  for (const [first, second] of [["b", "l"], ["l", "b"]]) {
+    const items = await listOf(context, read, {
+      [first]: rss(at("")),
+      [second]: rss(...parts.slice(1).map(at)),
+    });
+    assertEquals(items.length, 4);
+  }
 });
 
 Deno.test("a later part of a page is news", async () => {
@@ -1274,6 +1336,124 @@ Deno.test("a stranger's title does not hide a release", async () => {
     t: rss(rssItem(title, tag("o/tool"))),
   });
   assertEquals(items.map((i) => i.link), [tag("o/tool")]);
+});
+
+Deno.test("each condition of the title rule is needed", async () => {
+  const title = "One long title about a thing";
+  const entry = (text: string, link: string, hours = 2) =>
+    rss(rssItem(text, `https://${link}`, ago(hours).toUTCString()));
+  const two = async (blog: string, links: string) => {
+    const { context, read } = memory({ ...SETTINGS, maxAgeDays: 14 });
+    return (await listOf(context, read, { b: blog, l: links })).length;
+  };
+  assertEquals(
+    await two(entry(title, "a.example/1"), entry(title, "b.example/1")),
+    1,
+  );
+  // Seven days apart.
+  assertEquals(
+    await two(entry(title, "a.example/1"), entry(title, "b.example/1", 170)),
+    2,
+  );
+  // Another version.
+  const tag = (v: string) => `github.com/o/t${v}/releases/tag/${v}`;
+  assertEquals(
+    await two(entry(title, tag("v1.0")), entry(title, tag("v2.0"))),
+    2,
+  );
+  // Too short: three words, or 19 characters.
+  for (
+    const short of [
+      "Extraordinarily important announcement",
+      "a b c d e f g h i",
+    ]
+  ) {
+    assertEquals(
+      await two(entry(short, "a.example/1"), entry(short, "b.example/1")),
+      2,
+      short,
+    );
+  }
+});
+
+Deno.test("the settings of one feed count", async () => {
+  const { context, read } = memory({
+    feeds: [
+      { ...FEEDS[2], prereleases: true, maxAgeDays: 20 },
+      ...FEEDS.slice(0, 2),
+    ],
+    maxAgeDays: 3,
+  });
+  const old = ago(240).toUTCString();
+  const items = await listOf(context, read, {
+    t: atom(release("o/tool", "v1.0.0-beta.1", 240)),
+    b: rss(rssItem("Old", "https://x.example/1", old)),
+  });
+  assertEquals(items.map((i) => i.version), ["v1.0.0-beta.1"]);
+});
+
+Deno.test("a blocked phrase does not go over two fields", async () => {
+  const { context, read } = memory({
+    ...SETTINGS,
+    blockedWords: ["apple watch"],
+  });
+  const item = (title: string, category: string) =>
+    rssItem(title, `https://x.example/${title.length}`)
+      .replace("</item>", `<category>${category}</category></item>`);
+  const items = await listOf(context, read, {
+    b: rss(item("How to peel an apple", "Watch"), item("Time", "Apple Watch")),
+  });
+  assertEquals(items.map((i) => i.title), ["How to peel an apple"]);
+});
+
+Deno.test("a feed waits for the next collect after its settings change", async () => {
+  const { context, store, read } = memory(SETTINGS);
+  const feeds = {
+    b: rss(rssItem("From the blog", "https://x.example/1")),
+    l: rss(rssItem("From the links", "https://x.example/2")),
+    t: atom(release("o/tool", "v1.0.0")),
+  };
+  const all = context.globalArgs;
+  const without = { ...all, feeds: all.feeds.filter((f) => f.id !== "blog") };
+  const names = async () => {
+    await run("candidates", context);
+    // deno-lint-ignore no-explicit-any
+    return read("candidates").items.map((i: any) => i.source).sort();
+  };
+  const problems = async () => {
+    await run("status", context);
+    return read("health").problems.join("\n");
+  };
+  await collectFrom(context, feeds);
+  context.globalArgs = without;
+  await collectFrom(context, feeds);
+  // Back again: its record is from an older run, and that is no broken run.
+  context.globalArgs = all;
+  assertEquals(await names(), ["Links", "Tool"]);
+  assertStringIncludes(
+    await problems(),
+    "Feed blog is not in the last collect",
+  );
+  assertFalse((await problems()).includes("did not finish"));
+  await collectFrom(context, feeds);
+  assertEquals(await names(), ["Blog", "Links", "Tool"]);
+  // Another address or kind: the old record does not belong to it.
+  for (const change of [{ url: "http://b.example/new" }, { kind: "links" }]) {
+    context.globalArgs = Settings.parse({
+      ...SETTINGS,
+      feeds: FEEDS.map((f) => f.id === "blog" ? { ...f, ...change } : f),
+    });
+    assertEquals(await names(), ["Links", "Tool"]);
+    assertStringIncludes(await problems(), "Feed blog is not in");
+  }
+  // A run that is too old.
+  context.globalArgs = all;
+  assertFalse((await problems()).includes("Good collect"));
+  store.set("collection", {
+    ...read("collection"),
+    lastGoodAt: ago(27).toISOString(),
+  });
+  assertStringIncludes(await problems(), "Good collect: last one at");
 });
 
 Deno.test("another kind makes a new feed", async () => {
@@ -1306,7 +1486,9 @@ Deno.test("on the first run, entries without a date come last", async () => {
 Deno.test("the lists that are remembered have a limit", async () => {
   const { context, store, read } = memory(SETTINGS);
   const [item] = await listOf(context, read, {
-    b: rss(rssItem("New", "https://x.example/new")),
+    b: rss(
+      rssItem("New", "https://x.example/new", undefined, "x".repeat(900)),
+    ),
     l: rss(
       ...Array.from(
         { length: 600 },
@@ -1315,7 +1497,14 @@ Deno.test("the lists that are remembered have a limit", async () => {
       ),
     ),
   });
-  assertEquals(read("feed-links").history.length, 500);
+  assertEquals(item.text.length, 400);
+  // All that are in the feed, and the last 500 that left it.
+  assertEquals(read("feed-links").history.length, 600);
+  await collectFrom(context, {
+    b: rss(rssItem("New", "https://x.example/new")),
+    l: rss(rssItem("One", "https://y.example/one", ago(200).toUTCString())),
+  });
+  assertEquals(read("feed-links").history.length, 501);
   await send(context, read, [item.id]);
   const [one] = read("sent").items;
   const copies = <T extends object>(from: T, count: number) =>
@@ -1502,11 +1691,11 @@ Deno.test("one page in a release feed and in a collection is one story", async (
   };
   const items = await listOf(context, read, feeds);
   assertEquals(items.map((i) => [i.version, i.feeds]).sort(), [
-    ["v1.0", ["tool"]],
-    ["v2.0", ["tool", "links"]],
+    ["Tool v1.0", ["tool"]],
+    ["Tool v2.0", ["tool", "links"]],
   ]);
   // The collection adds no topic and no credit.
-  const newest = items.find((i) => i.version === "v2.0");
+  const newest = items.find((i) => i.version === "Tool v2.0");
   assertEquals(newest.topics, ["tools"]);
   assertEquals(newest.credits, ["topic:tools", "feed:tool"]);
   await send(context, read, [newest.id]);
@@ -1558,16 +1747,40 @@ Deno.test("a sent release keeps its own date, not the one of the article", async
 
 Deno.test("one release is one candidate, and two versions stay two", async () => {
   const { context, read } = memory(SETTINGS);
-  const page = "https://tool.example/download";
+  const tag = (version: string, host = "github.com") =>
+    `https://${host}/o/tool/releases/tag/${version}`;
   const items = await listOf(context, read, {
-    b: rss(rssItem("We made something", page)),
+    b: rss(rssItem("We made something", tag("v2.0"))),
     t: rss(
-      rssItem("Tool v2.0", page),
-      rssItem("Tool v2.0 again", "https://tool.example/mirror"),
-      rssItem("Tool v1.9", page, ago(5).toUTCString()),
+      rssItem("Tool v2.0", tag("v2.0")),
+      rssItem("Tool v2.0 again", tag("v2.0", "mirror.example")),
+      rssItem("Tool v1.9", tag("v1.9"), ago(5).toUTCString()),
     ),
   });
-  assertEquals(items.map((i) => i.version).sort(), ["v1.9", "v2.0"]);
+  assertEquals(items.map((i) => [i.version, i.parts.length]).sort(), [
+    ["v1.9", 1],
+    ["v2.0", 2],
+  ]);
+});
+
+Deno.test("without a tag, a title and its page are the release", async () => {
+  const feeds = [FEEDS[2], {
+    ...FEEDS[2],
+    id: "other",
+    name: "Other",
+    url: "http://o.example/f",
+  }];
+  const { context, read } = memory({ feeds });
+  const page = "https://t.example/downloads";
+  const items = await listOf(context, read, {
+    t: rss(
+      rssItem("Tool v1.0", page),
+      rssItem("", "https://t.example/r/1"),
+      rssItem("", "https://t.example/r/2"),
+    ),
+    o: rss(rssItem("Other v1.0", page)),
+  });
+  assertEquals(items.length, 4);
 });
 
 Deno.test("a sent link without a version hides no release", async () => {
@@ -1581,30 +1794,30 @@ Deno.test("a sent link without a version hides no release", async () => {
   const items = await listOf(context, read, {
     t: rss(rssItem("Tool v2.0", page)),
   });
-  assertEquals(items.map((i) => i.version), ["v2.0"]);
+  assertEquals(items.map((i) => i.version), ["Tool v2.0"]);
 });
 
 Deno.test("a release that was sent with an article does not come back", async () => {
   const { context, read } = memory(SETTINGS);
-  const page = "https://github.com/o/tool/releases/tag/spring";
+  const tag = (host: string, version: string) =>
+    `https://${host}/o/tool/releases/tag/${version}`;
   const [both] = await listOf(context, read, {
-    b: rss(rssItem("We made something", "https://tool.example/download")),
-    t: rss(rssItem("Spring", "https://tool.example/download")),
+    b: rss(rssItem("We made something", tag("github.com", "spring"))),
+    t: rss(rssItem("Spring", tag("github.com", "spring"))),
   });
-  assertEquals([both.feeds, both.version], [["blog", "tool"], "Spring"]);
+  assertEquals([both.feeds, both.version], [["blog", "tool"], "spring"]);
   await send(context, read, [both.id]);
+  const now = ago(0).toUTCString();
   assertEquals(
     await listOf(context, read, {
-      t: rss(
-        rssItem("Spring", "https://mirror.example/x", ago(0).toUTCString()),
-      ),
+      t: rss(rssItem("Again", tag("mirror.example", "spring"), now)),
     }),
     [],
   );
   const next = await listOf(context, read, {
-    t: rss(rssItem("Autumn", page, ago(0).toUTCString())),
+    t: rss(rssItem("Autumn", tag("github.com", "autumn"), now)),
   });
-  assertEquals(next.map((i) => i.version), ["spring"]);
+  assertEquals(next.map((i) => i.version), ["autumn"]);
 });
 
 Deno.test("releases without a number are never joined by title", async () => {

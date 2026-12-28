@@ -37,15 +37,15 @@ import {
   type SentItemType,
   Settings,
   type SettingsType,
-  versionOf,
+  tagOf,
   wasSent,
   writeBrief,
 } from "./select.ts";
 
 const MAX_ENTRIES = 50;
 const MAX_TEXT = 400;
-/** Entries whose first dates are remembered, also after they left the feed. */
-const MAX_HISTORY = 500;
+/** Entries whose first dates are remembered after they left the feed. */
+const MAX_GONE = 500;
 const PARALLEL = 4;
 const MAX_SENT = 5000;
 const MAX_MARKS = 2000;
@@ -55,6 +55,7 @@ const Time = z.iso.datetime();
 
 const Collection = z.object({
   runId: z.string(),
+  feeds: z.array(z.string()).describe("The feeds of this run"),
   collectedAt: Time,
   lastGoodAt: Time.nullable().describe("Last run with an answer from a feed"),
   changed: z.number().int(),
@@ -200,13 +201,13 @@ async function collectOne(
       signal,
     }, net);
     if (answer.notModified) return { ...base, outcome: "unchanged" };
-    // One link can serve every version of a project. A new version there is a
-    // new entry. In a feed of releases the version alone names the entry.
+    // One link can serve every version of a project, so in a feed of releases
+    // the version names the entry: the tag, or the page with the title.
     const keyOf = (entry: { link: string; title: string }) => {
-      const version = versionOf(feed.kind, entry);
-      if (feed.kind === "releases") return `${version}`;
       const page = linkKey(entry.link);
-      return version ? `${page} ${version}` : page;
+      if (feed.kind !== "releases") return page;
+      const tag = tagOf(entry.link);
+      return tag ? `tag ${tag}` : `${page} ${entry.title}`;
     };
     const startedAt = before?.startedAt ?? time;
     const known = new Map(base.history.map((k) => [k.key, k]));
@@ -252,8 +253,8 @@ async function collectOne(
     });
     const history = [
       ...heads.map((head) => seen.get(keyOf(head))!),
-      ...base.history.filter((k) => !seen.has(k.key)),
-    ].slice(0, MAX_HISTORY);
+      ...base.history.filter((k) => !seen.has(k.key)).slice(0, MAX_GONE),
+    ];
     // A stored address must not hold a Swamp expression. Without the address
     // the ETag is of no use.
     const from = /[{}]/.test(answer.finalUrl) ? null : answer.finalUrl;
@@ -334,6 +335,7 @@ export async function collect(
   const before = await load(context, "collection", Collection);
   const collection: CollectionType = {
     runId,
+    feeds: records.map((r) => r.id).sort(),
     collectedAt: now.toISOString(),
     lastGoodAt: failed.length < records.length
       ? now.toISOString()
@@ -440,6 +442,9 @@ export const model = {
         const records = new Map<string, FeedRecordType>();
         for (const feed of context.globalArgs.feeds) {
           const record = await load(context, `feed-${feed.id}`, FeedRecord);
+          // A feed that is new in the settings, or back in them, has to wait for
+          // the next collect.
+          if (!collection.feeds.includes(feed.id)) continue;
           if (record && record.runId !== collection.runId) {
             throw new Error("The last collect did not finish. Run collect.");
           }
@@ -683,14 +688,17 @@ export const model = {
         let unfinished = false;
         for (const feed of settings.feeds) {
           const stored = await load(context, `feed-${feed.id}`, FeedRecord);
-          const record = isRecordOf(stored, feed) ? stored : null;
+          const record =
+            collection?.feeds.includes(feed.id) && isRecordOf(stored, feed)
+              ? stored
+              : null;
           unfinished ||= record !== null && record.runId !== collection?.runId;
           const ok = record !== null && record.outcome !== "failed";
           if (!ok) {
             problems.push(
               record
                 ? `Feed ${feed.id} failed ${record.failures} times in a row: ${record.error}`
-                : `Feed ${feed.id} was never read`,
+                : `Feed ${feed.id} is not in the last collect`,
             );
           } else if (record.entries.length === 0) {
             problems.push(`Feed ${feed.id} has no entries`);
@@ -701,7 +709,7 @@ export const model = {
           feeds.push({
             id: feed.id,
             ok,
-            error: record ? record.error : "never_read",
+            error: record ? record.error : "not_collected",
             failures: record?.failures ?? 0,
             lastGoodAt: record?.lastGoodAt ?? null,
             entries: record?.entries.length ?? 0,

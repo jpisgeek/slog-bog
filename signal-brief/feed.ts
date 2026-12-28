@@ -189,7 +189,10 @@ function elements(node: Node, name: string): Node[] {
   );
 }
 
-const BLOCK = "p|div|br|li|ul|ol|h\\d|tr|td|blockquote|pre|img|figure";
+const BLOCK = "address|article|aside|blockquote|br|dd|details|div|dl|dt" +
+  "|fieldset|figcaption|figure|footer|form|h\\d|header|hr|img|legend|li|main" +
+  "|nav|ol|option|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul" +
+  "|video";
 const BLOCK_NAME = new RegExp(`^(?:${BLOCK})$`, "i");
 const BLOCK_TAG = new RegExp(`^</?(?:${BLOCK})(?![\\w-])`);
 
@@ -275,7 +278,7 @@ function stripHtml(html: string): string {
       }
     }
     if (close < 0) break;
-    if (BLOCK_TAG.test(lower.slice(open, open + 14))) out.push(" ");
+    if (BLOCK_TAG.test(lower.slice(open, open + 16))) out.push(" ");
     at = close + 1;
   }
   return out.join("");
@@ -292,7 +295,10 @@ export function cleanText(text: string, maxChars: number): string {
   // Far more than any limit here, and it bounds the work below.
   const plain = text.slice(0, maxChars * 20 + 2000).normalize("NFC")
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Zs}]+/gu, " ")
-    .replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\u034f\u115f\u1160\u3164\uffa0]/gu, "")
+    .replace(
+      /[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800]/gu,
+      "",
+    )
     .replace(/\$(?=\{)/g, "$ ")
     .replace(/\{(?=\{)/g, "{ ")
     .replace(/ +/g, " ")
@@ -314,8 +320,8 @@ export function cleanHtml(html: string, maxChars: number): string {
 
 const TRACKING =
   /^(?:utm_.*|fbclid|gclid|mc_cid|mc_eid|ref|ref_src|cmpid|igshid)$/i;
-const TRACKING_PART =
-  /^#(?:$|atom|rss|utm_|xtor=|comments?$|respond$|top$)|:~:/i;
+/** Marks that say where a reader came from, and name no part of the page. */
+const TRACKING_PART = /^#(?:(?:atom|rss)(?:-everything|-feed)?|utm_.*)?$/i;
 
 /**
  * Cleans a link: web addresses only, no tracking parts. A fragment stays when
@@ -336,7 +342,9 @@ export function cleanLink(value: string, base?: string): string | null {
   for (const key of [...url.searchParams.keys()]) {
     if (TRACKING.test(key)) url.searchParams.delete(key);
   }
-  if (TRACKING_PART.test(url.hash)) url.hash = "";
+  // ":~:" and what follows is for the browser, such as words to highlight.
+  const part = url.hash.replace(/:~:.*$/, "");
+  url.hash = TRACKING_PART.test(part) ? "" : part;
   const href = url.href.replace(
     /[{}@|`]/g,
     (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
@@ -413,12 +421,13 @@ export function parseDate(value: string, now: Date): string | null {
 /** Decodes the bytes with the character set that the feed names. */
 function decodeBody(body: Uint8Array, contentType: string): string {
   // The mark at the start is more certain than any name.
-  const mark = [["utf-16le", 0xff, 0xfe], ["utf-16be", 0xfe, 0xff]] as const;
-  for (const [name, one, two] of mark) {
-    if (body[0] === one && body[1] === two) {
-      return new TextDecoder(name).decode(body);
-    }
-  }
+  const marks: [string, number[]][] = [
+    ["utf-8", [0xef, 0xbb, 0xbf]],
+    ["utf-16le", [0xff, 0xfe]],
+    ["utf-16be", [0xfe, 0xff]],
+  ];
+  const marked = marks.find(([, mark]) => mark.every((b, i) => body[i] === b));
+  if (marked) return new TextDecoder(marked[0]).decode(body);
   const head = new TextDecoder("latin1").decode(body.subarray(0, 200));
   const label = /charset=["']?([\w-]{1,40})/i.exec(contentType)?.[1] ??
     /^[^<]*<\?xml[^>]*\bencoding=["']([\w-]{1,40})["']/.exec(head)?.[1] ??
@@ -435,6 +444,8 @@ function atomText(node: Node, maxChars: number): string {
   const html = /^(?:text\/)?html$/i.test(node.attributes.type?.trim() ?? "");
   return (html ? cleanHtml : cleanText)(textOf(node), maxChars);
 }
+
+const MAX_NODES = 2000;
 
 /** What is read of every entry in a feed. */
 export type Head = Pick<FeedEntry, "title" | "link" | "published">;
@@ -481,19 +492,22 @@ export function parseFeed(
 
   // The first link that we can use.
   const linkOf = (node: Node): string | null => {
-    const pages: [Node, string][] = atom
+    const pages: [string, string?][] = atom
       // Only the page of the entry: not a sound file, a comment feed or the
       // entry's own address in the feed.
       ? elements(node, "link")
         .filter((l) => (l.attributes.rel ?? "alternate") === "alternate")
-        .map((l) => [l, l.attributes.href ?? ""])
+        .map((l) => [l.attributes.href ?? "", baseOf(base, node, l)])
       : [
-        ...elements(node, "link"),
+        ...elements(node, "link")
+          .map((l): [string, string?] => [textOf(l), baseOf(base, node, l)]),
+        // A guid can be any text, so only a complete address is a link.
         ...elements(node, "guid")
-          .filter((g) => g.attributes.isPermaLink !== "false"),
-      ].map((l) => [l, textOf(l)]);
-    for (const [page, href] of pages) {
-      const link = href.trim() && cleanLink(href, baseOf(base, node, page));
+          .filter((g) => g.attributes.isPermaLink !== "false")
+          .map((g): [string] => [textOf(g)]),
+      ];
+    for (const [href, from] of pages) {
+      const link = href.trim() && cleanLink(href, from);
       if (link) return link;
     }
     return null;
@@ -507,6 +521,8 @@ export function parseFeed(
     return null;
   };
 
+  // More than any real feed has. Every entry is remembered, so there is a limit.
+  if (nodes.length > MAX_NODES) throw new ParseError("too_complex");
   const heads = new Map<Head, Node>();
   let skipped = 0;
   for (const node of nodes) {
@@ -534,17 +550,22 @@ export function parseFeed(
   );
   const entries = kept.slice(0, limits.maxEntries).map((head): FeedEntry => {
     const node = heads.get(head)!;
-    const summary = atom
-      ? firstNode(node, "summary", "content")
-      : firstNode(node, "description", "content:encoded");
+    const names = atom
+      ? ["summary", "content"]
+      : ["description", "content:encoded"];
     const clean = atom
       ? atomText
       : (n: Node, max: number) => cleanHtml(textOf(n), max);
+    // The first one with text. An image alone has none.
+    let text = "";
+    for (const summary of names.flatMap((name) => elements(node, name))) {
+      text ||= clean(summary, limits.maxTextChars);
+    }
     // In the order of the stored entry, so that equal entries compare equal.
     return {
       title: head.title,
       link: head.link,
-      text: summary ? clean(summary, limits.maxTextChars) : "",
+      text,
       published: head.published,
       categories: elements(node, "category").slice(0, 10)
         .map((c) =>
