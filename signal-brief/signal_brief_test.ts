@@ -76,7 +76,12 @@ type Handler = (req: http.IncomingMessage, res: http.ServerResponse) => void;
 /** A web server on this computer, and a network that may reach only it. */
 async function withServer(
   handler: Handler,
-  run: (base: string, net: NetDeps, port: number) => Promise<void>,
+  run: (
+    base: string,
+    net: NetDeps,
+    port: number,
+    server: http.Server,
+  ) => Promise<void>,
 ) {
   const server = http.createServer(handler);
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -89,7 +94,7 @@ async function withServer(
     allow: (address) => address === "127.0.0.1" || isPublicAddress(address),
   };
   try {
-    await run(`http://feeds.example.com:${port}`, net, port);
+    await run(`http://feeds.example.com:${port}`, net, port, server);
   } finally {
     server.closeAllConnections();
     await new Promise((done) => server.close(done));
@@ -156,6 +161,11 @@ Deno.test("only public addresses are allowed", () => {
       "2002:a00:1::",
       "2001:db8::1",
       "ff02::1",
+      "2001::1",
+      "3fff::1",
+      "192.0.0.1",
+      "192.0.2.1",
+      "240.0.0.1",
       "not an address",
     ]
   ) assertFalse(isPublicAddress(address), address);
@@ -300,8 +310,10 @@ Deno.test("a DNS answer that never comes hits the time limit", async () => {
   );
 });
 
-Deno.test("a DNS answer after the time limit does no harm", async () => {
-  await withServer((_q, r) => r.end(rss()), async (base, net) => {
+Deno.test("a DNS answer after the time limit starts no request", async () => {
+  let connections = 0;
+  await withServer((_q, r) => r.end(rss()), async (base, net, _p, server) => {
+    server.on("connection", () => connections++);
     const late: NetDeps = {
       ...net,
       resolve: (host) =>
@@ -315,10 +327,14 @@ Deno.test("a DNS answer after the time limit does no harm", async () => {
     }
     // An error without a listener would end the test run here.
     await new Promise((done) => setTimeout(done, 300));
+    assertEquals(connections, 0);
   });
 });
 
 Deno.test("an ETag with a Swamp expression is not kept", () => {
+  const tag = (length: number) => `"${"a".repeat(length - 2)}"`;
+  assertEquals(safeEtag(tag(200)), tag(200));
+  assertEquals(safeEtag(tag(201)), null);
   assertEquals(safeEtag('W/"abc-123"'), 'W/"abc-123"');
   assertEquals(safeEtag('"${{ vault.get(a, b) }}"'), null);
   assertEquals(safeEtag('"${{vault.get(a,b)}}"'), null);
@@ -344,6 +360,12 @@ Deno.test("dates in several formats become UTC", () => {
     ["2026-12-20T12:00:00+0060", null],
     ["2026-12-20T12:00:00+05:45", "2026-12-20T06:15:00.000Z"],
     ["Mon, 28 Dec 2026 10:00:00 XYZ", null],
+    ["Mon, 28 Dec 2026 10:00:00 +0000 (UTC)", "2026-12-28T10:00:00.000Z"],
+    ["Mon,28 Dec 2026 10:00:00 GMT", "2026-12-28T10:00:00.000Z"],
+    ["2026-12-20T24:00:00Z", null],
+    ["2026-12-20T12:60:00Z", null],
+    ["2026-12-20T12:00:61Z", null],
+    ["2026-12-20T12:00:00+15:00", null],
     ["28 December 2020 10:00 GMT", "2020-12-28T10:00:00.000Z"],
     ["28 Sept 2020 10:00 GMT", "2020-09-28T10:00:00.000Z"],
     ["28 Decemberx 2020 10:00 GMT", null],
@@ -430,6 +452,20 @@ Deno.test("Atom text keeps its characters, and scripts are left out", () => {
   ]);
 });
 
+Deno.test("the cleaners read a fixed amount, and no deep tree", () => {
+  assertEquals(cleanText("\u200b".repeat(3000) + "x", 10), "");
+  assertEquals(cleanHtml("<b></b>".repeat(20_000) + "x", 10), "");
+  const deep = (levels: number) => () =>
+    parse(`<feed>${"<a>".repeat(levels)}${"</a>".repeat(levels)}</feed>`);
+  assertEquals(deep(99)().entries, []);
+  assertThrows(deep(100), ParseError);
+  // Old references for characters of Windows.
+  assertEquals(
+    cleanHtml("It&#146;s Google&#151;now", 99),
+    "It\u2019s Google\u2014now",
+  );
+});
+
 Deno.test("a quoted value in an HTML tag is no text", () => {
   for (
     const [html, text] of [
@@ -459,6 +495,44 @@ Deno.test("the first usable link and date count", () => {
     `<rss><channel><item><title>r</title><guid>abc-123</guid></item></channel></rss>`,
   );
   assertEquals([guid.entries.length, guid.skipped], [0, 1]);
+  const noLink = parse(
+    `<rss><channel><item><title>r</title><guid isPermaLink="false">https://a.example/r</guid></item></channel></rss>`,
+  );
+  assertEquals(noLink.skipped, 1);
+});
+
+Deno.test("many tracking parts in a long address cost little time", () => {
+  const base = `https://a.example/?${"ref&amp;".repeat(365)}k=${
+    "x".repeat(510)
+  }`;
+  const entry = `<entry><title>a</title>${
+    '<link href="#"/>'.repeat(10)
+  }</entry>`;
+  const start = performance.now();
+  const { skipped } = parse(
+    `<feed xml:base="${base}">${entry.repeat(2000)}</feed>`,
+  );
+  assertEquals(skipped, 2000);
+  assert(performance.now() - start < 8000);
+});
+
+Deno.test("a body in tiny chunks does not use up the memory", async () => {
+  const size = 200_000;
+  await withServer((_q, r) => {
+    r.socket!.write("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n");
+    r.socket!.end("1\r\nx\r\n".repeat(size) + "0\r\n\r\n");
+  }, async (base, net) => {
+    const options = { ...OPTIONS, maxBytes: size };
+    const answer = await fetchFeed(base, options, net);
+    assert(!answer.notModified);
+    assertEquals(answer.body.length, size);
+    assert(answer.body.every((b) => b === 120));
+    assert(answer.body.buffer.byteLength <= size * 2);
+    assertEquals(
+      await code(fetchFeed(base, { ...options, maxBytes: size - 1 }, net)),
+      "too_large",
+    );
+  });
 });
 
 Deno.test("a long base address does not use up the memory", () => {
@@ -501,6 +575,25 @@ Deno.test("the first summary with text counts, and blocks keep words apart", () 
 
 Deno.test("a feed is read by the mark at its start", () => {
   const xml = rss(rssItem("Größe", "https://a.example/1"));
+  const titleOf = (body: Uint8Array, type = "text/xml") =>
+    parseFeed(body, type, "https://feed.example.com/x", LIMITS, NOW).entries[0]
+      .title;
+  // "При" in windows-1251, named in the header, in the document, or in both.
+  const russian = (head: string) =>
+    Uint8Array.from(
+      head + rss(rssItem("\xcf\xf0\xe8", "https://a.example/1"))
+        .replace(/^<\?xml.*?\?>/, ""),
+      (c) => c.charCodeAt(0),
+    );
+  const named = '<?xml version="1.0" encoding="windows-1251"?>';
+  assertEquals(titleOf(russian(named)), "При");
+  assertEquals(titleOf(russian(named), "text/xml; charset=none"), "При");
+  assertEquals(titleOf(russian(""), "text/xml; charset=windows-1251"), "При");
+  // A name that cannot be right.
+  assertEquals(
+    titleOf(bytes(xml.replace("?>", ' encoding="utf-16"?>'))),
+    "Größe",
+  );
   const marked = parseFeed(
     bytes(`\ufeff${xml}`),
     "text/xml; charset=iso-8859-1",
@@ -509,14 +602,19 @@ Deno.test("a feed is read by the mark at its start", () => {
     NOW,
   );
   assertEquals(marked.entries[0].title, "Größe");
-  for (const little of [true, false]) {
+  for (
+    const [little, start] of [[true, 0], [false, 0], [true, 2], [
+      false,
+      2,
+    ]] as const
+  ) {
     const view = new DataView(new ArrayBuffer(xml.length * 2 + 2));
     view.setUint16(0, 0xfeff, little);
     [...xml].forEach((c, i) =>
       view.setUint16(i * 2 + 2, c.charCodeAt(0), little)
     );
     const { entries } = parseFeed(
-      new Uint8Array(view.buffer),
+      new Uint8Array(view.buffer).subarray(start),
       "text/xml",
       "https://feed.example.com/x",
       LIMITS,
@@ -811,9 +909,14 @@ Deno.test("pre-releases and versions", () => {
       "v2.0.0-b.2",
       "2.0.b3",
       "nightly-2026-12-01",
+      "nightly-2026.12.01",
+      "nightly",
+      "spring-beta",
+      "v2-beta",
+      "dev-server-v1.2.0-dev.3",
       "3.0.0-canary.4",
     ]
-  ) assert(isPrerelease(v), v);
+  ) assert(isPrerelease(v, true), v);
   for (
     const v of [
       "v2.1.358",
@@ -823,9 +926,13 @@ Deno.test("pre-releases and versions", () => {
       "prerelude-1.0",
       "3.5a",
       "1.0.2b",
+      "@changesets/pre@2.0.2",
+      "dev-server-v1.2.0",
+      "@storybook/preview@8.0.0",
+      "k8s-dev-server-v1.2.0",
     ]
   ) {
-    assertFalse(isPrerelease(v), v);
+    assertFalse(isPrerelease(v, true), v);
   }
   assertEquals(compareTags("v2.1.9", "v2.1.10"), -1);
   assertEquals(compareTags("rust-v0.18.0", "rust-v0.18"), 0);
@@ -875,14 +982,16 @@ Deno.test("pre-releases and versions", () => {
       "v2.0.0-prerelease.1",
       "v2.0.0-release-candidate.1",
     ]
-  ) assert(isPrerelease(title), title);
+  ) assert(isPrerelease(title, false), title);
   for (
     const title of [
       "v2.1.0: pre-commit hooks",
       "Our new dev server",
+      "dev-tools-2.4",
+      "Tool 2.4 supports Python 3.14b1",
       "Tool 2.0",
     ]
-  ) assertFalse(isPrerelease(title), title);
+  ) assertFalse(isPrerelease(title, false), title);
   assertEquals(tagOf("https://hospital.example/news/releases/beta"), null);
   assertEquals(tagOf("https://github.com/o/t/releases/latest"), null);
   assertEquals(tagOf("https://gitlab.com/o/t/-/releases/v1.0"), "v1.0");
@@ -907,6 +1016,9 @@ Deno.test("words match whole words in any case", () => {
   assert(test("The tool  wars go on"));
   assert(test("Modern C++, again"));
   assertFalse(test("Oracles and coracles"));
+  assertFalse(wordTest(["  "])("Hello, world"));
+  assert(wordTest(["cafe\u0301"])("At the Caf\u00e9"));
+  assertFalse(wordTest(["\u0915\u092e"])("\u0915\u092e\u0940"));
 });
 
 const FEEDS = [
@@ -1098,6 +1210,9 @@ Deno.test("a dead feed is reported, keeps its entries, and stops nobody", async 
     t: atom(release("o/tool", "v1.0.0")),
   };
   await collectFrom(context, good);
+  const started = read("feed-links").startedAt;
+  assertEquals(read("feed-links").lastGoodAt, started);
+  await new Promise((done) => setTimeout(done, 5));
   await collectFrom(context, { ...good, l: 500, b: "<rss><broken" });
   assertEquals(read("collection").failed, [
     { feed: "blog", error: "bad_xml" },
@@ -1110,17 +1225,32 @@ Deno.test("a dead feed is reported, keeps its entries, and stops nobody", async 
   assertFalse(health.healthy);
   assertStringIncludes(health.problems.join("\n"), "Feed links failed 1 times");
   assertStringIncludes(health.problems.join("\n"), "Brief sent: never");
+  assertStringIncludes(health.problems.join("\n"), "Brief written: never");
+  assertEquals(
+    health.feeds[0].newest,
+    read("feed-links").entries[0].published,
+  );
   // deno-lint-ignore no-explicit-any
   assertEquals(health.feeds.map((f: any) => f.ok), [false, false, true]);
 
   const lastGood = read("collection").lastGoodAt;
+  const linksGood = read("feed-links").lastGoodAt;
+  await new Promise((done) => setTimeout(done, 5));
   await assertRejects(
     () => collectFrom(context, { l: 500, b: 500, t: 500 }),
     Error,
     "No feed answered",
   );
   assertEquals(read("collection").lastGoodAt, lastGood);
+  const failed = read("feed-links");
+  assertEquals([failed.startedAt, failed.lastGoodAt], [started, linksGood]);
   assertEquals(read("feed-links").failures, 2);
+  await collectFrom(context, { ...good, l: rss() });
+  await run("status", context);
+  assertStringIncludes(
+    read("health").problems.join("\n"),
+    "Feed links has no entries",
+  );
 });
 
 Deno.test("an unchanged feed is not sent again by the server", async () => {
@@ -2111,6 +2241,141 @@ Deno.test("a sent tag does not come back when the feed moves", async () => {
   assertEquals(await listOf(context, read, { t: spring(1) }), []);
 });
 
+Deno.test("two titles that differ only in signs are two titles", async () => {
+  const { context, read } = memory(SETTINGS);
+  const item = (name: string) =>
+    rssItem(
+      `What is new in ${name} this year`,
+      `https://x.example/${name.length}${name[1] === "#" ? "s" : ""}`,
+    );
+  const items = await listOf(context, read, {
+    b: rss(item("C++")),
+    l: rss(item("C"), item("C#")),
+  });
+  assertEquals(items.length, 3);
+});
+
+Deno.test("two trusted feeds with one story are merged fully", async () => {
+  const feeds = [
+    FEEDS[1],
+    { ...FEEDS[1], id: "second", name: "Second", url: "http://s.example/f" },
+    FEEDS[0],
+  ];
+  const { context, read } = memory({ ...SETTINGS, feeds });
+  const title = "A long title about one new thing";
+  const items = await listOf(context, read, {
+    b: rss(rssItem(title, "https://x.example/1", undefined, "")),
+    s: rss(rssItem(title, "https://y.example/1", undefined, "About openssh")),
+    // The page of the second one.
+    l: rss(rssItem("Other words", "https://y.example/1")),
+  });
+  assertEquals(items.length, 1);
+  const [item] = items;
+  assertEquals(item.source, "Blog");
+  assertEquals(item.feeds, ["blog", "second", "links"]);
+  assertEquals(item.topics, ["ssh"]);
+  assertEquals(item.credits, ["feed:blog", "topic:ssh", "feed:second"]);
+  assertEquals(item.text, "About openssh");
+});
+
+Deno.test("the title of a merged entry finds the next one", async () => {
+  const feeds = ["blog", "second", "third"].map((id) => ({
+    id,
+    name: id,
+    url: `http://${id[0]}.example/f`,
+  }));
+  const { context, read } = memory({ feeds });
+  const title = "A long title about one new thing";
+  const items = await listOf(context, read, {
+    b: rss(rssItem("Short", "https://x.example/1")),
+    s: rss(rssItem(title, "https://x.example/1")),
+    t: rss(rssItem(title, "https://z.example/1")),
+  });
+  assertEquals(items.map((i) => i.feeds), [["blog", "second", "third"]]);
+});
+
+Deno.test("an item sent late takes no merged article out of the brief", async () => {
+  const { context, read } = memory(SETTINGS);
+  const page = "https://tool.example/dl";
+  const [old] = await listOf(context, read, {
+    l: rss(rssItem("Look at this", page)),
+  });
+  await model.methods.score.execute({
+    listId: read("candidates").listId,
+    scorer: "m",
+    scores: [score(old.id)],
+  }, context);
+  await run("brief", context);
+  const title = "A long title about one new thing";
+  const [article] = await listOf(context, read, {
+    b: rss(rssItem(title, "https://blog.example/a")),
+    l: rss(rssItem(title, page)),
+  });
+  assertEquals(article.parts.length, 2);
+  await model.methods.sent.execute({ ids: [old.id] }, context);
+  await model.methods.score.execute({
+    listId: read("candidates").listId,
+    scorer: "m",
+    scores: [score(article.id)],
+  }, context);
+  await run("brief", context);
+  assertEquals(read("brief").items.length, 1);
+});
+
+Deno.test("the brief is in the order of rank and says what was read", async () => {
+  const { context, read } = memory(SETTINGS);
+  const feeds = {
+    b: rss(rssItem("Old one", "https://x.example/0", ago(200).toUTCString())),
+  };
+  await collectFrom(context, feeds);
+  const items = await listOf(context, read, {
+    b: rss(
+      rssItem("First", "https://x.example/1", ago(1).toUTCString()),
+      rssItem("Second", "https://x.example/2", ago(2).toUTCString()),
+      rssItem("Third", "https://x.example/3", null),
+    ),
+  });
+  const id = (title: string) => items.find((i) => i.title === title).id;
+  await model.methods.score.execute({
+    listId: read("candidates").listId,
+    scorer: "m",
+    scores: [
+      score(id("First"), 3.5, { read: "snippet" }),
+      score(id("Second"), 5, { read: "blocked" }),
+      score(id("Third"), 4),
+    ],
+  }, context);
+  await run("brief", context);
+  const { items: picked, markdown } = read("brief");
+  assertEquals(
+    // deno-lint-ignore no-explicit-any
+    picked.map((i: any) => i.title),
+    ["Second", "Third", "First"],
+  );
+  const lines = markdown.split("\n");
+  assertStringIncludes(lines[1], "(read: page blocked)");
+  assertStringIncludes(lines[2], "seen ");
+  assertFalse(lines[3].includes("(read:"));
+  assertFalse(lines[4].includes("seen "));
+  assertStringIncludes(lines[5], "(read: snippet only)");
+});
+
+Deno.test("dead feeds that left the settings are not counted", async () => {
+  const { context, read } = memory(SETTINGS);
+  await collectFrom(context, { l: 500, b: 500 });
+  await run("candidates", context);
+  const all = context.globalArgs;
+  context.globalArgs = {
+    ...all,
+    feeds: all.feeds.filter((f) => f.id !== "blog"),
+  };
+  await run("brief", context);
+  assertStringIncludes(
+    read("brief").markdown,
+    "1 of 2 feeds did not answer",
+  );
+});
+
 Deno.test("a second brief of one list sends no older version", async () => {
   const { context, read } = memory(SETTINGS);
   const items = await listOf(context, read, {
@@ -2563,6 +2828,8 @@ Deno.test("many marks stop at a limit", () => {
   }));
   assertEquals(markEffect(["topic:a", "feed:b"], marks), 1.5);
   assertEquals(markEffect(["topic:c", "feed:d"], marks), 0);
+  // The mean of the topics, not their sum.
+  assertEquals(markEffect(["topic:a", "topic:c"], marks), 0.5);
 });
 
 Deno.test("sent refuses unknown IDs and keeps the first time", async () => {

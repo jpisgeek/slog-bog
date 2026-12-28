@@ -81,12 +81,18 @@ const NAMED: Record<string, string> = {
   ntilde: "\u00f1",
 };
 
+/** HTML reads the references 128 to 159 as characters of Windows. */
+const WINDOWS = new TextDecoder("windows-1252").decode(
+  Uint8Array.from({ length: 32 }, (_, i) => i + 128),
+);
+
 function decodeEntities(text: string): string {
   return text.replace(
     /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z]{2,8}));/g,
     (whole, decimal, hex, name) => {
       if (name) return Object.hasOwn(NAMED, name) ? NAMED[name] : whole;
       const code = decimal ? parseInt(decimal, 10) : parseInt(hex, 16);
+      if (code >= 128 && code < 160) return WINDOWS[code - 128];
       return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
         ? String.fromCodePoint(code)
         : "";
@@ -341,9 +347,9 @@ export function cleanLink(value: string, base?: string): string | null {
     /(?:^|\.)(?:localhost|localdomain|local|internal|lan|home|corp|home\.arpa)$/
       .test(host)
   ) return null;
-  for (const key of [...url.searchParams.keys()]) {
-    if (TRACKING.test(key)) url.searchParams.delete(key);
-  }
+  const all = [...url.searchParams];
+  const kept = all.filter(([key]) => !TRACKING.test(key));
+  if (kept.length < all.length) url.search = `${new URLSearchParams(kept)}`;
   // ":~:" and what follows is for the browser, such as words to highlight.
   const part = url.hash.replace(/:~:.*$/, "");
   url.hash = TRACKING_PART.test(part) ? "" : part;
@@ -377,7 +383,8 @@ const MONTHS = ("january february march april may june july august september " +
  * because it would keep its entry on top.
  */
 export function parseDate(value: string, now: Date): string | null {
-  const text = value.trim().slice(0, 80);
+  // A date in a mail can end with a comment, such as "(UTC)".
+  const text = value.trim().slice(0, 80).replace(/\s*\([^()]*\)$/, "");
   let match =
     /^(\d{4})-(\d\d)-(\d\d)(?:[Tt ](\d\d):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?\s*(Z|z|[+-]\d\d:?\d\d)?)?$/
       .exec(text);
@@ -390,7 +397,7 @@ export function parseDate(value: string, now: Date): string | null {
     zone = match[8] ?? "Z";
   } else {
     match =
-      /^(?:[A-Za-z]{3,9},?\s+)?(\d{1,2})[\s-]+([A-Za-z]{3,9})[\s-]+(\d{4}|\d\d)(?:\s+(\d{1,2}):(\d\d)(?::(\d\d))?\s*([A-Za-z]{1,3}|[+-]\d\d:?\d\d)?)?$/
+      /^(?:[A-Za-z]{3,9}(?:,\s*|\s+))?(\d{1,2})[\s-]+([A-Za-z]{3,9})[\s-]+(\d{4}|\d\d)(?:\s+(\d{1,2}):(\d\d)(?::(\d\d))?\s*([A-Za-z]{1,3}|[+-]\d\d:?\d\d)?)?$/
         .exec(text);
     if (!match) return null;
     const name = match[2].toLowerCase().replace(/^sept$/, "sep");
@@ -432,18 +439,27 @@ function decodeBody(body: Uint8Array, contentType: string): string {
     ["utf-8", [0xef, 0xbb, 0xbf]],
     ["utf-16le", [0xff, 0xfe]],
     ["utf-16be", [0xfe, 0xff]],
+    // No mark, but the first character of XML, "<", in two bytes.
+    ["utf-16le", [0x3c, 0]],
+    ["utf-16be", [0, 0x3c]],
   ];
   const marked = marks.find(([, mark]) => mark.every((b, i) => body[i] === b));
   if (marked) return new TextDecoder(marked[0]).decode(body);
   const head = new TextDecoder("latin1").decode(body.subarray(0, 200));
-  const label = /charset=["']?([\w-]{1,40})/i.exec(contentType)?.[1] ??
-    /^[^<]*<\?xml[^>]*\bencoding=["']([\w-]{1,40})["']/.exec(head)?.[1] ??
-    "utf-8";
-  try {
-    return new TextDecoder(label).decode(body);
-  } catch {
-    return new TextDecoder().decode(body);
+  const names = [
+    /charset=["']?([\w-]{1,40})/i.exec(contentType)?.[1],
+    /^[^<]*<\?xml[^>]*\bencoding=["']([\w-]{1,40})["']/.exec(head)?.[1],
+  ];
+  // Text that was read up to here has one byte for "<", so it is no UTF-16.
+  for (const name of names) {
+    if (!name || /^utf-?16/i.test(name)) continue;
+    try {
+      return new TextDecoder(name).decode(body);
+    } catch {
+      // Not a known name. Try the next one.
+    }
   }
+  return new TextDecoder().decode(body);
 }
 
 /** Cleans an Atom text. Only the type "html" has tags in its characters. */

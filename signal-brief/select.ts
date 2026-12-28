@@ -266,14 +266,25 @@ function projectOf(link: string): string | null {
 
 const EARLY = "alpha|beta|rc|release[ -]?candidate|nightly|canary|snapshot" +
   "|insiders?|preview|pre-?release";
-/** In a sentence these have other meanings: "pre-commit", "a dev server". */
-const EARLY_IN_TAG = `${EARLY}|pre|dev`;
 
-/** True for alpha, beta, rc, nightly and similar versions. */
-export function isPrerelease(version: string): boolean {
-  const words = /\s/.test(version) ? EARLY : EARLY_IN_TAG;
-  return new RegExp(`(?:^|[^a-z])(?:${words})(?![a-z])`, "i").test(version) ||
-    /\d\.\d+(?:[-.]?(?:a|b)[-.]?|rc)\d+(?!\w)/i.test(version);
+/**
+ * True for alpha, beta, rc, nightly and similar versions. In a title one of the
+ * words is enough. In a tag it counts only after the number, or right at the
+ * start before it, because "dev-server-v1.2.0" is a stable version.
+ */
+export function isPrerelease(version: string, isTag: boolean): boolean {
+  if (!isTag) {
+    return new RegExp(`(?<![a-z])(?:${EARLY})(?![a-z])`, "i").test(version);
+  }
+  const words = `(?:${EARLY}|pre|dev)`;
+  // From the version number on. Without one, the whole tag.
+  const dotted = version.search(/\d+\.\d/);
+  const rest = version.slice(
+    Math.max(0, dotted < 0 ? version.search(/\d/) : dotted),
+  );
+  return new RegExp(`^${words}[-_.]?v?\\d`, "i").test(version) ||
+    new RegExp(`(?<![a-z])${words}(?![a-z])`, "i").test(rest) ||
+    /\d\.\d+[-.]?[ab][-.]?\d+(?!\w)/i.test(version);
 }
 
 const PLAIN_TAG =
@@ -309,12 +320,13 @@ export function compareTags(a: string, b: string): number | null {
 
 /** Makes a test for whole words, in any case and any script. */
 export function wordTest(words: string[]): (text: string) => boolean {
-  if (words.length === 0) return () => false;
-  const any = words.map((w) =>
-    w.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")
+  const clean = words.map((w) => w.normalize("NFC").trim()).filter(Boolean);
+  if (clean.length === 0) return () => false;
+  const any = clean.map((w) =>
+    w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")
   ).join("|");
   const pattern = new RegExp(
-    `(?<![\\p{L}\\p{N}])(?:${any})(?![\\p{L}\\p{N}])`,
+    `(?<![\\p{L}\\p{N}\\p{M}])(?:${any})(?![\\p{L}\\p{N}\\p{M}])`,
     "iu",
   );
   return (text) => pattern.test(text);
@@ -322,9 +334,8 @@ export function wordTest(words: string[]): (text: string) => boolean {
 
 /** A title for comparing, or null when it is too short to name one story. */
 function titleKey(title: string): string | null {
-  const words = title.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const key = words.join(" ");
-  return words.length >= 4 && key.length >= 20 ? key : null;
+  const key = title.toLowerCase();
+  return key.split(" ").length >= 4 && key.length >= 20 ? key : null;
 }
 
 async function shortHash(text: string): Promise<string> {
@@ -452,7 +463,7 @@ export async function selectCandidates(
       const linked = tagOf(entry.link);
       const tag = release && linked ? readTag(linked) : null;
       const version = release ? tag ?? entry.title : null;
-      if (!feed.prereleases && version && isPrerelease(version)) {
+      if (!feed.prereleases && version && isPrerelease(version, tag !== null)) {
         dropped.prerelease++;
         continue;
       }
@@ -620,9 +631,9 @@ export function writeBrief(
     const score = byId.get(item.id);
     if (!score || score.action === "ignore") return [];
     const sum = score.score + markEffect(item.credits, marks);
-    // Only the error of the computer goes away: 2.9999999999999996 is 3.
     const rank = Math.round(sum * 1e6) / 1e6;
-    return rank >= settings.minScore ? [{ item, score, rank }] : [];
+    // Only the error of the computer goes away: 2.9999999999999996 is 3.
+    return sum >= settings.minScore - 1e-12 ? [{ item, score, rank }] : [];
   }).sort((a, b) =>
     b.rank - a.rank || b.item.published.localeCompare(a.item.published) ||
     a.item.id.localeCompare(b.item.id)

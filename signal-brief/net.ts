@@ -273,21 +273,24 @@ function requestOnce(
       if (Number(response.headers["content-length"]) > options.maxBytes) {
         return fail(new FetchError("too_large"));
       }
-      const chunks: Uint8Array[] = [];
+      // One buffer that grows. A list of tiny chunks would need far more memory
+      // than their bytes.
+      let buffer = new Uint8Array(65_536);
       let size = 0;
       response.on("data", (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > options.maxBytes) return fail(new FetchError("too_large"));
-        chunks.push(chunk);
+        const end = size + chunk.length;
+        if (end > options.maxBytes) return fail(new FetchError("too_large"));
+        if (end > buffer.length) {
+          const larger = new Uint8Array(Math.max(end, buffer.length * 2));
+          larger.set(buffer.subarray(0, size));
+          buffer = larger;
+        }
+        buffer.set(chunk, size);
+        size = end;
       });
       response.on("aborted", () => fail(new FetchError("connection_failed")));
       response.on("end", () => {
-        const body = new Uint8Array(size);
-        let at = 0;
-        for (const chunk of chunks) {
-          body.set(chunk, at);
-          at += chunk.length;
-        }
+        const body = buffer.subarray(0, size);
         finish({
           notModified: false,
           body,

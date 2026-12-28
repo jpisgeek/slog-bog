@@ -217,9 +217,12 @@ The `id` of such a feed names its project: when you follow another project, use
 a new `id`.
 
 **Pre-releases** in such a feed are left out unless you set `prereleases`. The
-tag decides, whatever the title says. Without a tag, one of these words anywhere
-in the title decides: alpha, beta, rc, release candidate, nightly, canary,
-snapshot, insider, preview, prerelease.
+words are alpha, beta, rc, release candidate, nightly, canary, snapshot,
+insider, preview and prerelease. In a tag, also pre, dev and a short form such
+as `1.0b2`. The tag decides, whatever the title says: the word has to come after
+the number, or right before it at the start. So `dev-server-v1.2.0` is stable.
+In a tag without a number it can be anywhere. Without a tag, one of the words
+anywhere in the title decides.
 
 **Parts of a page:** `/changelog`, `/changelog#one` and `/changelog#two` are
 three stories.

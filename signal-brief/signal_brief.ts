@@ -549,7 +549,9 @@ export const model = {
           open,
           current,
           marks?.marks ?? [],
-          collection?.failed.length ?? 0,
+          collection?.failed.filter((f) =>
+            context.globalArgs.feeds.some((feed) => feed.id === f.feed)
+          ).length ?? 0,
         );
         // "Nothing good" is true only when every candidate was judged.
         if (result.items.length === 0 && unscored > 0) {
