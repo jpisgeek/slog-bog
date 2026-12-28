@@ -103,7 +103,7 @@ export const Route = Removal.extend({
   rootRedirect: z.string().max(128).regex(
     /^(?:\/(?!\.\.?(?:\/|$))[a-zA-Z0-9._~-]+)+$/,
   ).optional().describe(
-    "Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it; every other request to / is proxied unchanged. Needs the helper this version emits",
+    "Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it; every other request to / is proxied unchanged. Works with the helper this version emits and with the 2026.12.08.1 helper",
   ),
   basicAuth: z.object({
     username: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/),
