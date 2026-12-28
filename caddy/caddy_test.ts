@@ -11,6 +11,7 @@ import {
   wrapperScript,
 } from "./caddy.ts";
 import {
+  assert,
   assertEquals,
   assertRejects,
   assertStringIncludes,
@@ -40,6 +41,17 @@ const handleFields = (modelId: string) => ({
     ownerDefinition: { ownerType: "model-method", ownerRef: modelId },
   },
 });
+const digestOf = async (text: string) =>
+  Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+    ),
+  ).map((b) => b.toString(16).padStart(2, "0")).join("");
+const longNetworks = Array.from(
+  { length: 32 },
+  (_, i) =>
+    (0x2001 + i).toString(16) + ":db81:aaaa:bbbb:cccc:dddd:eeee:ffff/128",
+);
 const runFields = {
   transport: "ssh",
   startedAt: "2026-12-04T17:37:14.767Z",
@@ -1867,6 +1879,49 @@ print(json.dumps(r))
       Error,
       "contradicts the requested operation",
     );
+    // Each refusal of an answer, after a change that worked, says that it may have worked.
+    for (
+      const bad of [
+        { extra: "private-marker" },
+        { route: "x".repeat(8193) },
+        { requestId: "00000000-0000-4000-8000-000000000009" },
+        { serviceActive: false },
+      ]
+    ) {
+      tamper = bad;
+      login.streamResponses = !login.streamResponses;
+      const before = await Deno.readTextFile(root + "/Caddyfile");
+      login.expectedSha256 = await digestOf(before);
+      const error = await assertRejects(
+        () => model.methods.apply.execute(login, ctx),
+        Error,
+        "An apply or remove may have worked: inspect before retrying.",
+      );
+      assertEquals(error.message.includes("private-marker"), false);
+      assert(await Deno.readTextFile(root + "/Caddyfile") !== before);
+    }
+    // The longest route that this proxy takes works end to end.
+    tamper = {};
+    const long = {
+      ...login,
+      name: "l".repeat(32),
+      hostname: "l".repeat(63) + "." + login.wildcardDomain,
+      upstream: "u".repeat(63) + "." + "v".repeat(63) + "." + "w".repeat(63) +
+        "." + "x".repeat(61) + ":65535",
+      allowedCidrs: longNetworks,
+      rootRedirect: "/" + "r".repeat(127),
+      basicAuth: {
+        username: "u".repeat(32),
+        hashFile: "/etc/caddy/auth/" + "f".repeat(64) + ".hash",
+      },
+      streamResponses: true,
+      expectedSha256: await digestOf(
+        await Deno.readTextFile(root + "/Caddyfile"),
+      ),
+    };
+    await model.methods.apply.execute(long, ctx);
+    const length = String(stored.at(-1)?.route).length;
+    assert(length > 4096, String(length));
   } finally {
     await Deno.remove(root, { recursive: true });
   }
@@ -2011,4 +2066,25 @@ print(json.dumps({'codes':codes,'seen':[[s.get('rootRedirect'),s.get('basicAuth'
       "Caddy operation refused or failed; inspect protected host state before retrying",
     ],
   });
+});
+
+Deno.test("the longest valid route fits in the answer that is accepted", () => {
+  const domain = ["a".repeat(63), "b".repeat(63), "c".repeat(60)].join(".");
+  const longest = expectedRoute(Route.parse({
+    name: "a".repeat(32),
+    hostname: "h".repeat(63) + "." + domain,
+    wildcardDomain: domain,
+    expectedSha256: "a".repeat(64),
+    upstream: "u".repeat(253) + ":65535",
+    upstreamScheme: "https",
+    upstreamCaFile: "/etc/caddy/trust/" + "k".repeat(234) + ".pem",
+    allowedCidrs: longNetworks,
+    rootRedirect: "/" + "r".repeat(127),
+    basicAuth: {
+      username: "u".repeat(32),
+      hashFile: "/etc/caddy/auth/" + "f".repeat(64) + ".hash",
+    },
+    streamResponses: true,
+  }));
+  assert(longest.length > 4096 && longest.length < 5000);
 });

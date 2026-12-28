@@ -134,7 +134,8 @@ const Result = z.object({
   backupPath: z.string().regex(
     /^\/etc\/caddy\/\.swamp-caddy-backups\/[a-f0-9]{64}-[a-f0-9]{32}\.Caddyfile$/,
   ).nullable(),
-  route: z.string().max(4096).nullable(),
+  // The longest block that Route allows has fewer than 5000 characters; a test guards that.
+  route: z.string().max(8192).nullable(),
 }).strict();
 const Operation = Result.extend({
   transport: z.object({
@@ -512,7 +513,9 @@ async function execute(
   try {
     parsed = JSON.parse(checked.data.attributes.stdout);
   } catch {
-    throw new Error("Helper answer was not JSON; inspect the SSH model record");
+    throw new Error(
+      "Helper answer was not JSON; inspect the SSH model record. An apply or remove may have worked: inspect before retrying.",
+    );
   }
   const failure = z.object({ error: z.string() }).safeParse(parsed);
   if (failure.success) {
@@ -520,10 +523,16 @@ async function execute(
       "Caddy helper refused; inspect the protected SSH model record. Raw diagnostics withheld.",
     );
   }
-  const result = parseClosed(Result, parsed);
+  const answer = Result.safeParse(parsed);
+  if (!answer.success) {
+    throw new Error(
+      "Helper answer has unsupported fields or values; details withheld. An apply or remove may have worked: inspect before retrying.",
+    );
+  }
+  const result = answer.data;
   if (result.requestId !== requestId || result.action !== action) {
     throw new Error(
-      "Helper response does not match this request; inspect before retrying",
+      "Helper response does not match this request. An apply or remove may have worked: inspect before retrying.",
     );
   }
   if (
@@ -540,7 +549,7 @@ async function execute(
           )))
   ) {
     throw new Error(
-      "Helper response contradicts the requested operation; details withheld",
+      "Helper response contradicts the requested operation; details withheld. An apply or remove may have worked: inspect before retrying.",
     );
   }
   const handle = await ctx.writeResource("operation", action, {
@@ -623,6 +632,7 @@ export const model = {
       toVersion: "2026.12.28.1",
       description:
         "Check every recorded argument of the SSH run against what was sent. " +
+        "Accept the answer for the longest valid route. " +
         "The helper, global arguments and existing route blocks are unchanged.",
       upgradeAttributes: (old: Record<string, unknown>) => ({ ...old }),
     },
