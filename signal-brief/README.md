@@ -223,9 +223,9 @@ as `1.0b2`. The tag decides, whatever the title says: the word has to come after
 the version number, or right before a number at the start or after another
 number, as in `v2-rc.1.2`. So `dev-server-v1.2.0` is stable. A `/` or `@` ends a
 name, so `v2/preview/v1.0.0` is a stable version of `v2/preview`. Known limit: a
-pre-release with a slash in its version, such as `v2/rc/1.2`, is not recognized
-and can get into the brief. In a tag without a number it can be anywhere.
-Without a tag, one of the words anywhere in the title decides.
+pre-release with a slash in its version, such as `v2/rc/1.2`, may not be
+recognized and can get into the brief. In a tag without a number it can be
+anywhere. Without a tag, one of the words anywhere in the title decides.
 
 **Parts of a page:** `/changelog`, `/changelog#one` and `/changelog#two` are
 three stories.
