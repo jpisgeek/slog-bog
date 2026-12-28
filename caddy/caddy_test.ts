@@ -1109,6 +1109,21 @@ Deno.test("inspect accepts only correlated current-invocation SSH evidence", asy
   const originalRandomUUID = crypto.randomUUID;
   crypto.randomUUID = () => requestId;
   try {
+    // The fixed request ID makes the script, and so its length, the same each time.
+    await assertRejects(() =>
+      model.methods.inspect.execute({}, {
+        ...ctx,
+        runModel: (request) => {
+          resource.attributes.args = {
+            ...runFields.args,
+            scriptBytes: new TextEncoder().encode(
+              String(request.arguments.script),
+            ).length,
+          };
+          return Promise.resolve({ ok: false, error: {} });
+        },
+      })
+    );
     await model.methods.inspect.execute({}, ctx);
     assertEquals(writes, [{
       ...result,
@@ -1215,8 +1230,29 @@ Deno.test("inspect accepts only correlated current-invocation SSH evidence", asy
       else delete copy[outer];
       invalidResources.push(copy as typeof resource);
     }
+    // The recorded arguments must be the ones this call sent.
+    const { args } = resource.attributes;
+    for (
+      const wrong of [
+        { ...args, interpreter: "bash" },
+        { ...args, sudo: true },
+        { ...args, scriptBytes: args.scriptBytes + 1 },
+        { ...args, okExitCodes: [0, 1] },
+        { ...args, okExitCodes: [] },
+        { ...args, PRIVATE_TEST_SENTINEL: "PRIVATE_TEST_SENTINEL" },
+        { ...args, interpreter: "PRIVATE_TEST_SENTINEL" },
+        { ...args, okExitCodes: undefined },
+      ]
+    ) {
+      invalidResources.push(
+        {
+          ...resource,
+          attributes: { ...resource.attributes, args: wrong },
+        } as typeof resource,
+      );
+    }
     for (const invalid of invalidResources) {
-      await assertRejects(
+      const error = await assertRejects(
         () =>
           model.methods.inspect.execute({}, {
             ...ctx,
@@ -1225,6 +1261,8 @@ Deno.test("inspect accepts only correlated current-invocation SSH evidence", asy
         Error,
         "invalid or mismatched",
       );
+      assertStringIncludes(String(error), "inspect before retrying");
+      assertEquals(String(error).includes("PRIVATE_TEST_SENTINEL"), false);
     }
     // @swamp/ssh 2026.11.26.1 flags truncated output: refused explicitly,
     // even when the kept bytes would parse, and nothing is written.
@@ -1561,6 +1599,7 @@ Deno.test("plan, apply and removal agree with the transaction and reject forged 
   const stored: Record<string, unknown>[] = [];
   let version = 0;
   let tamper: Record<string, unknown> | null = null;
+  let wrongArgs: Record<string, unknown> | null = null;
   const payloads: Record<string, unknown>[] = [];
   const fixture = String.raw`
 import ast
@@ -1628,6 +1667,11 @@ print(json.dumps(r))
           ...handleFields(modelId),
           attributes: {
             ...runFields,
+            args: {
+              ...runFields.args,
+              scriptBytes: new TextEncoder().encode(script).length,
+              ...wrongArgs,
+            },
             host: "YOUR_HOST",
             method: "script",
             exitCode: 0,
@@ -1720,6 +1764,32 @@ print(json.dumps(r))
     removal.expectedSha256 = String(stored.at(-1)?.afterSha256);
     await model.methods.remove.execute(removal, ctx);
     assertEquals(stored.at(-1)?.changed, false);
+    // Foreign evidence after a real change: the error says to inspect, nothing
+    // is recorded, and a blind repeat with the old digest is refused.
+    route.expectedSha256 = removal.expectedSha256;
+    const recorded = stored.length;
+    for (
+      const [method, input] of [["apply", route], ["remove", removal]] as const
+    ) {
+      wrongArgs = { sudo: "PRIVATE_TEST_SENTINEL" };
+      const refused = await assertRejects(
+        () => model.methods[method].execute(input, ctx),
+        Error,
+        "An apply or remove may have worked: inspect before retrying",
+      );
+      assertEquals(String(refused).includes("PRIVATE_TEST_SENTINEL"), false);
+      assertEquals(stored.length, recorded);
+      wrongArgs = null;
+      const text = await Deno.readTextFile(root + "/Caddyfile");
+      assertEquals(text.includes("@swamp_notes"), method === "apply");
+      await assertRejects(() => model.methods[method].execute(input, ctx));
+      assertEquals(await Deno.readTextFile(root + "/Caddyfile"), text);
+      removal.expectedSha256 = Array.from(
+        new Uint8Array(
+          await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+        ),
+      ).map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
     // rootRedirect end to end: plan, apply, then apply without it returns to
     // the plain bytes. Payloads without it never carry the key.
     assertEquals(payloads.some((p) => Object.hasOwn(p, "rootRedirect")), false);

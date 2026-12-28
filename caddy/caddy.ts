@@ -190,9 +190,13 @@ const ChildResource = z.object({
     signal: z.null(),
     stdout: z.string().max(16384),
     stderr: z.string().max(65536).optional(),
-    args: z.record(z.string().max(64), z.unknown()).refine(
-      (args) => Object.keys(args).length <= 32,
-    ),
+    // What @swamp/ssh records for `script`; execute() also compares the length.
+    args: z.object({
+      interpreter: z.literal("python3"),
+      sudo: z.literal(false),
+      scriptBytes: z.number().int().positive(),
+      okExitCodes: z.tuple([z.literal(0)]),
+    }).strict(),
     argv: z.array(z.string().max(4096)).max(256),
     error: z.undefined().optional(),
     // @swamp/ssh 2026.11.26.1 adds this flag; earlier versions omit it.
@@ -323,7 +327,7 @@ export const helperSource =
 
 /**
  * Digest of the 2026.12.08.1 helper. It renders a payload without the keys
- * below byte-identically, so it stays accepted until the next release.
+ * below byte-identically, so it stays accepted until the helper changes again.
  */
 export const PREVIOUS_HELPER_SHA256 =
   "926ae74976f535e21c315e145f70743429014f3dbfce9cc217383b874ebea8c1";
@@ -496,10 +500,12 @@ async function execute(
     !checked.success ||
     checked.data.name !== "run-script-" + global.host ||
     checked.data.metadata.ownerDefinition.ownerRef !== target.definition.id ||
-    checked.data.attributes.host !== global.host
+    checked.data.attributes.host !== global.host ||
+    checked.data.attributes.args.scriptBytes !==
+      new TextEncoder().encode(script).length
   ) {
     throw new Error(
-      "SSH invocation returned invalid or mismatched resource evidence",
+      "SSH invocation returned invalid or mismatched resource evidence. An apply or remove may have worked: inspect before retrying.",
     );
   }
   let parsed: unknown;
@@ -553,7 +559,7 @@ async function execute(
 /** Own Caddy extension: preserves the existing service, wildcard TLS and other routes. */
 export const model = {
   type: "@jpisgeek/caddy",
-  version: "2026.12.27.1",
+  version: "2026.12.28.1",
   globalArguments: Global,
   upgrades: [
     {
@@ -611,6 +617,13 @@ export const model = {
         "helper is no longer accepted. Global arguments and existing route " +
         "blocks are unchanged. Before a downgrade, remove every route that " +
         "uses basicAuth, and apply the others without streamResponses.",
+      upgradeAttributes: (old: Record<string, unknown>) => ({ ...old }),
+    },
+    {
+      toVersion: "2026.12.28.1",
+      description:
+        "Check every recorded argument of the SSH run against what was sent. " +
+        "The helper, global arguments and existing route blocks are unchanged.",
       upgradeAttributes: (old: Record<string, unknown>) => ({ ...old }),
     },
   ],

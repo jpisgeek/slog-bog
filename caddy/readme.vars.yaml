@@ -25,8 +25,8 @@ example: |
 caveats: |
   **Compatibility:** tested with Swamp `20261014.121640.0-sha.c5d1db96`
   (native `ctx.runModel` resource handles and definition UUID lookup),
-  `@swamp/ssh@2026.10.13.1` (the `script` arguments it passes are unchanged
-  through `@swamp/ssh@2026.10.23.1`), Python 3.9+ and Caddy 2.11.7
+  `@swamp/ssh@2026.10.13.1` (the `script` arguments it passes, and the ones it
+  expects back, are unchanged through `@swamp/ssh@2026.11.26.1`), Python 3.9+ and Caddy 2.11.7
   and 2.11.9. The declared
   platforms describe the Swamp controller, not a macOS systemd target.
   The target is Linux with an already active `caddy` service. This extension
@@ -139,7 +139,8 @@ caveats: |
   (sha256 `926ae74976f535e21c315e145f70743429014f3dbfce9cc217383b874ebea8c1`).
   A `plan` or `apply` with one of these keys is refused before sudo with a
   message to install the new helper; it is never rendered without the login.
-  The next release drops the earlier digest. The 2026.10.15.1 helper is no
+  The next release that changes the helper drops the earlier digest;
+  2026.12.28.1 has the helper of 2026.12.27.1. The 2026.10.15.1 helper is no
   longer accepted: every method, `inspect` included, is refused until you
   install the new helper. **Downgrade order:** the 2026.12.08.1 helper cannot
   parse a block with a login or streaming. Its `inspect` still works, because
@@ -241,8 +242,10 @@ security: |
   The SSH model remains responsible for connection/host-key policy.
 
   Success requires one current-invocation resource with matching definition,
-  host, method, name and request/action identifiers; latest-result fallback is
-  forbidden. Unknown execution inputs and contradictory helper answers fail
+  host, method, name and request/action identifiers, and the recorded run
+  arguments must be the ones that were sent; latest-result fallback is
+  forbidden. A later `@swamp/ssh` that records other arguments is refused, also
+  after a change: inspect before you retry. Unknown execution inputs and contradictory helper answers fail
   without writing an operation observation. Schema validation is not a general
   secret detector and cannot make an untrusted SSH server honest.
 
