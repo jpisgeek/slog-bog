@@ -335,7 +335,7 @@ export const PREVIOUS_HELPER_SHA256 =
 /** Route keys that only the helper this version emits can execute. */
 const NEW_HELPER_KEYS = ["basicAuth", "streamResponses"];
 
-/** Hex SHA-256 of the helper the host must carry. */
+/** Hex SHA-256 of the helper that this version emits. */
 export async function helperDigest(): Promise<string> {
   const bytes = new TextEncoder().encode(helperSource);
   const hash = await crypto.subtle.digest("SHA-256", bytes as BufferSource);

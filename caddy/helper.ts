@@ -6,8 +6,8 @@
  * service's environment file so validation provisions the same modules the
  * running service does, runs the transaction, and prints its result.
  *
- * The committed `swamp-caddy.py` must equal `driver + helperMain` byte for
- * byte; a test guards that. The extension calls only an installed helper with
+ * The committed `swamp-caddy.py` must equal `helperSource` in caddy.ts (two
+ * head lines, `driver` and `helperMain`) byte for byte; a test guards that. The extension calls only an installed helper with
  * that digest, or the previous helper for a payload that it can run.
  */
 export const helperMain = String.raw`

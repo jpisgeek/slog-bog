@@ -141,8 +141,8 @@ caveats: |
   message to install the new helper; it is never rendered without the login.
   The next release that changes the helper drops the earlier digest;
   2026.12.28.1 has the helper of 2026.12.27.1. The 2026.10.15.1 helper is no
-  longer accepted: every method, `inspect` included, is refused until you
-  install the new helper. **Downgrade order:** the 2026.12.08.1 helper cannot
+  longer accepted: `inspect`, `plan`, `apply` and `remove` are refused until
+  you install the new helper. **Downgrade order:** the 2026.12.08.1 helper cannot
   parse a block with a login or streaming. Its `inspect` still works, because
   it does not parse managed blocks, but its `plan`, `apply` and `remove`
   refuse every route in that file. First use the new helper to remove every
@@ -159,7 +159,7 @@ caveats: |
 
   Run `inspect`, `plan`, then `apply` serially in a Swamp workflow, binding
   each method to the successful inspection's digest. A plan provisions real
-  Caddy modules in a private staged directory. All methods, including inspect,
+  Caddy modules in a private staged directory. The four remote methods, `inspect` too,
   create/use the persistent empty root-owned `/etc/caddy/.swamp-caddy.lock`.
   It does not replace or reload the live configuration, but is not literally
   filesystem-read-only. A stale digest refuses the operation. An unchanged
