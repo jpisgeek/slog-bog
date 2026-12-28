@@ -103,7 +103,7 @@ export const Route = Removal.extend({
   rootRedirect: z.string().max(128).regex(
     /^(?:\/(?!\.\.?(?:\/|$))[a-zA-Z0-9._~-]+)+$/,
   ).optional().describe(
-    "Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it; every other request to / is proxied unchanged. Needs the helper this version emits",
+    "Optional local path without dot segments. Allowlisted browser GET / (Accept text/html, no Upgrade) gets a 302 to it, with basicAuth only after the login; this key changes no other request. Works with the helper this version emits and with the 2026.12.08.1 helper",
   ),
   basicAuth: z.object({
     username: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/),
@@ -134,7 +134,8 @@ const Result = z.object({
   backupPath: z.string().regex(
     /^\/etc\/caddy\/\.swamp-caddy-backups\/[a-f0-9]{64}-[a-f0-9]{32}\.Caddyfile$/,
   ).nullable(),
-  route: z.string().max(4096).nullable(),
+  // The longest block that Route allows has fewer than 5000 characters; a test guards that.
+  route: z.string().max(8192).nullable(),
 }).strict();
 const Operation = Result.extend({
   transport: z.object({
@@ -190,9 +191,13 @@ const ChildResource = z.object({
     signal: z.null(),
     stdout: z.string().max(16384),
     stderr: z.string().max(65536).optional(),
-    args: z.record(z.string().max(64), z.unknown()).refine(
-      (args) => Object.keys(args).length <= 32,
-    ),
+    // What @swamp/ssh records for `script`; execute() also compares the length.
+    args: z.object({
+      interpreter: z.literal("python3"),
+      sudo: z.literal(false),
+      scriptBytes: z.number().int().positive(),
+      okExitCodes: z.tuple([z.literal(0)]),
+    }).strict(),
     argv: z.array(z.string().max(4096)).max(256),
     error: z.undefined().optional(),
     // @swamp/ssh 2026.11.26.1 adds this flag; earlier versions omit it.
@@ -323,7 +328,7 @@ export const helperSource =
 
 /**
  * Digest of the 2026.12.08.1 helper. It renders a payload without the keys
- * below byte-identically, so it stays accepted until the next release.
+ * below byte-identically, so it stays accepted until the helper changes again.
  */
 export const PREVIOUS_HELPER_SHA256 =
   "926ae74976f535e21c315e145f70743429014f3dbfce9cc217383b874ebea8c1";
@@ -331,7 +336,7 @@ export const PREVIOUS_HELPER_SHA256 =
 /** Route keys that only the helper this version emits can execute. */
 const NEW_HELPER_KEYS = ["basicAuth", "streamResponses"];
 
-/** Hex SHA-256 of the helper the host must carry. */
+/** Hex SHA-256 of the helper that this version emits. */
 export async function helperDigest(): Promise<string> {
   const bytes = new TextEncoder().encode(helperSource);
   const hash = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
@@ -476,7 +481,7 @@ async function execute(
   ctx.signal.throwIfAborted();
   if (!invocation.ok || invocation.resources.length !== 1) {
     throw new Error(
-      "Swamp transport operation failed; inspect the SSH model method report. Raw diagnostics withheld." +
+      "Swamp transport operation failed; inspect the SSH model method report. Raw diagnostics withheld. An apply or remove may have worked: inspect before retrying." +
         (NEW_HELPER_KEYS.some((key) => Object.hasOwn(payload, key))
           ? " basicAuth and streamResponses need the helper this version emits (sha256 " +
             await helperDigest() + "); install it before retrying."
@@ -496,28 +501,38 @@ async function execute(
     !checked.success ||
     checked.data.name !== "run-script-" + global.host ||
     checked.data.metadata.ownerDefinition.ownerRef !== target.definition.id ||
-    checked.data.attributes.host !== global.host
+    checked.data.attributes.host !== global.host ||
+    checked.data.attributes.args.scriptBytes !==
+      new TextEncoder().encode(script).length
   ) {
     throw new Error(
-      "SSH invocation returned invalid or mismatched resource evidence",
+      "SSH invocation returned invalid or mismatched resource evidence. An apply or remove may have worked: inspect before retrying.",
     );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(checked.data.attributes.stdout);
   } catch {
-    throw new Error("Helper answer was not JSON; inspect the SSH model record");
+    throw new Error(
+      "Helper answer was not JSON; inspect the SSH model record. An apply or remove may have worked: inspect before retrying.",
+    );
   }
   const failure = z.object({ error: z.string() }).safeParse(parsed);
   if (failure.success) {
     throw new Error(
-      "Caddy helper refused; inspect the protected SSH model record. Raw diagnostics withheld.",
+      "Caddy helper refused; inspect the protected SSH model record. Raw diagnostics withheld. An apply or remove may have worked: inspect before retrying.",
     );
   }
-  const result = parseClosed(Result, parsed);
+  const answer = Result.safeParse(parsed);
+  if (!answer.success) {
+    throw new Error(
+      "Helper answer has unsupported fields or values; details withheld. An apply or remove may have worked: inspect before retrying.",
+    );
+  }
+  const result = answer.data;
   if (result.requestId !== requestId || result.action !== action) {
     throw new Error(
-      "Helper response does not match this request; inspect before retrying",
+      "Helper response does not match this request. An apply or remove may have worked: inspect before retrying.",
     );
   }
   if (
@@ -534,7 +549,7 @@ async function execute(
           )))
   ) {
     throw new Error(
-      "Helper response contradicts the requested operation; details withheld",
+      "Helper response contradicts the requested operation; details withheld. An apply or remove may have worked: inspect before retrying.",
     );
   }
   const handle = await ctx.writeResource("operation", action, {
@@ -553,7 +568,7 @@ async function execute(
 /** Own Caddy extension: preserves the existing service, wildcard TLS and other routes. */
 export const model = {
   type: "@jpisgeek/caddy",
-  version: "2026.12.27.1",
+  version: "2026.12.28.1",
   globalArguments: Global,
   upgrades: [
     {
@@ -613,6 +628,14 @@ export const model = {
         "uses basicAuth, and apply the others without streamResponses.",
       upgradeAttributes: (old: Record<string, unknown>) => ({ ...old }),
     },
+    {
+      toVersion: "2026.12.28.1",
+      description:
+        "Check every recorded argument of the SSH run against what was sent. " +
+        "Accept the answer for the longest valid route. " +
+        "The helper, global arguments and existing route blocks are unchanged.",
+      upgradeAttributes: (old: Record<string, unknown>) => ({ ...old }),
+    },
   ],
   resources: {
     operation: {
@@ -634,7 +657,7 @@ export const model = {
   files: {
     helper: {
       description:
-        "The exact root-owned helper to install on the host as helperPath; the extension refuses any other bytes there",
+        "The exact root-owned helper to install on the host as helperPath; the extension refuses any other bytes there, except the previous helper for routes that it can run",
       contentType: "text/x-python",
       lifetime: "7d",
       garbageCollection: 5,

@@ -11,6 +11,7 @@ import {
   wrapperScript,
 } from "./caddy.ts";
 import {
+  assert,
   assertEquals,
   assertRejects,
   assertStringIncludes,
@@ -40,6 +41,17 @@ const handleFields = (modelId: string) => ({
     ownerDefinition: { ownerType: "model-method", ownerRef: modelId },
   },
 });
+const digestOf = async (text: string) =>
+  Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+    ),
+  ).map((b) => b.toString(16).padStart(2, "0")).join("");
+const longNetworks = Array.from(
+  { length: 32 },
+  (_, i) =>
+    (0x2001 + i).toString(16) + ":db81:aaaa:bbbb:cccc:dddd:eeee:ffff/128",
+);
 const runFields = {
   transport: "ssh",
   startedAt: "2026-12-04T17:37:14.767Z",
@@ -1109,6 +1121,21 @@ Deno.test("inspect accepts only correlated current-invocation SSH evidence", asy
   const originalRandomUUID = crypto.randomUUID;
   crypto.randomUUID = () => requestId;
   try {
+    // The fixed request ID makes the script, and so its length, the same each time.
+    await assertRejects(() =>
+      model.methods.inspect.execute({}, {
+        ...ctx,
+        runModel: (request) => {
+          resource.attributes.args = {
+            ...runFields.args,
+            scriptBytes: new TextEncoder().encode(
+              String(request.arguments.script),
+            ).length,
+          };
+          return Promise.resolve({ ok: false, error: {} });
+        },
+      })
+    );
     await model.methods.inspect.execute({}, ctx);
     assertEquals(writes, [{
       ...result,
@@ -1129,8 +1156,9 @@ Deno.test("inspect accepts only correlated current-invocation SSH evidence", asy
       {
         ...resource,
         metadata: {
+          ...resource.metadata,
           ownerDefinition: {
-            ownerType: "model-method",
+            ...resource.metadata.ownerDefinition,
             ownerRef: requestId,
           },
         },
@@ -1215,8 +1243,29 @@ Deno.test("inspect accepts only correlated current-invocation SSH evidence", asy
       else delete copy[outer];
       invalidResources.push(copy as typeof resource);
     }
+    // The recorded arguments must be the ones this call sent.
+    const { args } = resource.attributes;
+    for (
+      const wrong of [
+        { ...args, interpreter: "bash" },
+        { ...args, sudo: true },
+        { ...args, scriptBytes: args.scriptBytes + 1 },
+        { ...args, okExitCodes: [0, 1] },
+        { ...args, okExitCodes: [] },
+        { ...args, PRIVATE_TEST_SENTINEL: "PRIVATE_TEST_SENTINEL" },
+        { ...args, interpreter: "PRIVATE_TEST_SENTINEL" },
+        { ...args, okExitCodes: undefined },
+      ]
+    ) {
+      invalidResources.push(
+        {
+          ...resource,
+          attributes: { ...resource.attributes, args: wrong },
+        } as typeof resource,
+      );
+    }
     for (const invalid of invalidResources) {
-      await assertRejects(
+      const error = await assertRejects(
         () =>
           model.methods.inspect.execute({}, {
             ...ctx,
@@ -1225,6 +1274,8 @@ Deno.test("inspect accepts only correlated current-invocation SSH evidence", asy
         Error,
         "invalid or mismatched",
       );
+      assertStringIncludes(String(error), "inspect before retrying");
+      assertEquals(String(error).includes("PRIVATE_TEST_SENTINEL"), false);
     }
     // @swamp/ssh 2026.11.26.1 flags truncated output: refused explicitly,
     // even when the kept bytes would parse, and nothing is written.
@@ -1561,6 +1612,7 @@ Deno.test("plan, apply and removal agree with the transaction and reject forged 
   const stored: Record<string, unknown>[] = [];
   let version = 0;
   let tamper: Record<string, unknown> | null = null;
+  let wrongArgs: Record<string, unknown> | null = null;
   const payloads: Record<string, unknown>[] = [];
   const fixture = String.raw`
 import ast
@@ -1628,6 +1680,11 @@ print(json.dumps(r))
           ...handleFields(modelId),
           attributes: {
             ...runFields,
+            args: {
+              ...runFields.args,
+              scriptBytes: new TextEncoder().encode(script).length,
+              ...wrongArgs,
+            },
             host: "YOUR_HOST",
             method: "script",
             exitCode: 0,
@@ -1720,6 +1777,36 @@ print(json.dumps(r))
     removal.expectedSha256 = String(stored.at(-1)?.afterSha256);
     await model.methods.remove.execute(removal, ctx);
     assertEquals(stored.at(-1)?.changed, false);
+    // Foreign evidence after a real change: the error says to inspect, nothing
+    // is recorded, and a blind repeat with the old digest is refused.
+    route.expectedSha256 = removal.expectedSha256;
+    const recorded = stored.length;
+    for (
+      const [method, input] of [["apply", route], ["remove", removal]] as const
+    ) {
+      wrongArgs = { sudo: "PRIVATE_TEST_SENTINEL" };
+      const refused = await assertRejects(
+        () => model.methods[method].execute(input, ctx),
+        Error,
+        "An apply or remove may have worked: inspect before retrying",
+      );
+      assertEquals(String(refused).includes("PRIVATE_TEST_SENTINEL"), false);
+      assertEquals(stored.length, recorded);
+      wrongArgs = null;
+      const text = await Deno.readTextFile(root + "/Caddyfile");
+      assertEquals(text.includes("@swamp_notes"), method === "apply");
+      await assertRejects(
+        () => model.methods[method].execute(input, ctx),
+        Error,
+        "changed since",
+      );
+      assertEquals(await Deno.readTextFile(root + "/Caddyfile"), text);
+      removal.expectedSha256 = Array.from(
+        new Uint8Array(
+          await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+        ),
+      ).map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
     // rootRedirect end to end: plan, apply, then apply without it returns to
     // the plain bytes. Payloads without it never carry the key.
     assertEquals(payloads.some((p) => Object.hasOwn(p, "rootRedirect")), false);
@@ -1792,6 +1879,50 @@ print(json.dumps(r))
       Error,
       "contradicts the requested operation",
     );
+    // Each refusal of an answer, after a change that worked, says that it may have worked.
+    for (
+      const bad of [
+        { extra: "private-marker" },
+        { error: "private-marker" },
+        { route: "x".repeat(8193) },
+        { requestId: "00000000-0000-4000-8000-000000000009" },
+        { serviceActive: false },
+      ]
+    ) {
+      tamper = bad;
+      login.streamResponses = !login.streamResponses;
+      const before = await Deno.readTextFile(root + "/Caddyfile");
+      login.expectedSha256 = await digestOf(before);
+      const error = await assertRejects(
+        () => model.methods.apply.execute(login, ctx),
+        Error,
+        "An apply or remove may have worked: inspect before retrying.",
+      );
+      assertEquals(error.message.includes("private-marker"), false);
+      assert(await Deno.readTextFile(root + "/Caddyfile") !== before);
+    }
+    // The longest route that this proxy takes works end to end.
+    tamper = {};
+    const long = {
+      ...login,
+      name: "l".repeat(32),
+      hostname: "l".repeat(63) + "." + login.wildcardDomain,
+      upstream: "u".repeat(63) + "." + "v".repeat(63) + "." + "w".repeat(63) +
+        "." + "x".repeat(61) + ":65535",
+      allowedCidrs: longNetworks,
+      rootRedirect: "/" + "r".repeat(127),
+      basicAuth: {
+        username: "u".repeat(32),
+        hashFile: "/etc/caddy/auth/" + "f".repeat(64) + ".hash",
+      },
+      streamResponses: true,
+      expectedSha256: await digestOf(
+        await Deno.readTextFile(root + "/Caddyfile"),
+      ),
+    };
+    await model.methods.apply.execute(long, ctx);
+    const length = String(stored.at(-1)?.route).length;
+    assert(length > 4096, String(length));
   } finally {
     await Deno.remove(root, { recursive: true });
   }
@@ -1936,4 +2067,47 @@ print(json.dumps({'codes':codes,'seen':[[s.get('rootRedirect'),s.get('basicAuth'
       "Caddy operation refused or failed; inspect protected host state before retrying",
     ],
   });
+});
+
+Deno.test("the longest valid route fits in the answer that is accepted", () => {
+  const domain = ["a".repeat(63), "b".repeat(63), "c".repeat(60)].join(".");
+  const longest = expectedRoute(Route.parse({
+    name: "a".repeat(32),
+    hostname: "h".repeat(63) + "." + domain,
+    wildcardDomain: domain,
+    expectedSha256: "a".repeat(64),
+    upstream: "u".repeat(253) + ":65535",
+    upstreamScheme: "https",
+    upstreamCaFile: "/etc/caddy/trust/" + "k".repeat(234) + ".pem",
+    allowedCidrs: longNetworks,
+    rootRedirect: "/" + "r".repeat(127),
+    basicAuth: {
+      username: "u".repeat(32),
+      hashFile: "/etc/caddy/auth/" + "f".repeat(64) + ".hash",
+    },
+    streamResponses: true,
+  }));
+  assert(longest.length > 4096 && longest.length < 5000);
+  // The schema of the stored operation is the schema of the answer, with the transport.
+  const operation = {
+    requestId: "00000000-0000-4000-8000-000000000001",
+    action: "apply",
+    beforeSha256: "a".repeat(64),
+    afterSha256: "b".repeat(64),
+    changed: true,
+    validated: true,
+    serviceActive: true,
+    backupPath: null,
+    route: longest,
+    transport: {
+      modelId: "00000000-0000-4000-8000-000000000002",
+      host: "YOUR_HOST",
+      name: "run-script-YOUR_HOST",
+      version: 1,
+    },
+  };
+  assertEquals(
+    model.resources.operation.schema.parse(operation).route,
+    longest,
+  );
 });
