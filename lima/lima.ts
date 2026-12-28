@@ -49,6 +49,10 @@ const LOOPBACK = /^127\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}$/;
 
 /** Output cap per stream. Lima's largest legitimate answer is kilobytes. */
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+/** `limactl list` prints the whole configuration of every VM in the home. */
+const MAX_LIST_BYTES = 16 * 1024 * 1024;
+/** So that the list of a VM that was created can always be read again. */
+const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_DETAIL_CHARS = 200;
 
 /**
@@ -508,7 +512,12 @@ export async function runLimactl(
     if (termination.aborted) terminate();
     try {
       const [stdout, stderr, status] = await Promise.all([
-        readCapped(child.stdout, MAX_OUTPUT_BYTES, kill, termination),
+        readCapped(
+          child.stdout,
+          sub[0] === "list" ? MAX_LIST_BYTES : MAX_OUTPUT_BYTES,
+          kill,
+          termination,
+        ),
         readCapped(child.stderr, MAX_OUTPUT_BYTES, kill, termination),
         child.status,
       ]);
@@ -1422,6 +1431,18 @@ export async function validateHome(g: GlobalArgs): Promise<string[]> {
 export async function validatePaths(g: GlobalArgs): Promise<void> {
   const homes = await validateHome(g);
   const real = g.limaHome;
+  // validateHome made sure that this path has no symlinks in it.
+  for (let dir = real; dir !== ""; dir = dir.slice(0, dir.lastIndexOf("/"))) {
+    try {
+      await Deno.lstat(`${dir}/lima.yaml`);
+    } catch (e) {
+      if (e instanceof Deno.errors.NotFound) continue;
+      throw new Error("cannot check that limaHome is outside every VM");
+    }
+    throw new Error(
+      "limaHome is inside the directory of a Lima VM, and would be deleted with that VM",
+    );
+  }
   for (const mount of g.mounts) {
     const target = await Deno.realPath(mount.location).catch(() => {
       throw new Error("a mount location does not exist or cannot be read");
@@ -1435,6 +1456,33 @@ export async function validatePaths(g: GlobalArgs): Promise<void> {
     if (under(target, real) || under(real, target)) {
       throw new Error("mount target overlaps the Lima home");
     }
+  }
+}
+
+/**
+ * limactl delete removes the instance directory with everything in it. For a
+ * Linux VM on vz Lima makes files there and no directory, so a directory is
+ * somebody else's: another Lima home, for example. Throws when it cannot look.
+ */
+export async function requireNoForeignContent(g: GlobalArgs): Promise<void> {
+  const dir = instanceDir(g);
+  let found: string | undefined;
+  try {
+    if (await Deno.realPath(dir) !== dir) throw new Error("aliased");
+    for await (const entry of Deno.readDir(dir)) {
+      if (entry.isDirectory) found ??= entry.name;
+    }
+  } catch {
+    throw new Error(
+      "refusing to destroy: cannot check what the VM's directory holds. Nothing was deleted",
+    );
+  }
+  if (found !== undefined) {
+    throw new Error(
+      `refusing to destroy: the VM's directory holds a directory that Lima did not make (${
+        safeText(found, 64)
+      }), and it would be deleted too. Move it away first. Nothing was deleted`,
+    );
   }
 }
 
@@ -1487,11 +1535,15 @@ export function guestMountsCheck(g: GlobalArgs, line: string) {
     };
   }
   const shares = all.filter((s) => / (virtiofs|9p|fuse\.sshfs)$/.test(s));
+  const approved = g.mounts.map((m) => `${m.location} virtiofs`);
+  // Only numbers: a path in the guest is the guest's own text.
+  const extra = shares.filter((s) => !approved.includes(s)).length;
+  const missing = approved.filter((s) => !shares.includes(s)).length;
   return {
     name,
-    pass: canonical([...shares].sort()) ===
-      canonical(g.mounts.map((m) => `${m.location} virtiofs`).sort()),
-    detail: safeText(`guest=${JSON.stringify(shares)}`),
+    pass: canonical([...shares].sort()) === canonical([...approved].sort()),
+    detail:
+      `${approved.length} approved, ${shares.length} in the guest: ${missing} missing, ${extra} not approved`,
   };
 }
 
@@ -1520,6 +1572,19 @@ async function requireStartConfig(g: GlobalArgs, obs: Observation) {
       }; run plan and inspect`,
     );
   }
+}
+
+/** What is wrong with the size of the rendered config, as Lima would print it; or null. */
+export function configTooLarge(rendered: Rendered): string | null {
+  // Lima prints these characters as six bytes each.
+  const text = JSON.stringify(rendered).replace(
+    /[<>&\u2028\u2029]/g,
+    "\\u0000",
+  );
+  const bytes = new TextEncoder().encode(text).length;
+  return bytes <= MAX_CONFIG_BYTES
+    ? null
+    : `the rendered config is ${bytes} bytes and the limit is ${MAX_CONFIG_BYTES}; shorten the provisioning scripts`;
 }
 
 async function writeTemplate(
@@ -1715,6 +1780,8 @@ export const model = {
           prerequisites.push((e as Error).message);
         }
         const rendered = scripts && renderTemplate(g, scripts);
+        const tooLarge = rendered && configTooLarge(rendered);
+        if (tooLarge) prerequisites.push(tooLarge);
         const configHash = rendered ? await sha256Hex(canonical(rendered)) : "";
         let validated = false;
         if (rendered && obs.host.limactl === "ok") {
@@ -1820,6 +1887,8 @@ export const model = {
             }…; run plan again`,
           );
         }
+        const tooLarge = configTooLarge(rendered);
+        if (tooLarge) throw new Error(`refusing to create: ${tooLarge}`);
         const release = await acquireLock(g, "create", ctx.logger);
         try {
           await validatePaths(g);
@@ -2088,6 +2157,7 @@ export const model = {
               `destroy needs a stopped instance; it is ${obs.instance.status}`,
             );
           }
+          await requireNoForeignContent(g);
           const r = await runLimactl(
             g,
             ["delete", g.name],

@@ -29,6 +29,7 @@ import {
   childEnv,
   compareConfig,
   configChecks,
+  configTooLarge,
   GlobalArgsSchema,
   guestMountsCheck,
   limactlArgs,
@@ -41,6 +42,7 @@ import {
   parseList,
   readDirIdentity,
   renderTemplate,
+  requireNoForeignContent,
   runLimactl,
   safeText,
   sha256Hex,
@@ -1751,7 +1753,13 @@ Deno.test("create: a cancel while limactl create runs still binds the marker to 
       Error,
       "caller cancelled",
     );
+    // Bounded: a create that ends early, or never starts the fake, must fail
+    // this test and not hang it.
+    let ended = false;
+    run.then(() => ended = true, () => ended = true);
+    const deadline = Date.now() + 10_000;
     while (!await Deno.stat(`${f.dir}/made`).catch(() => null)) {
+      assert(!ended && Date.now() < deadline, "the fake create did not start");
       await new Promise((r) => setTimeout(r, 10));
     }
     stop.abort(new Error("caller cancelled"));
@@ -1892,6 +1900,109 @@ Deno.test("plan: a script that is not the reviewed one is not rendered, hashed o
   }
 });
 
+Deno.test("a Lima home inside a VM is refused, and destroy keeps a VM that holds another home", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const { inst } = await ownedFixture(f);
+    const inner = GlobalArgsSchema.parse(
+      withFake(f, { limaHome: `${inst.dir}/deep/inner` }),
+    );
+    // The VM's directory has a lima.yaml; the inner home need not exist yet.
+    await assertRejects(
+      () => validatePaths(inner),
+      Error,
+      "inside the directory of a Lima VM",
+    );
+    const destroy = () =>
+      behavior.methods.destroy.execute({
+        confirmName: "assistant-vm",
+        preservation: "no-unique-data",
+      }, fakeCtx(withFake(f)).ctx as any);
+    await Deno.mkdir(`${inst.dir}/deep/inner/b`, { recursive: true });
+    await assertRejects(destroy, Error, "directory that Lima did not make");
+    await Deno.remove(`${inst.dir}/deep`, { recursive: true });
+    // A link is only unlinked by the delete, so it does not block.
+    await Deno.symlink(f.dir, `${inst.dir}/link`);
+    await requireNoForeignContent(GlobalArgsSchema.parse(withFake(f)));
+    // When the look itself fails, nothing is deleted.
+    using _readDir = {
+      [Symbol.dispose]: ((real) => () => {
+        Deno.readDir = real;
+      })(Deno.readDir),
+    };
+    Deno.readDir = () => {
+      throw new Deno.errors.PermissionDenied("no");
+    };
+    await assertRejects(destroy, Error, "cannot check what");
+    assert(!(await f.calls()).some((c) => c.includes(" delete ")));
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("a config that Lima's list could not give back is refused by plan and create", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const file = `${f.dir}/big.sh`;
+    // 200,000 characters that Lima prints as six bytes each.
+    const script = "<".repeat(200_000);
+    await Deno.writeTextFile(file, script);
+    const g = withFake(f, {
+      provision: [{ mode: "system", file, sha256: await sha256Hex(script) }],
+    });
+    const rendered = renderTemplate(GlobalArgsSchema.parse(g), [script]);
+    assertStringIncludes(configTooLarge(rendered)!, "the limit is 1048576");
+    assertEquals(
+      configTooLarge(
+        renderTemplate(GlobalArgsSchema.parse(g), ["a".repeat(1_000_000)]),
+      ),
+      null,
+    );
+    const r = fakeCtx(g);
+    await behavior.methods.plan.execute({}, r.ctx as any);
+    const plan = r.written["plan-assistant-vm"] as any;
+    assertEquals(plan.action, "blocked-prerequisites");
+    await assertRejects(
+      () =>
+        behavior.methods.create.execute(
+          { configHash: plan.configHash },
+          fakeCtx(g).ctx as any,
+        ),
+      Error,
+      "refusing to create: the rendered config",
+    );
+    assert(!(await f.calls()).some((c) => c.includes(" create ")));
+    // A list of several large VMs, over the cap of other commands, is read.
+    const inst = { name: "other", config: "a".repeat(3_000_000) };
+    await f.set("out.list", JSON.stringify(inst));
+    const obs = await observe(
+      GlobalArgsSchema.parse(g),
+      id,
+      new AbortController().signal,
+      "inspect",
+    );
+    assertEquals(obs.host.limactl, "ok");
+    assertEquals(obs.host.instancesInHome, 1);
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("a script with {{: start refuses only when Lima changed the text", () => {
+  const g = GlobalArgsSchema.parse(args({
+    provision: [{ mode: "system", file: "/srv/p.sh", sha256: "0".repeat(64) }],
+  }));
+  const script = "echo '{{'";
+  const kept = printed(g, [script]);
+  assertEquals(compareConfig(g, [script], kept).blocking, []);
+  const evaluated = printed(g, ["echo assistant-vm"]);
+  assertEquals(compareConfig(g, ["echo {{.Name}}"], evaluated).blocking, [
+    "provision[0].script (differs)",
+  ]);
+});
+
 Deno.test("guest mounts must have the approved place and be virtiofs", () => {
   const g = GlobalArgsSchema.parse(
     args({ mounts: [{ location: "/srv/share" }] }),
@@ -1901,7 +2012,12 @@ Deno.test("guest mounts must have the approved place and be virtiofs", () => {
   assert(!pass("/ ext4;"));
   assert(!pass("/ ext4;/srv/share fuse.sshfs;"));
   assert(!pass("/ ext4;/srv/share 9p;"));
-  assert(!pass("/ ext4;/srv/share virtiofs;/srv/more virtiofs;"));
+  assert(!pass("/ ext4;/srv/share virtiofs;/srv/share virtiofs;"));
+  assertEquals(guestMountsCheck(g, "/ ext4;/SECRET virtiofs;"), {
+    name: "guest-mounts",
+    pass: false,
+    detail: "1 approved, 1 in the guest: 1 missing, 1 not approved",
+  });
   assert(!pass(""));
 });
 
@@ -1930,6 +2046,14 @@ Deno.test("verify: a degraded guest is read, and an unreachable one says so", as
       (await f.calls()).some((c) => c.endsWith("is-system-running || true")),
     );
     assertEquals(checks["guest-mounts"].pass, true);
+    // The guest's own path stays out of the stored record.
+    await f.set(
+      "out.shell",
+      "aarch64\nubuntu 24.04\n/ ext4;/SECRET virtiofs;\nrunning\n",
+    );
+    checks = await verify();
+    assertEquals(checks["guest-mounts"].pass, false);
+    assert(!JSON.stringify(checks).includes("SECRET"));
     // Definition and VM changed alike after create: the marker still tells.
     await f.set(
       "out.list",
