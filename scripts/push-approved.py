@@ -1,5 +1,6 @@
 """Private gate 8 helper for publish.sh. Never retry a push."""
 import base64
+from contextlib import suppress
 from collections import Counter
 import errno
 import fcntl
@@ -96,7 +97,7 @@ def finish(output, name, package, version, channel, content, first, *files):
     require(type(approved["schema"]) is int, "invalid schema")
     approved["warnings"].sort(key=lambda w: w["message"])
     require(approved == facts, "approval no longer matches release")
-    return push(facts, report)
+    return push(facts, report, bool(first))
 
 
 LOG = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z \[(INF|WRN)\] extension·push: (.*)")
@@ -113,7 +114,7 @@ def quoted(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def push(facts, report):
+def push(facts, report, expect_drift):
     ref = facts["package"] + "@" + facts["version"]
     channel = facts["channel"]
     final = f"Push {ref} to registry (channel: {channel})? [y/N] "
@@ -195,7 +196,13 @@ def push(facts, report):
                         "unexpected final confirmation")
                 require(not warnings or (warnings == DRIFT and
                         facts["registryState"].split()[0] in ("missing", "withdrawn")),
-                        "unexpected warning")
+                        "unexpected warning for registry state")
+                require(bool(warnings) == expect_drift, "drift differs from dry run 2")
+                current = subprocess.check_output(
+                    ["deno", "run", "--allow-read", "--allow-run", "scripts/content-hash.ts",
+                     facts["name"] + "/manifest.yaml"], text=True,
+                    timeout=max(0, deadline - time.monotonic()))
+                require(current.rstrip("\n") == facts["contentHash"], "content changed before consent")
                 require(os.getenv("SLOG_BOG_PUBLISH_STOPPED") != "1", "publishing stopped")
             else:
                 require(not pending.endswith((b"[y/N] ", b"> ")), "unexpected prompt")
@@ -205,16 +212,25 @@ def push(facts, report):
             pending = b""
         if child.wait(timeout=max(0, deadline-time.monotonic())) == 0 and matched and not pending:
             return 0
-    except (ValueError, OSError, subprocess.TimeoutExpired) as error:
-        print(error, file=sys.stderr)
+        diagnose("push ended without confirmed success")
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        diagnose(error)
     finally:
-        if slave is not None:
-            os.close(slave)
-        os.close(master)
-        if child and child.poll() is None:
-            child.kill()
-            child.wait()
+        for fd in (slave, master):
+            if fd is not None:
+                with suppress(OSError):
+                    os.close(fd)
+        with suppress(OSError):
+            if child and child.poll() is None:
+                child.kill()
+                child.wait()
     return 4 if sent else 3
+
+
+def diagnose(error):
+    # Avoid a buffered stderr flush at shutdown changing the upload status.
+    with suppress(OSError):
+        os.write(2, ("publish: " + " ".join(str(error).splitlines()) + "\n").encode(errors="replace"))
 
 
 if __name__ == "__main__":
@@ -226,4 +242,5 @@ if __name__ == "__main__":
         else:
             sys.exit(2)
     except (ValueError, KeyError, AttributeError, TypeError, OSError, subprocess.CalledProcessError) as error:
-        sys.exit("REFUSING: " + str(error))
+        diagnose(error)
+        sys.exit(1)

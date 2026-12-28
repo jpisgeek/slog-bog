@@ -173,18 +173,20 @@ In a moved file, SAME needs at least three consecutive lines, two with at least 
 
 ## Approval by file
 
-Run `scripts/publish.sh <name> --prepare <facts.json> [--channel beta|rc]`.
-It runs both dry runs and writes a new file. It never pushes. Use a new path
+Run `scripts/publish.sh <name> --prepare <facts.json> [--channel beta|rc]`. It
+runs both dry runs and writes a new file. It never pushes. Use a new path
 outside the checkout. The default channel is stable.
 
 Have the approver review the facts and record the SHA-256 of those exact bytes.
 Pass the digest from that trusted record to
 `scripts/publish.sh <name> --approved <facts.json> --approved-sha256 <digest>`.
-The command repeats the gates with the stored PASS and the approved channel.
-It refuses ambiguous reports and warnings it cannot match on screen.
-Keep the checkout exclusive until the command exits.
+The command repeats the gates with the stored PASS and the approved channel. It
+refuses ambiguous reports and warnings it cannot match on screen. The
+first-publish drift warning must appear on both dry run 2 and the push screen or
+on neither. The helper checks the content hash again before consent. Keep the
+checkout exclusive until the command exits.
 
 Exit 0 confirms publication in approved mode. Exit 3 means the helper stopped
 before final consent. Exit 4 means the result is uncertain. Check the registry
-before taking further action. Never retry automatically. The interactive
-command still requires `JP-GO`.
+before taking further action. Never retry automatically. The interactive command
+still requires `JP-GO`.

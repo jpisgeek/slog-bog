@@ -98,9 +98,14 @@ case " $* " in
     esac
     echo "  y = publish $ref to $channel now"
     echo "  N = exit; nothing is pushed"
+    case "${STUB_SCREEN:-}" in
+      question) channel=rc ;;
+      edit) echo "// changed" >> pubtest/pubtest.ts ;;
+    esac
     ask "Push $ref to registry (channel: $channel)?"
     echo yes >> "$STUB_STATE/upload"
     [ "${STUB_SCREEN:-}" != die ] || exit 1
+    [ "${STUB_SCREEN:-}" != silent ] || exit 0
     log INF "Pushed \"$ref\""
     log INF "Channel: \"$channel\""
     exit 0 ;;
@@ -445,11 +450,50 @@ for screen in extra bump wrong license die; do
     check "unexpected screen $screen refuses" eval '[ $rc = 3 ] && ! [ -e "$STUB_STATE/upload" ]'
   fi
 done
+rm -f "$STUB_STATE/upload"
+STUB_SCREEN=silent approve
+check "zero without publication is unclear" eval '[ $rc = 4 ] && [ -s "$STUB_STATE/upload" ]'
+rm -f "$STUB_STATE/upload"
+STUB_SCREEN=question approve
+check "wrong final question alone refuses" eval '[ $rc = 3 ] && ! [ -e "$STUB_STATE/upload" ]'
 STUB_SCREEN=drift approve
+check "unexpected first publish drift refuses" eval '[ $rc = 3 ] && ! [ -e "$STUB_STATE/upload" ]'
+never='{"check":"version-drift","output":"no previously published version found","cause":"never-published"}'
+drift="{\"warnings\":{\"versionDrift\":[$never]}}"
+STUB_DRY_MERGE="$drift" approve
+check "missing screen drift refuses" eval '[ $rc = 3 ] && ! [ -e "$STUB_STATE/upload" ]'
+STUB_DRY_MERGE="$drift" STUB_SCREEN=drift approve
 check "first publish drift is allowed for missing package" eval '[ $rc = 0 ]'
 rm -f "$(verdict_file)"
 approve
 check "missing verdict never calls the model" eval '[ $rc != 0 ] && [ "$(codex_calls)" = 1 ]'
+
+new_case
+run_publish "" --prepare facts
+digest="$(digest_of "$case_dir/facts")"
+STUB_EDIT_ON_DRY=4 approve
+check "edit during approved dry run 2 stops before push" eval '[ $rc = 1 ] && ! pushed && has "content hash changed"'
+
+new_case
+export STUB_INFO=live
+run_publish "" --prepare facts
+digest="$(digest_of "$case_dir/facts")"
+STUB_SCREEN=drift approve
+check "live state forbids drift" eval '[ $rc = 3 ] && has "unexpected warning for registry state" && ! [ -e "$STUB_STATE/upload" ]'
+STUB_SCREEN=edit approve
+check "edit before final prompt refuses consent" eval '[ $rc = 3 ] && has "content changed before consent" && ! [ -e "$STUB_STATE/upload" ]'
+
+new_case
+run_publish "" --prepare facts
+digest="$(digest_of "$case_dir/facts")"
+reports="$case_dir/reviews/pubtest/swamp-extension-review"
+cp "$reports/_t_pubtest-STUBHASH.json" "$reports/second.json"
+approve
+check "two reports for one version refuse" eval '[ $rc = 1 ] && has "need exactly one report" && ! pushed'
+
+new_case
+run_publish JP-GO --channel ""
+check "empty channel means stable" eval '[ $rc = 0 ] && pushed && has "channel   : stable"'
 
 new_case
 export STUB_REPORT=issue
