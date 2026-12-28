@@ -7,8 +7,8 @@
  * running service does, runs the transaction, and prints its result.
  *
  * The committed `swamp-caddy.py` must equal `driver + helperMain` byte for
- * byte; a test guards that, and the extension refuses to call an installed
- * helper whose digest differs from the committed file.
+ * byte; a test guards that. The extension calls only an installed helper with
+ * that digest, or the previous helper for a payload that it can run.
  */
 export const helperMain = String.raw`
 
