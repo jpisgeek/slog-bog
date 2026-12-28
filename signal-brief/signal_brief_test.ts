@@ -468,6 +468,8 @@ Deno.test("links are cleaned", () => {
       "router.home",
       "x.corp",
       "localhost.localdomain",
+      "home.arpa",
+      "nas.home.arpa",
     ]
   ) assertEquals(cleanLink(`https://${host}/x`, base), null, host);
   assertEquals(

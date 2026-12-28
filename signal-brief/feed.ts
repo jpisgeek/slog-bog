@@ -262,7 +262,7 @@ export function cleanLink(value: string, base: string): string | null {
   const host = url.hostname.replace(/\.+$/, "");
   if (
     !host.includes(".") || /^(?:\[|[\d.]+$)/.test(host) ||
-    /\.(?:localhost|localdomain|local|internal|lan|home|corp|home\.arpa)$/
+    /(?:^|\.)(?:localhost|localdomain|local|internal|lan|home|corp|home\.arpa)$/
       .test(host)
   ) return null;
   for (const key of [...url.searchParams.keys()]) {

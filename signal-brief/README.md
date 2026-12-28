@@ -199,10 +199,10 @@ A feed of the kind `links`, such as Hacker News, never gets a mark itself.
 **Threat model.** One person runs this for one bot and chooses the feeds. The
 feeds, the servers behind them and their redirects are hostile. They must not
 reach a private address, plant a Swamp expression, put a live link or a mention
-in the brief, or stop the run of the other feeds. Text that tries to persuade
-the scorer is not stopped here. Whoever can edit the definition or the stored
-data is trusted. The bot, its Discord account and the pages that it opens are
-outside this extension.
+in the brief (except the one link of each item), or stop the run of the other
+feeds. Text that tries to persuade the scorer is not stopped here. Whoever can
+edit the definition or the stored data is trusted. The bot, its Discord account
+and the pages that it opens are outside this extension.
 
 **Limits:** the newest 50 entries of a feed, 400 characters of text for each
 entry, 5 redirects, 4 feeds at a time. The body must be uncompressed; a server
