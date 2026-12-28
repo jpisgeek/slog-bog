@@ -273,15 +273,16 @@ const EARLY_IN_TAG = `${EARLY}|pre|dev`;
 export function isPrerelease(version: string): boolean {
   const words = /\s/.test(version) ? EARLY : EARLY_IN_TAG;
   return new RegExp(`(?:^|[^a-z])(?:${words})(?![a-z])`, "i").test(version) ||
-    /\d\.\d+(?:\.\d+)?(?:a|b|rc)\d+(?!\w)/i.test(version);
+    /\d\.\d+(?:[-.]?(?:a|b)[-.]?|rc)\d+(?!\w)/i.test(version);
 }
 
 const PLAIN_TAG =
-  /^(\D*?)v?(\d+(?:\.\d+)+)(?:[-.]?(alpha|beta|rc|a|b)[-.]?(\d*))?$/i;
+  /^(\D*?)v?(\d+(?:\.\d+)+)(?:[-.]?(alpha|beta|rc|[ab](?=[-.]?\d))[-.]?(\d*))?$/i;
 
 /**
  * Compares two plain version tags by number: a name without digits, the
  * number, and at most one of alpha, beta and rc, as in "rust-v1.2.0-alpha.3".
+ * "1.0b2" is a beta. "3.5a" is not: some projects name a later release so.
  * Null for all other tags and for two different names. Then the date decides.
  */
 export function compareTags(a: string, b: string): number | null {
@@ -619,7 +620,8 @@ export function writeBrief(
     const score = byId.get(item.id);
     if (!score || score.action === "ignore") return [];
     const sum = score.score + markEffect(item.credits, marks);
-    const rank = Math.round(sum * 100) / 100;
+    // Only the error of the computer goes away: 2.9999999999999996 is 3.
+    const rank = Math.round(sum * 1e6) / 1e6;
     return rank >= settings.minScore ? [{ item, score, rank }] : [];
   }).sort((a, b) =>
     b.rank - a.rank || b.item.published.localeCompare(a.item.published) ||

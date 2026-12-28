@@ -379,14 +379,15 @@ const MONTHS = ("january february march april may june july august september " +
 export function parseDate(value: string, now: Date): string | null {
   const text = value.trim().slice(0, 80);
   let match =
-    /^(\d{4})-(\d\d)-(\d\d)(?:[Tt ](\d\d):(\d\d)(?::(\d\d)(?:[.,]\d+)?)?\s*(Z|z|[+-]\d\d:?\d\d)?)?$/
+    /^(\d{4})-(\d\d)-(\d\d)(?:[Tt ](\d\d):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?\s*(Z|z|[+-]\d\d:?\d\d)?)?$/
       .exec(text);
   let parts: number[];
   let zone: string;
   if (match) {
     parts = [+match[1], +match[2] - 1, +match[3]];
     parts.push(+(match[4] ?? 0), +(match[5] ?? 0), +(match[6] ?? 0));
-    zone = match[7] ?? "Z";
+    parts.push(+(match[7] ?? "").slice(0, 3).padEnd(3, "0"));
+    zone = match[8] ?? "Z";
   } else {
     match =
       /^(?:[A-Za-z]{3,9},?\s+)?(\d{1,2})[\s-]+([A-Za-z]{3,9})[\s-]+(\d{4}|\d\d)(?:\s+(\d{1,2}):(\d\d)(?::(\d\d))?\s*([A-Za-z]{1,3}|[+-]\d\d:?\d\d)?)?$/
@@ -403,6 +404,7 @@ export function parseDate(value: string, now: Date): string | null {
       +(match[4] ?? 0),
       +(match[5] ?? 0),
       +(match[6] ?? 0),
+      0,
     ];
     zone = match[7] ?? "Z";
   }
@@ -410,14 +412,15 @@ export function parseDate(value: string, now: Date): string | null {
     ? zone.replace(":", "")
     : ZONES[zone.toUpperCase()];
   if (!offset || +offset.slice(3) > 59) return null;
-  const [year, month, day, hour, minute, second] = parts;
+  const [year, month, day, hour, minute, second, thousandth] = parts;
   if (hour > 23 || minute > 59 || second > 60) return null;
   const local = new Date(Date.UTC(year, month, day));
   if (local.getUTCMonth() !== month || local.getUTCDate() !== day) return null;
   const shift = (+offset.slice(1, 3) * 60 + +offset.slice(3)) *
     (offset[0] === "-" ? -1 : 1);
   if (Math.abs(shift) > 14 * 60) return null;
-  const ms = Date.UTC(year, month, day, hour, minute, second) - shift * 60_000;
+  const ms = Date.UTC(year, month, day, hour, minute, second, thousandth) -
+    shift * 60_000;
   if (ms > now.getTime() + DAY_MS || ms < 0) return null;
   return new Date(ms).toISOString();
 }
@@ -494,27 +497,28 @@ export function parseFeed(
     base = baseOf(base, channel);
   } else throw new ParseError("not_a_feed");
 
-  // The first link that we can use.
+  // The first link that we can use, of the first ten.
   const linkOf = (node: Node): string | null => {
-    const pages: [string, string?][] = atom
-      // Only the page of the entry: not a sound file, a comment feed or the
-      // entry's own address in the feed.
-      ? elements(node, "link")
-        .filter((l) => (l.attributes.rel ?? "alternate") === "alternate")
-        .map((l) => [l.attributes.href ?? "", baseOf(base, node, l)])
-      : [
-        ...elements(node, "link")
-          .map((l): [string, string?] => [textOf(l), baseOf(base, node, l)]),
-        // A guid can be any text, so only a complete address is a link.
-        ...elements(node, "guid")
-          .filter((g) => g.attributes.isPermaLink !== "false")
-          .map((g): [string] => [textOf(g)]),
-      ];
-    for (const [href, from] of pages) {
-      const link = href.trim() && cleanLink(href, from);
+    const from = baseOf(base, node);
+    const own = (page: Node, href: string) => {
+      const link = href.trim() && cleanLink(href, baseOf(from, page));
+      return link || null;
+    };
+    // Only the page of the entry: not a sound file, a comment feed or the
+    // entry's own address in the feed.
+    const links = elements(node, "link").filter((l) =>
+      !atom || (l.attributes.rel ?? "alternate") === "alternate"
+    );
+    for (const page of links.slice(0, 10)) {
+      const link = own(page, atom ? page.attributes.href ?? "" : textOf(page));
       if (link) return link;
     }
-    return null;
+    if (atom) return null;
+    // A guid can be any text, so only a complete address is a link.
+    const guid = elements(node, "guid")[0];
+    return guid && guid.attributes.isPermaLink !== "false"
+      ? cleanLink(textOf(guid))
+      : null;
   };
   const dateOf = (node: Node): string | null => {
     const names = atom ? ["published", "updated"] : ["pubDate", "dc:date"];

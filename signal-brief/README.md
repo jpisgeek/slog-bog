@@ -210,10 +210,11 @@ The version is the tag in the link, as on GitHub, GitLab, Codeberg and Forgejo.
 After a release was sent, the project comes back only with a newer version. Two
 plain tags are compared by number: a name without digits, the number, and at
 most one of alpha, beta and rc, as in `rust-v1.2.0-alpha.3`. For all other tags
-the dates decide. In a feed without tags, the whole title with its page is the
-version and the dates decide, so there a new title is a new release. Two
-versions can both be candidates; a brief takes one for each feed. The `id` of
-such a feed names its project: when you follow another project, use a new `id`.
+the dates decide. In a feed without tags, the title (its first 197 characters)
+with its page is the version and the dates decide, so there a new title is a new
+release. Two versions can both be candidates; a brief takes one for each feed.
+The `id` of such a feed names its project: when you follow another project, use
+a new `id`.
 
 **Pre-releases** in such a feed are left out unless you set `prereleases`. The
 tag decides, whatever the title says. Without a tag, one of these words anywhere
@@ -244,15 +245,16 @@ edit the definition or the stored data is trusted. The bot, its Discord account
 and the pages that it opens are outside this extension.
 
 **Limits:** the newest 50 entries of a feed, the first ten categories of an
-entry, 400 characters of text for each entry, 2,000 entries in a feed (more are
-refused), 100,000 elements, attributes and texts in a feed, 5 redirects, 4 feeds
-at a time. When the candidate list is too long, the feed with the most items
-loses its lowest ones first; of feeds with equal numbers, the one with the
-lowest item in the list. The body must be uncompressed; a server that compresses
-it anyway counts as failed. XML whose tags or attributes do not fit together
-counts as failed. The reader accepts smaller faults, and an unknown entity stays
-as text. An Atom entry needs a link to its page. The connection goes straight to
-the server, so an HTTP proxy from the environment is not used.
+entry, 400 characters of text for each entry, the first ten links of an entry,
+2,000 entries in a feed (more are refused), 100,000 elements, attributes and
+texts in a feed, 5 redirects, 4 feeds at a time. When the candidate list is too
+long, the feed with the most items loses its lowest ones first; of feeds with
+equal numbers, the one with the lowest item in the list. The body must be
+uncompressed; a server that compresses it anyway counts as failed. XML whose
+tags or attributes do not fit together counts as failed. The reader accepts
+smaller faults, and an unknown entity stays as text. An Atom entry needs a link
+to its page. The connection goes straight to the server, so an HTTP proxy from
+the environment is not used.
 
 Thanks to Sven Dowideit. His MIT-licensed `@svendowideit/news` was studied
 first, and it is the better choice if you want a web page with your news. No

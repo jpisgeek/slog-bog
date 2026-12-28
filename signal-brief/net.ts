@@ -148,6 +148,8 @@ export function parseWebUrl(value: string, base?: string): URL | null {
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
   if (url.username || url.password) return null;
+  // Encoding can make an address nine times longer.
+  if (url.href.length > 2000) return null;
   return /^(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])$/.test(url.hostname) ? url : null;
 }
 

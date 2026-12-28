@@ -335,7 +335,9 @@ Deno.test("dates in several formats become UTC", () => {
     ["26 Dec 2026 08:17 EST", "2026-12-26T13:17:00.000Z"],
     ["Sat, 26 Dec 26 08:17:47 +0100", "2026-12-26T07:17:47.000Z"],
     ["2026-12-24T03:55:01Z", "2026-12-24T03:55:01.000Z"],
-    ["2026-12-27T12:25:25.123+05:30", "2026-12-27T06:55:25.000Z"],
+    ["2026-12-27T12:25:25.123+05:30", "2026-12-27T06:55:25.123Z"],
+    ["2026-12-27T12:25:25.1Z", "2026-12-27T12:25:25.100Z"],
+    ["2026-12-27T12:25:25.123456Z", "2026-12-27T12:25:25.123Z"],
     ["2026-12-27T12:25:25", "2026-12-27T12:25:25.000Z"],
     ["2026-12-27", "2026-12-27T00:00:00.000Z"],
     ["2026-02-30", null],
@@ -457,6 +459,26 @@ Deno.test("the first usable link and date count", () => {
     `<rss><channel><item><title>r</title><guid>abc-123</guid></item></channel></rss>`,
   );
   assertEquals([guid.entries.length, guid.skipped], [0, 1]);
+});
+
+Deno.test("a long base address does not use up the memory", () => {
+  const links = '<link href="x"/>'.repeat(49_000);
+  const start = performance.now();
+  const { skipped } = parse(
+    `<feed><entry xml:base="https://a.example/${
+      "\u4e2d".repeat(1900)
+    }/"><title>a</title>${links}</entry></feed>`,
+  );
+  assertEquals(skipped, 1);
+  assert(performance.now() - start < 3000);
+  assertEquals(parseWebUrl(`https://a.example/${"\u4e2d".repeat(500)}`), null);
+  const at = (count: number) =>
+    parse(
+      `<feed><entry><title>a</title>${
+        '<link href="ftp://a.example/"/>'.repeat(count)
+      }<link href="https://a.example/"/></entry></feed>`,
+    ).entries.length;
+  assertEquals([at(9), at(10)], [1, 0]);
 });
 
 Deno.test("the first summary with text counts, and blocks keep words apart", () => {
@@ -785,12 +807,23 @@ Deno.test("pre-releases and versions", () => {
       "v2.0.0-beta",
       "1.0rc1",
       "1.2.0b2",
+      "v2.0.0-a.1",
+      "v2.0.0-b.2",
+      "2.0.b3",
       "nightly-2026-12-01",
       "3.0.0-canary.4",
     ]
   ) assert(isPrerelease(v), v);
   for (
-    const v of ["v2.1.358", "b5234", "1.0.0", "v1.0-arch", "prerelude-1.0"]
+    const v of [
+      "v2.1.358",
+      "b5234",
+      "1.0.0",
+      "v1.0-arch",
+      "prerelude-1.0",
+      "3.5a",
+      "1.0.2b",
+    ]
   ) {
     assertFalse(isPrerelease(v), v);
   }
@@ -821,6 +854,7 @@ Deno.test("pre-releases and versions", () => {
       "v2.0.0-rc.1.linux.2.3",
       "v2.0.0-insiders.1",
       "v2.0.0+build.1",
+      "2.0.0a",
       "2.4-python3.13",
       "log4j-2.1",
       "v2",
@@ -1119,7 +1153,7 @@ Deno.test("an ETag goes only to the address that gave it", async () => {
       `${q.url} ${tag ?? "-"} ${q.headers["if-modified-since"] ?? "-"}`,
     );
     if (q.url === "/feed") return r.writeHead(302, { location: target }).end();
-    if (tag === '"1"') return r.writeHead(304).end();
+    if (tag === '"1"' || q.url === "/always") return r.writeHead(304).end();
     r.writeHead(200, {
       etag: '"1"',
       "last-modified": "Mon, 28 Dec 2026 10:00:00 GMT",
@@ -1144,6 +1178,9 @@ Deno.test("an ETag goes only to the address that gave it", async () => {
       "/feed - -",
       "/b - -",
     ]);
+    // Nobody asked this address if something changed, so "no" is no answer.
+    target = "/always";
+    await assertRejects(() => collect(context, net), Error, "http_304");
     // An address with an expression is not stored, and so neither is its ETag.
     target = "/c?q=${{vault.get(a,b)}}";
     await collect(context, net);
@@ -2239,6 +2276,20 @@ Deno.test("an entry without a date counts from when it was first seen", async ()
   const { items } = read("candidates");
   assertEquals(items.length, 1);
   assertEquals([items[0].title, items[0].dateKnown], ["New one", false]);
+});
+
+Deno.test("a score just under the limit does not get into the brief", async () => {
+  const { context, read } = memory(SETTINGS);
+  const [item] = await listOf(context, read, {
+    b: rss(rssItem("One", "https://x.example/1")),
+  });
+  await model.methods.score.execute({
+    listId: read("candidates").listId,
+    scorer: "m",
+    scores: [score(item.id, 2.996)],
+  }, context);
+  await run("brief", context);
+  assertEquals(read("brief").items, []);
 });
 
 Deno.test("a reason that grows when it is cleaned can be stored", async () => {
