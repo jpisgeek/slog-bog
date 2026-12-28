@@ -474,7 +474,7 @@ function plain(text: string, maxChars: number): string {
   return cleanText(text, maxChars)
     .replace(/\s*[\u2013\u2014]\s*/g, " - ")
     .replace(/https?:\/\//gi, "")
-    .replace(/[\\*_~`|>#[\]()<]/g, "\\$&")
+    .replace(/[\\*_~`|>#[\]<]/g, "\\$&")
     .replace(/@/g, "@\u200b");
 }
 
