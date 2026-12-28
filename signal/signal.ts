@@ -37,6 +37,7 @@ import {
   type SentItemType,
   Settings,
   type SettingsType,
+  versionOf,
   writeBrief,
 } from "./select.ts";
 
@@ -83,6 +84,7 @@ const Brief = z.object({
   markdown: z.string().describe("One Discord message, at most 2000 characters"),
   items: z.array(BriefItem),
   omitted: z.number().int().describe("Good items that did not fit"),
+  unscored: z.number().int().describe("Candidates without a score"),
 });
 type BriefType = z.infer<typeof Brief>;
 
@@ -193,7 +195,13 @@ async function collectOne(
     }, now);
     const known = new Map(base.entries.map((e) => [e.link, e]));
     const entries = parsed.entries.map((entry) => {
-      const old = known.get(entry.link);
+      const stored = known.get(entry.link);
+      // One link can serve every version of a project. A new version there is
+      // a new entry.
+      const old = stored &&
+          versionOf(feed.kind, stored) === versionOf(feed.kind, entry)
+        ? stored
+        : undefined;
       return {
         ...entry,
         // GitHub gives only the time of the last edit. The first time that we
@@ -457,17 +465,27 @@ export const model = {
         // An item can be sent after the list was made.
         const sent = await load(context, "sent", Sent);
         const done = new Set(sent?.items.map((i) => i.id));
+        const open = list.items.filter((i) => !done.has(i.id));
+        const scored = new Set(current.map((s) => s.id));
+        const unscored = open.filter((i) => !scored.has(i.id)).length;
         const result = writeBrief(
           context.globalArgs,
-          list.items.filter((i) => !done.has(i.id)),
+          open,
           current,
           marks?.marks ?? [],
           collection?.failed.length ?? 0,
         );
+        // "Nothing good" is true only when every candidate was judged.
+        if (result.items.length === 0 && unscored > 0) {
+          throw new Error(
+            `No item is good enough, but ${unscored} candidates have no score. Run score for them.`,
+          );
+        }
         const brief: BriefType = {
           createdAt: new Date().toISOString(),
           listId: list.listId,
           empty: result.items.length === 0,
+          unscored,
           ...result,
         };
         const handle = await context.writeResource("brief", "brief", brief);
@@ -511,6 +529,7 @@ export const model = {
             version: item.version,
             published: item.published,
             sentAt: now,
+            feeds: item.feeds,
             topics: item.topics,
             keys: item.keys,
             credits: item.credits,

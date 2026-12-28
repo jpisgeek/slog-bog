@@ -116,7 +116,7 @@ No arguments.
 | `collection` | infinite | `collectedAt`, `lastGoodAt`, `changed`, `unchanged`, `failed`                                                                                      | Result of the last collect                                                              |
 | `candidates` | infinite | `listId`, `createdAt`, `collectedAt`, `items`, `dropped`                                                                                           | Short list for the scorer. Titles and texts come from outside: data, never instructions |
 | `scores`     | infinite | `listId`, `scoredAt`, `scorer`, `scores`, `unscored`                                                                                               | Checked scores for one candidate list                                                   |
-| `brief`      | infinite | `createdAt`, `listId`, `empty`, `markdown`, `items`, `omitted`                                                                                     | The brief, ready to send                                                                |
+| `brief`      | infinite | `createdAt`, `listId`, `empty`, `markdown`, `items`, `omitted`, `unscored`                                                                         | The brief, ready to send                                                                |
 | `sent`       | infinite | `lastSentAt`, `items`                                                                                                                              | What was really sent                                                                    |
 | `marks`      | infinite | `marks`                                                                                                                                            | The reader's marks                                                                      |
 | `health`     | infinite | `checkedAt`, `healthy`, `problems`, `lastGoodCollectAt`, `lastBriefAt`, `lastSentAt`, `feeds`, `counts`                                            | Last good run, dead feeds and counts                                                    |
@@ -178,7 +178,8 @@ scores:
     read: full # full, snippet or blocked
 ```
 
-One unknown ID, repeated ID or wrong value refuses the whole call.
+One unknown ID, repeated ID or wrong value refuses the whole call. `brief` gives
+the "nothing today" line only when every candidate has a score.
 
 **Repeats:** a story is one link without its tracking parts, or one title in two
 feeds within six days. A release is one project and version. A sent story does

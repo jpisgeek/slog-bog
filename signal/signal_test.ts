@@ -371,17 +371,10 @@ Deno.test("a long feed is cut and says so; unusable links are counted", () => {
   assertEquals([bad.entries.length, bad.skipped], [1, 3]);
 });
 
-Deno.test("reading hostile markup takes linear time", () => {
-  const start = performance.now();
-  for (
-    const part of [
-      "<a ".repeat(300_000),
-      "<!--".repeat(250_000),
-      "&lt;script".repeat(100_000),
-      " ".repeat(1_000_000),
-      "<![CDATA[".repeat(100_000),
-    ]
-  ) {
+Deno.test("the time for hostile markup grows with its size, not faster", () => {
+  const parts = ["<a ", "<!--", "&lt;script", " ", "<![CDATA[", "<b x='", "&#"];
+  const measure = (part: string) => {
+    const start = performance.now();
     const xml = rss(
       `<item><title>x</title><link>https://a.example/</link><description>${part}</description></item>`,
     );
@@ -391,8 +384,26 @@ Deno.test("reading hostile markup takes linear time", () => {
       assert(error instanceof ParseError);
     }
     cleanHtml(part, 400);
+    return performance.now() - start;
+  };
+  for (const part of parts) {
+    measure(part.repeat(1000)); // warm up
+    const small = measure(part.repeat(100_000));
+    const large = measure(part.repeat(400_000));
+    // Four times the size: 4 times the time, or 16 times if quadratic.
+    assert(large < small * 10 + 100, `${part}: ${small} ms, ${large} ms`);
   }
-  assert(performance.now() - start < 5000);
+});
+
+Deno.test("the newest entries are kept, whatever the order of the feed", () => {
+  const oldestFirst = Array.from(
+    { length: 51 },
+    (_, i) =>
+      rssItem(`T${i}`, `https://a.example/${i}`, ago(60 - i).toUTCString()),
+  );
+  const { entries, truncated } = parse(rss(...oldestFirst));
+  assertEquals([entries.length, truncated], [50, true]);
+  assertEquals([entries[0].title, entries[49].title], ["T50", "T1"]);
 });
 
 Deno.test("hostile text is made plain", () => {
@@ -680,6 +691,67 @@ Deno.test("an edited release keeps its first date", async () => {
   assertEquals(read("feed-tool").entries[0].published, first);
 });
 
+Deno.test("a new version behind the same link is a new entry", async () => {
+  const { context, read } = memory(SETTINGS);
+  const page = "https://tool.example/download";
+  await collectFrom(context, {
+    t: rss(rssItem("Tool v1.0", page, ago(240).toUTCString())),
+  });
+  await collectFrom(context, { t: rss(rssItem("Tool v2.0", page)) });
+  await run("candidates", context);
+  assertEquals(
+    // deno-lint-ignore no-explicit-any
+    read("candidates").items.map((i: any) => i.version),
+    ["v2.0"],
+  );
+});
+
+Deno.test("two posts of one feed with one title are two stories", async () => {
+  const { context, read } = memory(SETTINGS);
+  const title = "Daily infrastructure maintenance report";
+  await collectFrom(context, {
+    b: rss(
+      rssItem(title, "https://b.example/2", ago(2).toUTCString()),
+      rssItem(title, "https://b.example/1", ago(26).toUTCString()),
+    ),
+  });
+  await run("candidates", context);
+  const [a, b] = read("candidates").items;
+  await model.methods.score.execute(
+    { scorer: "m", scores: [score(a.id), score(b.id)] },
+    context,
+  );
+  await run("brief", context);
+  assertEquals(read("brief").items.length, 2);
+  await model.methods.sent.execute({ ids: [a.id] }, context);
+  await run("candidates", context);
+  // deno-lint-ignore no-explicit-any
+  assertEquals(read("candidates").items.map((i: any) => i.id), [b.id]);
+});
+
+Deno.test("no empty brief while a candidate has no score", async () => {
+  const { context, read } = memory(SETTINGS);
+  await collectFrom(context, {
+    b: rss(
+      rssItem("One", "https://x.example/1"),
+      rssItem("Two", "https://x.example/2"),
+    ),
+  });
+  await run("candidates", context);
+  const [a, b] = read("candidates").items;
+  await model.methods.score.execute({
+    scorer: "m",
+    scores: [score(a.id, 1, { action: "ignore" })],
+  }, context);
+  await assertRejects(() => run("brief", context), Error, "1 candidates have");
+  await model.methods.score.execute(
+    { scorer: "m", scores: [score(b.id, 1)] },
+    context,
+  );
+  await run("brief", context);
+  assert(read("brief").empty);
+});
+
 Deno.test("an entry without a date counts from when it was first seen", async () => {
   const { context, read } = memory(SETTINGS);
   const old = rssItem("Old one", "https://x.example/1", null);
@@ -828,6 +900,22 @@ Deno.test("a mark does not touch other items of the same site", async () => {
   assertEquals(effect(ssh), -0.35);
   await mark("clear");
   assertEquals(effect(ssh), 0);
+});
+
+Deno.test("projects in one GitLab group are separate", async () => {
+  const { context, read } = memory(SETTINGS);
+  await collectFrom(context, {
+    l: rss(
+      rssItem("Alpha", "https://gitlab.com/team/group/alpha"),
+      rssItem("Beta", "https://gitlab.com/team/group/beta/-/issues/4"),
+    ),
+  });
+  await run("candidates", context);
+  // deno-lint-ignore no-explicit-any
+  assertEquals(read("candidates").items.map((i: any) => i.credits).sort(), [
+    ["project:gitlab.com/team/group/alpha"],
+    ["project:gitlab.com/team/group/beta"],
+  ]);
 });
 
 Deno.test("many marks stop at a limit", () => {

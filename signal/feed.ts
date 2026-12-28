@@ -352,7 +352,7 @@ function decodeBody(body: Uint8Array, contentType: string): string {
 }
 
 /**
- * Reads a fetched feed into cleaned entries, in the order of the feed.
+ * Reads a fetched feed into cleaned entries, the newest first.
  * `skipped` counts the entries without a link that we can use.
  */
 export function parseFeed(
@@ -377,10 +377,21 @@ export function parseFeed(
     nodes = elements(channel, "item");
   } else throw new ParseError("not_a_feed");
 
+  // The newest entries, whatever their order in the feed. Entries without a
+  // date come last, in the order of the feed.
+  const dated = nodes.map((node) => ({
+    node,
+    published: parseDate(
+      atom
+        ? first(node, "published", "updated")
+        : first(node, "pubDate", "dc:date"),
+      now,
+    ),
+  })).sort((a, b) => (b.published ?? "").localeCompare(a.published ?? ""));
   const entries: FeedEntry[] = [];
   let truncated = false;
   let skipped = 0;
-  for (const node of nodes) {
+  for (const { node, published } of dated) {
     if (entries.length >= limits.maxEntries) {
       truncated = true;
       break;
@@ -412,14 +423,11 @@ export function parseFeed(
     const summary = atom
       ? first(node, "summary", "content")
       : first(node, "description", "content:encoded");
-    const date = atom
-      ? first(node, "published", "updated")
-      : first(node, "pubDate", "dc:date");
     entries.push({
       title: title || "(no title)",
       link,
       text: cleanHtml(summary, limits.maxTextChars),
-      published: parseDate(date, now),
+      published,
       categories: elements(node, "category").slice(0, 10)
         .map((c) => cleanHtml(c.attributes.term ?? textOf(c), 60))
         .filter(Boolean),

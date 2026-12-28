@@ -151,6 +151,7 @@ export const SentItem = z.object({
   version: z.string().nullable(),
   published: Time,
   sentAt: Time,
+  feeds: z.array(z.string()),
   topics: z.array(z.string()),
   keys: z.array(z.string()),
   credits: z.array(z.string()),
@@ -204,10 +205,23 @@ function projectOf(link: string): string | null {
   if (!/^(?:www\.)?(?:github\.com|gitlab\.com|codeberg\.org)$/.test(url.host)) {
     return null;
   }
-  const [owner, name] = url.pathname.split("/").filter(Boolean);
-  return owner && name
-    ? `${url.host.replace(/^www\./, "")}/${owner}/${name}`.toLowerCase()
+  // GitLab has groups in groups, so there the whole path up to "/-/" counts.
+  const parts = url.pathname.split("/-/")[0].split("/").filter(Boolean);
+  const path = /gitlab/.test(url.host) ? parts : parts.slice(0, 2);
+  return path.length >= 2
+    ? `${url.host.replace(/^www\./, "")}/${path.join("/")}`.toLowerCase()
     : null;
+}
+
+/** The version that an entry is about, or null when it is not a release. */
+export function versionOf(
+  kind: SettingsType["feeds"][number]["kind"],
+  entry: { link: string; title: string },
+): string | null {
+  return releaseOf(entry.link)?.version ??
+    (kind === "releases"
+      ? /\bv?\d+(?:\.\d+)+[\w.+-]*/i.exec(entry.title)?.[0] ?? null
+      : null);
 }
 
 /** True for alpha, beta, rc, nightly and similar versions. */
@@ -280,9 +294,11 @@ function wasSent(item: CandidateType, sent: SentItemType[]): boolean {
     if (old.id === item.id) return true;
     const shared = item.keys.filter((k) => old.keys.includes(k));
     if (shared.length === 0) return false;
-    // A title can return for another story, such as a weekly post.
+    // One feed can use a title again for another story, such as a daily post.
+    // So a title alone counts only between different feeds, close in time.
     if (shared.every((k) => k.startsWith("title:"))) {
-      return Math.abs(at - Date.parse(old.published)) < 6 * DAY_MS;
+      return !item.feeds.some((f) => old.feeds.includes(f)) &&
+        Math.abs(at - Date.parse(old.published)) < 6 * DAY_MS;
     }
     if (item.version === old.version) return true;
     if (item.version === null || old.version === null) return false;
@@ -340,10 +356,7 @@ export async function selectCandidates(
         continue;
       }
       const release = releaseOf(entry.link);
-      const version = release?.version ??
-        (feed.kind === "releases"
-          ? /\bv?\d+(?:\.\d+)+[\w.+-]*/i.exec(entry.title)?.[0] ?? null
-          : null);
+      const version = versionOf(feed.kind, entry);
       if (
         !feed.prereleases &&
         (version && isPrerelease(version) ||
@@ -496,11 +509,13 @@ export function writeBrief(
     b.rank - a.rank || b.item.published.localeCompare(a.item.published) ||
     a.item.id.localeCompare(b.item.id)
   );
-  // One item for each story or project, the best one.
+  // One item for each story or project, the best one. Titles do not count
+  // here: the candidates already have equal titles of different feeds merged.
   const seen = new Set<string>();
   const picked = ranked.filter(({ item }) => {
-    if (item.keys.some((k) => seen.has(k))) return false;
-    item.keys.forEach((k) => seen.add(k));
+    const stories = item.keys.filter((k) => !k.startsWith("title:"));
+    if (stories.some((k) => seen.has(k))) return false;
+    stories.forEach((k) => seen.add(k));
     return true;
   }).slice(0, settings.maxItems);
 
@@ -547,6 +562,7 @@ export function writeBrief(
       link: item.link,
       version: item.version,
       published: item.published,
+      feeds: item.feeds,
       topics: item.topics,
       keys: item.keys,
       credits: item.credits,

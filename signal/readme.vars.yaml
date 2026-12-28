@@ -56,7 +56,8 @@ caveats: |
       read: full # full, snippet or blocked
   ```
 
-  One unknown ID, repeated ID or wrong value refuses the whole call.
+  One unknown ID, repeated ID or wrong value refuses the whole call. `brief`
+  gives the "nothing today" line only when every candidate has a score.
 
   **Repeats:** a story is one link without its tracking parts, or one title in
   two feeds within six days. A release is one project and version. A sent
