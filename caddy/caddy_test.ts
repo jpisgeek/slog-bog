@@ -1782,7 +1782,11 @@ print(json.dumps(r))
       wrongArgs = null;
       const text = await Deno.readTextFile(root + "/Caddyfile");
       assertEquals(text.includes("@swamp_notes"), method === "apply");
-      await assertRejects(() => model.methods[method].execute(input, ctx));
+      await assertRejects(
+        () => model.methods[method].execute(input, ctx),
+        Error,
+        "changed since",
+      );
       assertEquals(await Deno.readTextFile(root + "/Caddyfile"), text);
       removal.expectedSha256 = Array.from(
         new Uint8Array(

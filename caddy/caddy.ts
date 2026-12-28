@@ -647,7 +647,7 @@ export const model = {
   files: {
     helper: {
       description:
-        "The exact root-owned helper to install on the host as helperPath; the extension refuses any other bytes there",
+        "The exact root-owned helper to install on the host as helperPath; the extension refuses any other bytes there, except the previous helper for routes that it can run",
       contentType: "text/x-python",
       lifetime: "7d",
       garbageCollection: 5,
