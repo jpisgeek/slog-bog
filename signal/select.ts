@@ -482,11 +482,17 @@ export type BriefItemType = z.infer<typeof BriefItem>;
 /** Longest Discord message. */
 export const MAX_MESSAGE = 2000;
 
-/** Makes outside text plain in Discord: no formatting, mention or link. */
+/**
+ * Makes outside text plain in Discord: no formatting, mention or link. A
+ * scheme becomes a space, never nothing, so its neighbours cannot join into a
+ * new scheme. cleanText runs last, on the text as it will be, so no change
+ * here can form a Swamp expression.
+ */
 function plain(text: string, maxChars: number): string {
-  return cleanText(text, maxChars)
+  const unlinked = cleanText(text, 1000)
     .replace(/\s*[\u2013\u2014]\s*/g, " - ")
-    .replace(/https?:\/\//gi, "")
+    .replace(/[\w+.-]*:\/\//g, " ");
+  return cleanText(unlinked, maxChars)
     .replace(/[\\*_~`|>#[\]<]/g, "\\$&")
     .replace(/@/g, "@\u200b");
 }

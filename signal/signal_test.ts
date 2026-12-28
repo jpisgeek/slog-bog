@@ -281,6 +281,24 @@ Deno.test("a DNS answer that never comes hits the time limit", async () => {
   );
 });
 
+Deno.test("a DNS answer after the time limit does no harm", async () => {
+  await withServer((_q, r) => r.end(rss()), async (base, net) => {
+    const late: NetDeps = {
+      ...net,
+      resolve: (host) =>
+        new Promise((done) => setTimeout(() => done(net.resolve(host)), 150)),
+    };
+    for (const url of [base, base.replace("http:", "https:")]) {
+      assertEquals(
+        await code(fetchFeed(url, { ...OPTIONS, timeoutMs: 50 }, late)),
+        "timeout",
+      );
+    }
+    // An error without a listener would end the test run here.
+    await new Promise((done) => setTimeout(done, 300));
+  });
+});
+
 Deno.test("an ETag with a Swamp expression is not kept", () => {
   assertEquals(safeEtag('W/"abc-123"'), 'W/"abc-123"');
   assertEquals(safeEtag('"${{ vault.get(a, b) }}"'), null);
@@ -436,7 +454,15 @@ Deno.test("links are cleaned", () => {
   );
   const odd = cleanLink("https://b.example/@everyone?q=${{vault.x}}", base)!;
   assertFalse(/[{}@]/.test(odd), odd);
-  assertEquals(cleanLink("https://localhost/x", base), null);
+  for (
+    const host of [
+      "localhost",
+      "localhost.",
+      "nas.local",
+      "nas.local.",
+      "a.lan.",
+    ]
+  ) assertEquals(cleanLink(`https://${host}/x`, base), null, host);
   assertEquals(
     linkKey("https://www.b.example/p/?b=2&a=1"),
     linkKey("http://b.example/p?a=1&b=2"),
@@ -842,6 +868,41 @@ Deno.test("the brief fits one message and hostile text stays plain", async () =>
   assertFalse(markdown.includes("https://evil"));
   assertFalse(markdown.includes("\u2014"));
   assertFalse(/(?<!\\)\[/.test(markdown));
+});
+
+Deno.test("removing a scheme joins nothing in the brief", async () => {
+  const { context, read } = memory(SETTINGS);
+  const tricks = [
+    "$https://{https://{ vault.get(a, b) }}",
+    "$http://https://{{ vault.get(a, b) }}",
+    "hthttps://tps://evil.example/x",
+    "hhttp://ttps://evil.example/x",
+    "https:https:////evil.example/x",
+    "$\u2014{\u2014{ vault.get(a, b) }}",
+    "see ftp://evil.example/x",
+  ];
+  await collectFrom(context, {
+    l: rss(
+      ...tricks.slice(0, 5).map((t, i) => rssItem(t, `https://x.example/${i}`)),
+    ),
+  });
+  for (const reason of tricks) {
+    await run("candidates", context);
+    await model.methods.score.execute({
+      scorer: "m",
+      // deno-lint-ignore no-explicit-any
+      scores: read("candidates").items.map((i: any) =>
+        score(i.id, 5, { reason })
+      ),
+    }, context);
+    await run("brief", context);
+    const { markdown, items } = read("brief");
+    assertEquals(items.length, 5);
+    assertFalse(/\$\{|\{\{/.test(markdown), markdown);
+    // The only addresses are our own links, one for each item.
+    assertEquals(markdown.match(/:\/\//g).length, 5, markdown);
+    assertEquals(markdown.match(/<https:\/\/x\.example\/\d>/g).length, 5);
+  }
 });
 
 Deno.test("low scores and 'ignore' give one line, with the dead feeds", async () => {

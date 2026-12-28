@@ -257,9 +257,11 @@ const TRACKING =
 export function cleanLink(value: string, base: string): string | null {
   const url = parseWebUrl(value, base);
   if (!url) return null;
+  // "nas.local." is the same name as "nas.local".
+  const host = url.hostname.replace(/\.+$/, "");
   if (
-    /^(?:\[|[\d.]+$)/.test(url.hostname) ||
-    /(?:^|\.)(?:localhost|local|internal|lan|home\.arpa)$/.test(url.hostname)
+    /^(?:\[|[\d.]+$)/.test(host) ||
+    /(?:^|\.)(?:localhost|local|internal|lan|home\.arpa)$/.test(host)
   ) return null;
   for (const key of [...url.searchParams.keys()]) {
     if (TRACKING.test(key)) url.searchParams.delete(key);

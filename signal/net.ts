@@ -224,6 +224,8 @@ function requestOnce(
           ? done(null, found)
           : done(null, found[0].address, found[0].family)) as never,
     });
+    // First of all, so that no error of the request is without a listener.
+    request.on("error", () => fail(new FetchError("connection_failed")));
     const stop = () => fail(new FetchError("timeout"));
     const fail = (error: FetchError) => {
       signal.removeEventListener("abort", stop);
@@ -236,8 +238,6 @@ function requestOnce(
       request.destroy();
     };
     signal.addEventListener("abort", stop, { once: true });
-    if (signal.aborted) return stop();
-    request.on("error", () => fail(new FetchError("connection_failed")));
     request.on("response", (response) => {
       const status = response.statusCode ?? 0;
       response.on("error", () => fail(new FetchError("connection_failed")));
@@ -309,6 +309,8 @@ export async function fetchFeed(
     if (!url) throw new FetchError("bad_url");
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const addresses = await checkedAddresses(url, net);
+      // DNS can answer after the time limit. Then no request starts.
+      if (signal.aborted) throw new FetchError("timeout");
       const answer: Hop = await requestOnce(url, addresses, options, signal);
       if (!("redirect" in answer)) return answer;
       const next: URL | null = parseWebUrl(answer.redirect, url.href);
