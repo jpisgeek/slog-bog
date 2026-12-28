@@ -2046,7 +2046,7 @@ Deno.test("user lock: a time limit with a clear message, a cancel, and nothing l
   await assertRejects(
     () => acquireUserLock(signal, 300),
     Error,
-    "another create or destroy of this Mac user is still running after a wait of 0.3s",
+    "another create or destroy of this Mac user did not end within 0.3s",
   );
   assert(Date.now() - started >= 300);
   const stop = new AbortController();
@@ -2061,6 +2061,24 @@ Deno.test("user lock: a time limit with a clear message, a cancel, and nothing l
   const next = acquireUserLock(signal, 5_000);
   release();
   (await next)();
+  // The Mac slept: the lock is free again, but the time is long over.
+  const held = await acquireUserLock(signal);
+  const late = assertRejects(
+    () => acquireUserLock(signal, 5_000),
+    Error,
+    "did not end within 5s",
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 3_600_000;
+    held();
+    await late;
+  } finally {
+    Date.now = now;
+  }
+  // The late one gave the lock back.
+  (await acquireUserLock(signal, 100))();
   assertEquals([...Deno.readDirSync(LOCK_HOME)].length, before);
 });
 
@@ -2087,7 +2105,7 @@ console.log("locked"); setInterval(()=>{},1000);`;
     await assertRejects(
       () => acquireUserLock(signal, 100),
       Error,
-      "still running",
+      "did not end within",
     );
   } finally {
     child.kill("SIGKILL");
@@ -2130,7 +2148,7 @@ Deno.test("create and destroy hold the user lock, and check the paths under it b
       await assertRejects(
         () => acquireUserLock(new AbortController().signal, 50),
         Error,
-        "still running",
+        "did not end within",
       );
     };
     // The fake answers with the home that it was given.

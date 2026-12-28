@@ -1109,18 +1109,22 @@ export async function acquireUserLock(
   const folder = await Deno.open(os.userInfo().homedir, { read: true });
   const deadline = Date.now() + waitMs;
   try {
-    while (!await folder.tryLock(true)) {
+    for (let first = true;; first = false) {
+      const locked = await folder.tryLock(true);
       signal.throwIfAborted();
+      if (locked && first) break;
+      // Also when the lock is free now: after a sleep of the Mac the time can
+      // be long over, and a create that comes that late is a surprise.
       if (Date.now() >= deadline) {
         throw new Error(
-          `another create or destroy of this Mac user is still running after a wait of ${
+          `another create or destroy of this Mac user did not end within ${
             waitMs / 1000
           }s; run this again when it is done. Nothing was changed`,
         );
       }
+      if (locked) break;
       await new Promise((done) => setTimeout(done, Math.min(250, waitMs)));
     }
-    signal.throwIfAborted();
   } catch (e) {
     folder.close();
     throw e;
