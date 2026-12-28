@@ -67,7 +67,7 @@ export const Settings = z.object({
     "Most items in a brief",
   ),
   minScore: Points.default(3).describe(
-    "Lowest rank that gets into a brief: the score plus the effect of marks",
+    "Lowest rank that gets into a brief: the score plus the effect of marks. At most two decimals",
   ),
   timeoutSeconds: z.number().int().min(1).max(120).default(20).describe(
     "Time limit for one feed",
@@ -277,7 +277,8 @@ const EARLY = "alpha|beta|rc|release[ -]?candidate|nightly|canary|snapshot" +
  * True for alpha, beta, rc, nightly and similar versions. In a title one of the
  * words is enough. In a tag it counts only after the version number, or right
  * before a number at the start or after another number, as in "v2-rc.1.2". So
- * "dev-server-v1.2.0" is a stable version.
+ * "dev-server-v1.2.0" is a stable version. A "/" or "@" ends a name, so
+ * "v2/preview/v1.0.0" is a stable version of "v2/preview".
  */
 export function isPrerelease(version: string, isTag: boolean): boolean {
   if (!isTag) {

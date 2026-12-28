@@ -98,7 +98,8 @@ caveats: |
   preview and prerelease. In a tag, also pre, dev and a short form such as
   `1.0b2`. The tag decides, whatever the title says: the word has to come after
   the version number, or right before a number at the start or after another
-  number, as in `v2-rc.1.2`. So `dev-server-v1.2.0` is stable. In a tag without a number it can
+  number, as in `v2-rc.1.2`. So `dev-server-v1.2.0` is stable. A `/` or `@` ends a name, so
+  `v2/preview/v1.0.0` is a stable version of `v2/preview`. In a tag without a number it can
   be anywhere.
   Without a tag, one of the words anywhere in the title decides.
 

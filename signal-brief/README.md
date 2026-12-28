@@ -38,7 +38,7 @@ swamp extension pull @jpisgeek/signal-brief
 | `maxAgeDays`          | number                              | no       | `3`          | Older entries are dropped                                                                                                                                                          |
 | `maxCandidates`       | integer                             | no       | `40`         | Most candidates to give to the scorer                                                                                                                                              |
 | `maxItems`            | integer                             | no       | `5`          | Most items in a brief                                                                                                                                                              |
-| `minScore`            | number                              | no       | `3`          | Lowest rank that gets into a brief: the score plus the effect of marks                                                                                                             |
+| `minScore`            | number                              | no       | `3`          | Lowest rank that gets into a brief: the score plus the effect of marks. At most two decimals                                                                                       |
 | `timeoutSeconds`      | integer                             | no       | `20`         | Time limit for one feed                                                                                                                                                            |
 | `maxFeedBytes`        | integer                             | no       | `3000000`    | Size limit for one feed                                                                                                                                                            |
 | `staleAfterHours`     | number                              | no       | `26`         | status reports a problem when the last good run is older                                                                                                                           |
@@ -221,9 +221,10 @@ words are alpha, beta, rc, release candidate, nightly, canary, snapshot,
 insider, preview and prerelease. In a tag, also pre, dev and a short form such
 as `1.0b2`. The tag decides, whatever the title says: the word has to come after
 the version number, or right before a number at the start or after another
-number, as in `v2-rc.1.2`. So `dev-server-v1.2.0` is stable. In a tag without a
-number it can be anywhere. Without a tag, one of the words anywhere in the title
-decides.
+number, as in `v2-rc.1.2`. So `dev-server-v1.2.0` is stable. A `/` or `@` ends a
+name, so `v2/preview/v1.0.0` is a stable version of `v2/preview`. In a tag
+without a number it can be anywhere. Without a tag, one of the words anywhere in
+the title decides.
 
 **Parts of a page:** `/changelog`, `/changelog#one` and `/changelog#two` are
 three stories.

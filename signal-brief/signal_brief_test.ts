@@ -938,6 +938,8 @@ Deno.test("pre-releases and versions", () => {
       "@storybook/preview@8.0.0",
       "k8s-dev-server-v1.2.0",
       "k8-dev-1.0",
+      "dev/v1.2.0",
+      "api/v2/preview/v1.0.0",
     ]
   ) {
     assertFalse(isPrerelease(v, true), v);
