@@ -74,8 +74,8 @@ No arguments.
 #### `create`
 
 Create the exact planned instance without booting it. Requires the reviewed
-config hash; refuses an existing instance whether owned or not, and never
-deletes what a failed create left behind.
+config hash; refuses an existing instance whether owned or not, and does not
+roll back a failed create.
 
 | argument     | type   | required | default | description                        |
 | ------------ | ------ | -------- | ------- | ---------------------------------- |
@@ -212,10 +212,10 @@ the Lima release notes. `inspect`, `stop` and `destroy` do not depend on the
 configuration. A provisioning script with `{{` in it is a template for Lima, so
 the guest would get another text than the reviewed one, and `start` refuses it.
 
-A create that fails part-way deletes nothing either, on purpose, because a
-half-made VM with its logs is worth more to the person fixing it than a clean
-directory. The error says what is left. If the VM is recorded as ours, `stop`
-and `destroy` can remove it.
+This model does not roll back a create that fails part-way, on purpose, because
+a half-made VM with its logs is worth more to the person fixing it than a clean
+directory. Lima itself removes the directory after some failures. The error says
+what is left. If the VM is recorded as ours, `stop` and `destroy` can remove it.
 
 Clean up by hand: if `create` says that a directory is not proven to be ours, or
 `inspect` says `unmanaged` for a VM that you know is yours, this model will not
@@ -248,28 +248,33 @@ Mutating by design, and narrow about it. The only binary this model runs is
 never touches a shell, always starts with `--tty=false`, and runs under a
 scrubbed environment of `LIMA_HOME`, `HOME`, a fixed `PATH`, and `LANG`. Nothing
 from the calling process's environment reaches the child, and nothing from the
-child's is persisted. Output is capped at two megabytes per stream; anything
-stored or logged from it is escaped so a terminal cannot act on it and bounded
-so a resource name stays readable. The guest command `verify` runs is a fixed
-string, never composed from input. The operator values that reach an argv
-element are `name`, the Lima home, and the rendered template path, and each is
-refused at parse time rather than repaired if it contains a character that could
-change its meaning; a mount location is additionally refused if it sits at or
-under the home directory, the system tree, `/Volumes`, or a temp tree, or names
-a `.ssh`, `.swamp`, `.gnupg`, `.aws`, or `.config` directory. Provisioning
-scripts are referenced by absolute path and content hash; a script whose hash
-moved is refused before rendering. What the model cannot promise: that `limactl`
-at the configured path is the real one, which is operator configuration trusted
-the way the rest of the definition is trusted, and that the guest is
-network-isolated, which it is not. A Lima VM reaches the host and the LAN unless
-something outside it says otherwise, and the model states that rather than
-claiming a boundary it does not enforce. Ownership rests on a marker file in the
-Lima home and a line in the VM's `lima.yaml`; anyone with write access to that
-home can forge both, so the home should belong to the operator alone. Only this
-model may create VMs there: `limactl create` itself has a gap between its look
-at the name and its own directory, so another program that creates, clones or
-renames a VM to the same name at the same moment can damage either VM, and this
-model cannot prevent that.
+child's is persisted. Output is capped at two megabytes per stream; facts that
+are stored or logged from it are escaped so a terminal cannot act on them and
+bounded so a resource name stays readable. Lima's error texts are not passed on,
+because they can quote configuration values: this model names the causes that it
+knows, and otherwise asks you to run `limactl` by hand. The guest command
+`verify` runs is a fixed string, never composed from input. The operator values
+that reach an argv element are `name`, the Lima home, and the rendered template
+path, and each is refused at parse time rather than repaired if it contains a
+character that could change its meaning; a mount location is additionally
+refused if it sits at or under the home directory, the system tree, `/Volumes`,
+or a temp tree, or names a `.ssh`, `.swamp`, `.gnupg`, `.aws`, or `.config`
+directory. Provisioning scripts are referenced by absolute path and content
+hash; a script whose hash moved is refused before rendering. What the model
+cannot promise: that `limactl` at the configured path is the real one, which is
+operator configuration trusted the way the rest of the definition is trusted,
+and that the guest is network-isolated, which it is not. A Lima VM reaches the
+host and the LAN unless something outside it says otherwise, and the model
+states that rather than claiming a boundary it does not enforce. Ownership rests
+on a marker file in the Lima home and a line in the VM's `lima.yaml`; anyone
+with write access to that home can forge both, so the home should belong to the
+operator alone. Only this model may create VMs there: `limactl create` itself
+has a gap between its look at the name and its own directory, so another program
+that creates, clones or renames a VM to the same name at the same moment can
+damage either VM, and this model cannot prevent that.
+
+A mount that is the Lima home, or lies inside or above it, is refused: the home
+holds Lima's private SSH key and the ownership markers.
 
 Guest ports: the last forwarding rule ignores every port that is not listed, on
 any guest address. Versions before 2026.12.28.1 had a rule that Lima does not

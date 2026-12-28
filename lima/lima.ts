@@ -50,7 +50,6 @@ const LOOPBACK = /^127\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}$/;
 /** Output cap per stream. Lima's largest legitimate answer is kilobytes. */
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MAX_DETAIL_CHARS = 200;
-const MAX_ERROR_ENTRIES = 8;
 
 /**
  * Host roots a mount may never sit at or under. The list is about what the
@@ -440,10 +439,26 @@ export function limactlArgs(sub: string[]): string[] {
   return ["--tty=false", ...sub];
 }
 
-/** limactl logs its progress first; the reason of a failure is its last line. */
-function lastWord(output: string): string {
-  const line = output.split("\n").at(-1) ?? "";
-  return safeText(line.replace(/^time="[^"]*" level=\w+ msg=/, ""), 400);
+/** Known causes of a failure, by what limactl or ssh prints for them. */
+const CAUSES: [RegExp, string][] = [
+  [/unexpected HTTP status/, "the image server refused the download"],
+  [/expected digest .* got/, "the image does not have the approved digest"],
+  [/no such host|dial tcp/, "the image server cannot be reached"],
+  [/no space left on device/, "no space left on the disk"],
+  [/address already in use/, "a host port is already in use"],
+  [/UNIX_PATH_MAX/, "the Lima home path is too long for sockets"],
+  [/Permission denied/, "permission denied"],
+  [/Connection (refused|reset|timed out)/, "no SSH connection to the guest"],
+];
+
+/**
+ * Why a command failed, in this model's own words. limactl can quote any
+ * configuration value in its messages, so its text is never passed on.
+ */
+export function failureCause(output: string): string {
+  const last = output.trimEnd().split("\n").at(-1) ?? "";
+  return CAUSES.find(([text]) => text.test(last))?.[1] ??
+    "cause not recognized; its text is withheld because it can quote configuration values, so run limactl by hand to read it";
 }
 
 /** Run one limactl subcommand with argv only, a scrubbed environment, capped output, and a deadline. */
@@ -509,7 +524,7 @@ export async function runLimactl(
           ok: false,
           kind: "failed",
           code: status.code,
-          detail: lastWord(stderr.trim() || stdout.trim()),
+          detail: failureCause(stderr.trim() || stdout.trim()),
         };
       }
       return { ok: true, stdout, stderr };
@@ -1280,9 +1295,11 @@ export async function observe(
     instance.limaVersion = raw.limaVersion === undefined
       ? null
       : safeText(raw.limaVersion);
-    instance.errors = (raw.errors ?? []).slice(0, MAX_ERROR_ENTRIES).map((e) =>
-      safeText(e)
-    );
+    // Lima's own texts can quote configuration values: only their number is kept.
+    const problems = raw.errors?.length ?? 0;
+    instance.errors = problems === 0
+      ? []
+      : [`Lima reports ${problems} problem(s); limactl list shows them`];
   }
   return { host, instance, raw, marker };
 }
@@ -1394,6 +1411,12 @@ export async function validatePaths(g: GlobalArgs): Promise<void> {
       target !== mount.location || mountIsDenied(target, realHome) ||
       mountIsDenied(target, home)
     ) throw new Error("mount target is denied or aliased");
+    // The home holds Lima's private SSH key, the VM's files and our markers.
+    const under = (a: string, b: string) =>
+      `${a}/`.toLowerCase().startsWith(`${b}/`.toLowerCase());
+    if (under(target, real) || under(real, target)) {
+      throw new Error("mount target overlaps the Lima home");
+    }
   }
 }
 
@@ -1669,7 +1692,9 @@ export const model = {
           obs.marker !== "malformed"
         ) {
           const found = compareConfig(g, scripts, obs.raw?.config);
-          unknownFields = listed(found.unknown);
+          unknownFields = listed(
+            found.unknown.map((p) => `${p} (unknown field, not checked)`),
+          );
           diff = listed(found.blocking);
           if (
             obs.marker.configHash !== configHash ||
@@ -1712,7 +1737,7 @@ export const model = {
     },
     create: {
       description:
-        "Create the exact planned instance without booting it. Requires the reviewed config hash; refuses an existing instance whether owned or not, and never deletes what a failed create left behind.",
+        "Create the exact planned instance without booting it. Requires the reviewed config hash; refuses an existing instance whether owned or not, and does not roll back a failed create.",
       arguments: z.object({
         configHash: z.string().regex(HEX64).describe(
           "The plan's configHash, as reviewed",
@@ -1778,8 +1803,8 @@ export const model = {
               g.startTimeoutSec,
             );
           } finally {
-            await tmp.cleanup();
             left = await settleMarker(g, marker).catch(() => "unproven");
+            await tmp.cleanup();
           }
           const next = {
             ours:
@@ -1887,7 +1912,7 @@ export const model = {
         checks.push(...configChecks(g, scripts, obs.raw?.config));
         const guest = await guestShell(
           g,
-          "uname -m; . /etc/os-release; echo \"$ID $VERSION_ID\"; findmnt -rn -o TARGET,FSTYPE -t virtiofs,9p,fuse.sshfs | tr '\\n' ';'; echo; systemctl is-system-running || true",
+          "uname -m; . /etc/os-release; echo \"$ID $VERSION_ID\"; m=$(findmnt -rn -o TARGET,FSTYPE) || m=; echo \"$m\" | tr '\\n' ';'; echo; systemctl is-system-running || true",
           ctx.signal,
         );
         if (!guest.ok) {
@@ -1904,14 +1929,21 @@ export const model = {
             pass: arch.trim() === g.arch && os.startsWith("ubuntu "),
             detail: safeText(`${arch.trim()} ${os.trim()}`),
           });
-          const guestMounts = mountsLine.split(";").map((s) =>
-            s.trim().split(/\s+/)[0]
-          ).filter((s) => s !== "");
+          // All mounts are read, so an empty answer means the query failed.
+          const allMounts = mountsLine.split(";").map((s) =>
+            s.trim().split(/\s+/)
+          ).filter(([target]) => target !== "");
+          const guestMounts = allMounts.filter(([, type]) =>
+            ["virtiofs", "9p", "fuse.sshfs"].includes(type)
+          ).map(([target]) => target);
           checks.push({
             name: "guest-mounts",
-            pass: canonical([...guestMounts].sort()) ===
-              canonical(g.mounts.map((m) => m.location).sort()),
-            detail: safeText(`guest=${JSON.stringify(guestMounts)}`),
+            pass: allMounts.length > 0 &&
+              canonical([...guestMounts].sort()) ===
+                canonical(g.mounts.map((m) => m.location).sort()),
+            detail: allMounts.length > 0
+              ? safeText(`guest=${JSON.stringify(guestMounts)}`)
+              : "the guest's mounts could not be read",
           });
           checks.push({
             name: "guest-readiness",

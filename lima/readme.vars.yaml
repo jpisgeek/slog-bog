@@ -95,9 +95,10 @@ caveats: |-
   `{{` in it is a template for Lima, so the guest would get another text than
   the reviewed one, and `start` refuses it.
 
-  A create that fails part-way deletes nothing either, on
-  purpose, because a half-made VM with its logs is worth more to the person
-  fixing it than a clean directory. The error says what is left. If the VM is
+  This model does not roll back a create that fails part-way, on purpose,
+  because a half-made VM with its logs is worth more to the person fixing it
+  than a clean directory. Lima itself removes the directory after some
+  failures. The error says what is left. If the VM is
   recorded as ours, `stop` and `destroy` can remove it.
 
   Clean up by hand: if `create` says that a directory is not proven to be
@@ -132,8 +133,11 @@ security: |-
   runs under a scrubbed environment of `LIMA_HOME`, `HOME`, a fixed `PATH`,
   and `LANG`. Nothing from the calling process's environment reaches the
   child, and nothing from the child's is persisted. Output is capped at two
-  megabytes per stream; anything stored or logged from it is escaped so a
-  terminal cannot act on it and bounded so a resource name stays readable.
+  megabytes per stream; facts that are stored or logged from it are escaped so
+  a terminal cannot act on them and bounded so a resource name stays readable.
+  Lima's error texts are not passed on, because they can quote configuration
+  values: this model names the causes that it knows, and otherwise asks you to
+  run `limactl` by hand.
   The guest command `verify` runs is a fixed string, never composed from
   input. The operator values that reach an argv element are `name`, the
   Lima home, and the rendered template path, and each is refused at parse
@@ -155,6 +159,9 @@ security: |-
   between its look at the name and its own directory, so another program that
   creates, clones or renames a VM to the same name at the same moment can
   damage either VM, and this model cannot prevent that.
+
+  A mount that is the Lima home, or lies inside or above it, is refused: the
+  home holds Lima's private SSH key and the ownership markers.
 
   Guest ports: the last forwarding rule ignores every port that is not
   listed, on any guest address. Versions before 2026.12.28.1 had a rule that

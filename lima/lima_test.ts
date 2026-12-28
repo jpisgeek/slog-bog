@@ -1033,7 +1033,7 @@ Deno.test("plan: prerequisites block; an unmanaged instance blocks; drift says r
     await behavior.methods.plan.execute({}, r.ctx as any);
     assertEquals((r.written["plan-assistant-vm"] as any).action, "noop");
     assertEquals((r.written["plan-assistant-vm"] as any).unknownFields, [
-      "futureOption",
+      "futureOption (unknown field, not checked)",
     ]);
     const drifted = printed(g);
     drifted.portForwards = [{ guestPortRange: [1, 10], ignore: true }];
@@ -1642,7 +1642,7 @@ for (
         "create",
         `${
           makes ? makesVm(f, inst) : ":"
-        }\nprintf 'time="t" level=info msg="progress"\\ntime="t" level=fatal msg="no such image"\\n' >&2; exit ${exit}`,
+        }\nprintf 'time="t" level=info msg="progress"\\ntime="t" level=fatal msg="SECRET: unexpected HTTP status Not Found"\\n' >&2; exit ${exit}`,
       );
       const configHash = await sha256Hex(
         canonical(renderTemplate(GlobalArgsSchema.parse(g), [])),
@@ -1656,12 +1656,20 @@ for (
         Error,
         says,
       );
-      assertStringIncludes(error.message, '(failed): "no such image".');
+      assertStringIncludes(
+        error.message,
+        "(failed): the image server refused the download.",
+      );
+      assert(!error.message.includes("SECRET"));
       let r = fakeCtx(g);
       await behavior.methods.inspect.execute({}, r.ctx as any);
       assertEquals((r.written["instance-assistant-vm"] as any).state, state);
       if (!makes) return;
-      await onCall(f, "delete", `: > "${f.dir}/out.list"`);
+      await onCall(
+        f,
+        "delete",
+        `rm -r "${f.home}/assistant-vm"; : > "${f.dir}/out.list"`,
+      );
       r = fakeCtx(g);
       await behavior.methods.destroy.execute({
         confirmName: "assistant-vm",
@@ -1671,6 +1679,12 @@ for (
         (r.written["instance-assistant-vm"] as any).state,
         "missing",
       );
+      for (const path of ["assistant-vm", ".swamp-owned/assistant-vm.json"]) {
+        await assertRejects(
+          () => Deno.lstat(`${f.home}/${path}`),
+          Deno.errors.NotFound,
+        );
+      }
     } finally {
       await Deno.remove(f.dir, { recursive: true });
     }
@@ -1799,12 +1813,28 @@ Deno.test("a VM that replaced ours is never touched: new VM, clone, foreign VM d
   }
 });
 
+Deno.test("a mount that is, holds, or lies in the Lima home is refused", async () => {
+  // A real folder outside the denied roots, with a real parent.
+  const dir = Deno.build.os === "darwin" ? "/Users/Shared" : "/usr/share";
+  const parent = dir.slice(0, dir.lastIndexOf("/"));
+  const check = (limaHome: string) =>
+    validatePaths(
+      GlobalArgsSchema.parse(
+        args({ limaHome, mounts: [{ location: dir, writable: true }] }),
+      ),
+    );
+  for (const home of [dir, `${dir}/none/lima`, parent]) {
+    await assertRejects(() => check(home), Error, "overlaps the Lima home");
+  }
+  await check(`${dir}-lima`);
+});
+
 Deno.test("verify: a degraded guest is read, and an unreachable one says so", async () => {
   using _host = fakeHost("darwin", "aarch64");
   const f = await fakeLimactl();
   try {
     await ownedFixture(f, "Running");
-    await f.set("out.shell", "aarch64\nubuntu 24.04\n\ndegraded\n");
+    await f.set("out.shell", "aarch64\nubuntu 24.04\n/ ext4;\ndegraded\n");
     const verify = async () => {
       const r = fakeCtx(withFake(f));
       await behavior.methods.verify.execute({}, r.ctx as any);
@@ -1822,10 +1852,19 @@ Deno.test("verify: a degraded guest is read, and an unreachable one says so", as
     assert(
       (await f.calls()).some((c) => c.endsWith("is-system-running || true")),
     );
-    await f.set("exit.shell", "255");
-    await f.set("err.shell", "no route");
+    assertEquals(checks["guest-mounts"].pass, true);
+    // findmnt is missing or failed: no mounts at all is not "no shares".
+    await f.set("out.shell", "aarch64\nubuntu 24.04\n;\nrunning\n");
     checks = await verify();
-    assertEquals(checks["guest-reachable"].detail, "no route");
+    assertEquals(checks["guest-mounts"].pass, false);
+    assertStringIncludes(checks["guest-mounts"].detail, "could not be read");
+    await f.set("exit.shell", "255");
+    await f.set("err.shell", "SECRET: Connection refused");
+    checks = await verify();
+    assertEquals(
+      checks["guest-reachable"].detail,
+      "no SSH connection to the guest",
+    );
     assertEquals("guest-identity" in checks, false);
   } finally {
     await Deno.remove(f.dir, { recursive: true });
@@ -1895,7 +1934,9 @@ Deno.test("all persisted process strings are escaped and bounded; verification u
     for (const key of ["dir", "vmType", "arch", "limaVersion"]) {
       assertEquals(saved[key], safeText(attack));
     }
-    assertEquals(saved.errors, [safeText(attack)]);
+    assertEquals(saved.errors, [
+      "Lima reports 1 problem(s); limactl list shows them",
+    ]);
     const checks = configChecks(g, [], { ...inst.config, vmType: attack });
     assert(!JSON.stringify(checks).includes(attack));
   } finally {
