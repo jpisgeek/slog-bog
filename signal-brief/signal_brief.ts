@@ -28,6 +28,7 @@ import {
   FeedRecord,
   type FeedRecordType,
   isRecordOf,
+  ItemId,
   Mark,
   type MarkType,
   Score,
@@ -374,8 +375,6 @@ async function needCandidates(context: Context): Promise<CandidatesType> {
   if (!list) throw new Error("There is no candidate list. Run candidates.");
   return list;
 }
-
-const ItemId = Score.shape.id;
 
 /** The model definition. */
 export const model = {

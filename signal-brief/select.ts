@@ -162,9 +162,12 @@ export const Candidate = z.object({
 /** One candidate. */
 export type CandidateType = z.infer<typeof Candidate>;
 
+/** The ID of an item. A const of its own, so that Swamp can read it for the listing. */
+export const ItemId = z.string().regex(/^[0-9a-f]{12}$/);
+
 /** The fixed format for one score, the same for every scorer. */
 export const Score = z.strictObject({
-  id: z.string().regex(/^[0-9a-f]{12}$/).describe("ID of a candidate"),
+  id: ItemId.describe("ID of a candidate"),
   score: Points,
   reason: z.string().trim().min(1).max(500).describe(
     "Why it matters to the reader, in one sentence",
