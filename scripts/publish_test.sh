@@ -1339,7 +1339,13 @@ check "and its whole answer is in the output and in a file" eval 'has "The previ
 run_publish "" --review-only
 check "a second one leaves a second trace" eval '[ $rc -ne 0 ] && [ "$(codex_calls)" = 2 ] && [ "$(refused | wc -l)" -eq 2 ]'
 
-for line in '"verdict": FAIL' '`verdict: FAIL`' '**Verdict: FAIL**' '> verdict: FAIL (one block)'; do
+new_case
+export STUB_HASH=none
+echo "in the way" > "$(git -C "$case_dir" rev-parse --path-format=absolute --git-common-dir)/refused-reviews"
+run_publish "" --review-only
+check "without a trace file the answer is printed and stays" eval '[ $rc -ne 0 ] && has "trace file could not be made" && has "== REFUSED ANSWER" && has "verdict: PASS" && [ -z "$(verdict_file)" ] && grep -qx "verdict: PASS" "$case_dir"/reviews/pubtest/*.tmp'
+
+for line in 'Verdict: overall FAIL (authentication bypass)' '"verdict": FAIL' '`verdict: FAIL`' '**Verdict: FAIL**' '> verdict: FAIL (one block)'; do
   both_case
   export STUB_VERDICT="$(printf 'PASS\n%s' "$line")"
   run_publish "" --prepare facts

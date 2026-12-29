@@ -481,14 +481,16 @@ else
     local rc=0 what="$1"; shift
     python3 -B scripts/release-rules.py keep-fail "$verdict.tmp" "$@" || rc=$?
     report_path=""
+    # Print first: no error after this line can lose the answer.
+    [ "$rc" = 0 ] ||
+      { echo "== REFUSED ANSWER, word for word =="; cat "$verdict.tmp"; printf '\n== END OF THE REFUSED ANSWER ==\n'; } >&2
     case "$rc" in
       0) echo "KEPT AS FAIL: $what. The answer says FAIL, so this content is not reviewed again." >&2 ;;
       3)
         rm -f "$skeleton"
         mkdir -p "$refused" && trace="$(mktemp "$refused/$hash.$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")" &&
           { printf 'refused: %s\n' "$what"; cat "$verdict.tmp"; } > "$trace" ||
-          { echo "REFUSING: $what, and the answer could not be put in the log. Read $verdict.tmp first." >&2; exit 1; }
-        { echo "== REFUSED ANSWER, word for word =="; cat "$verdict.tmp"; printf '\n== END OF THE REFUSED ANSWER ==\n'; } >&2
+          { echo "REFUSING: $what, and its trace file could not be made. The answer is printed above and is in $verdict.tmp." >&2; exit 1; }
         rm -f "$verdict.tmp"
         echo "Trace: $trace" >&2
         echo "REFUSING: $what. The answer is not a FAIL and is not kept. Rerun." >&2; exit 1 ;;

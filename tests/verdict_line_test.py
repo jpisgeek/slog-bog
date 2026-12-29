@@ -22,7 +22,8 @@ class VerdictLine(unittest.TestCase):
     def test_a_fail_wins_in_any_form(self):
         for line in ('"verdict": FAIL', '"verdict": "FAIL"', "'Verdict' : fail", "`verdict: FAIL`", "**Verdict:** FAIL",
                      "__verdict__: _FAIL_", "> - verdict: FAIL (incomplete input)", "VERDICT:FAIL", "verdict\u00a0: \u201cFAIL\u201d",
-                     "## Verdict: FAIL", "| verdict | FAIL |", "verdict - FAIL", "verdict: overall FAIL", '{"verdict": "FAIL"}'):
+                     "## Verdict: FAIL", "| verdict | FAIL |", "verdict - FAIL", "verdict: overall FAIL", "Verdict: overall FAIL (authentication bypass)",
+                     "verdict: PASS | FAIL", "Verdict: failed", "Verdict: FAILURE", '{"verdict": "FAIL"}'):
             for end in ("\n", "\r\n", "\r", "\u2028"):
                 self.assertEqual(says(PASS + line + end), "FAIL", line)
                 self.assertEqual(says(line + end + PASS), "FAIL", line)
@@ -30,7 +31,7 @@ class VerdictLine(unittest.TestCase):
 
     def test_other_text_beside_a_pass_is_no_verdict(self):
         for line in ("The previous FAIL verdict was wrong.", "My final verdict: FAIL", "This verdict does not authorize a failed push.",
-                     "verdict: PASS | FAIL", "verdict: PASS", "Verdict: PASS", "verdict: unclear",
+                     "Verdict: no failures found.", "Verdict: failsafe", "verdict: PASS", "Verdict: PASS", "verdict: unclear",
                      FORM_SENTENCE.replace("verdict", "Verdict"), FORM_SENTENCE.replace("block, or", "block or")):
             self.assertEqual(says(PASS + line + "\n"), "", line)
 
@@ -38,6 +39,7 @@ class VerdictLine(unittest.TestCase):
         self.assertEqual(says("My final verdict: FAIL\n"), "FAIL")
         self.assertEqual(says("The previous FAIL verdict was wrong.\n"), "")
         self.assertEqual(says(FORM_SENTENCE + "\n"), "")
+        self.assertEqual(says("Verdict: no failures found.\n"), "")
 
     def test_only_the_exact_line_is_a_pass(self):
         self.assertEqual(says("text\n" + PASS + "more\n"), "PASS")
