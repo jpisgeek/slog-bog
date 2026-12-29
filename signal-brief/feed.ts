@@ -320,6 +320,12 @@ export function cleanText(text: string, maxChars: number, cut = false): string {
     : chars.slice(0, maxChars - 3).join("").trimEnd() + "...";
 }
 
+/** The first of two texts that has a word, or else the first with anything. */
+export function firstText(one: string, two: string): string {
+  const word = /[\p{L}\p{N}]/u;
+  return one && (word.test(one) || !word.test(two)) ? one : two;
+}
+
 /** Cleans a piece of HTML into plain text. */
 export function cleanHtml(html: string, maxChars: number): string {
   // Enough input for the limit, even when the HTML is mostly tags.
@@ -594,13 +600,10 @@ export function parseFeed(
     const clean = atom
       ? atomText
       : (n: Node, max: number) => cleanHtml(textOf(n), max);
-    // The first one with text. An image alone has none.
-    // One that was cut before its first word is only "...".
+    // An image alone has no text, and one that was cut early is only "...".
     let text = "";
     for (const summary of names.flatMap((name) => elements(node, name))) {
-      if (!text || text === "...") {
-        text = clean(summary, limits.maxTextChars) || text;
-      }
+      text = firstText(text, clean(summary, limits.maxTextChars));
     }
     // In the order of the stored entry, so that equal entries compare equal.
     return {

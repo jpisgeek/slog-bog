@@ -3117,6 +3117,33 @@ Deno.test("text that was cut says so, also when little is left", () => {
   const more = "<content:encoded>Second</content:encoded>";
   assertEquals(item(more).text, "Second");
   assertEquals(item("<content:encoded> </content:encoded>").text, "...");
+  assertEquals(item("<content:encoded>\u2605</content:encoded>").text, "...");
+});
+
+Deno.test("a merged story takes the first text that has a word", async () => {
+  const long = `${" ".repeat(20_000)}Important update`;
+  for (
+    const [one, two, want] of [
+      [long, "Security update available", "Security update available"],
+      ["", "Security update available", "Security update available"],
+      ["First", "Second", "First"],
+      [long, "", "..."],
+    ]
+  ) {
+    const { context, read } = memory({
+      feeds: ["one", "two"].map((id) => ({
+        id,
+        name: id,
+        url: `http://${id}.example/feed`,
+      })),
+    });
+    const page = "https://x.example/1";
+    const [item] = await listOf(context, read, {
+      one: rss(rssItem("A", page, undefined, one)),
+      two: rss(rssItem("B", page, undefined, two)),
+    });
+    assertEquals([item.feeds, item.text], [["one", "two"], want]);
+  }
 });
 
 Deno.test("a reason or a scorer without visible text is refused", () => {

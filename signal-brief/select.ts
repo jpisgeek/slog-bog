@@ -5,7 +5,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
-import { cleanText } from "./feed.ts";
+import { cleanText, firstText } from "./feed.ts";
 
 const Id = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 
@@ -575,7 +575,7 @@ export async function selectCandidates(
         if (feed.kind !== "links") {
           twin.topics = join(twin.topics, item.topics);
           twin.credits = join(twin.credits, item.credits);
-          twin.text ||= item.text;
+          twin.text = firstText(twin.text, item.text);
         }
       }
       if (!byPage.has(page)) byPage.set(page, kept);
