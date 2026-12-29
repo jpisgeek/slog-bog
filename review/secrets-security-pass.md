@@ -59,6 +59,11 @@ everything in section 1 still applies to anything not named here.
   by design. A URL pointing at the public repo is not a leak.
 - **Product and vendor names that ARE the extension** -- the thing an extension
   integrates with must be nameable, or it cannot be described or found.
+- **The loopback addresses `127.0.0.1`, `127.0.0.0/8` and `::1`, as such.** They
+  are the same on every computer and identify nobody. This covers section 1 only,
+  and only these three. A host name, a port or comment that identifies a private
+  service, any other `127.x.y.z` address and every other private range remain
+  findings.
 
 What remains a finding, and the distinction that matters: the operator's
 *infrastructure* is still off limits. Real hostnames, machine names, private
