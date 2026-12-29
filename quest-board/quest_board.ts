@@ -281,7 +281,9 @@ export const model = {
             new Date().toISOString(),
           );
         } catch (e) {
-          if (ctx.signal?.aborted) throw e;
+          // On a cancel, throw the caller's own reason and not the caught
+          // error, which can quote the response.
+          ctx.signal?.throwIfAborted();
           // A failure class only, never the raw error: timeout, an HTTP
           // status, or a response that did not match the contract.
           const reason = e instanceof Failure

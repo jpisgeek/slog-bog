@@ -518,6 +518,54 @@ Deno.test("a partial match keeps nothing of the other user", async () => {
     "example-user",
     [],
   ]);
-  assertEquals(JSON.stringify([written, logs]).includes("my-example"), false);
-  assertEquals(logs.filter((l) => l.startsWith("warning")).length, 1);
+  // Neither the name nor a score, a streak or a rank of the other user.
+  assertEquals(Object.keys(r).sort(), [
+    "checkedAt",
+    "observedAt",
+    "rows",
+    "state",
+    "username",
+  ]);
+  assertEquals(logs, [
+    "info Looking up the configured user on the public boards undefined",
+    "warning User not found: the configured username is on no board. Check its spelling and case undefined",
+  ]);
+});
+
+Deno.test("a cancel during a malformed answer throws no text of the answer", async () => {
+  logs.length = 0;
+  const written: unknown[] = [];
+  const ac = new AbortController();
+  let sent = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (sent) {
+        c.close();
+        ac.abort();
+      } else {
+        sent = true;
+        c.enqueue(
+          new TextEncoder().encode(
+            JSON.stringify({ ...reply("example-user"), "remote-text": 1 }),
+          ),
+        );
+      }
+    },
+  }, { highWaterMark: 0 });
+  let thrown: unknown;
+  try {
+    await runWith(
+      () => Promise.resolve(new Response(body)),
+      ac.signal,
+      written,
+    );
+  } catch (e) {
+    thrown = e;
+  }
+  assertEquals([sent, thrown === ac.signal.reason, written.length], [
+    true,
+    true,
+    0,
+  ]);
+  assertEquals(logs.some((l) => l.includes("remote-text")), false);
 });
