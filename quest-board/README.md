@@ -72,8 +72,9 @@ whoever can read the stored data are trusted. The network and the answer of the
 server are not: an answer is bounded and checked, and nothing of it is stored or
 logged except ranks, scores and streaks of the configured name. An answer that
 is malformed or contradicts itself must not become a rank or a "not found". Out
-of scope: a server that gives a wrong answer without a contradiction, and what
-Swamp Club shows about its users.
+of scope: a server that gives a wrong answer without a contradiction, a key that
+is in the answer twice (the last one counts, as in every JSON parser of
+JavaScript), and what Swamp Club shows about its users.
 
 One GET to the public Swamp Club leaderboard endpoint, with no credentials or
 cookies, no redirects, a 10-second timeout and a 64 KiB response cap. The

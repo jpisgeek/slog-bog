@@ -33,7 +33,8 @@ security: >-
   stored or logged except ranks, scores and streaks of the configured name. An
   answer that is malformed or contradicts itself must not become a rank or a
   "not found". Out of scope: a server that gives a wrong answer without a
-  contradiction, and what Swamp Club shows about its users.
+  contradiction, a key that is in the answer twice (the last one counts, as in
+  every JSON parser of JavaScript), and what Swamp Club shows about its users.
 
 
   One GET to the public Swamp Club leaderboard endpoint, with no credentials or
