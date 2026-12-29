@@ -14,11 +14,11 @@ const Id = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 export const FeedSettings = z.object({
   id: Id.describe("Short name, used in the stored data"),
   name: z.string().min(1).max(60).describe("Name to show in the brief"),
-  url: z.url({ protocol: /^https?$/ }).max(500).refine(
+  url: z.url({ protocol: /^https$/ }).max(500).refine(
     (url) => !hasCredential(url),
     "only public feeds: no user name, password, token or key in the address",
   ).describe(
-    "RSS or Atom address of a public feed, without a password, token or key. Use https: with http, somebody on the way can read or change the feed",
+    "RSS or Atom address of a public feed: https only, without a password, token or key",
   ),
   kind: z.enum(["articles", "releases", "links"]).default("articles").describe(
     "articles: a site's own posts. releases: versions of one project, best a feed with a tag in each link, as on GitHub. links: a collection of other sites' pages, such as Hacker News",
@@ -175,7 +175,7 @@ export const Candidate = z.object({
 export type CandidateType = z.infer<typeof Candidate>;
 
 /** The ID of an item. A const of its own, so that Swamp can read it for the listing. */
-export const ItemId = z.string().regex(/^[0-9a-f]{12}$/);
+export const ItemId = z.string().regex(/^[0-9a-f]{32}$/);
 
 /** True if something is left to read when the text is cleaned. */
 export function hasText(text: string): boolean {
@@ -376,12 +376,13 @@ function titleKey(title: string): string | null {
   return words.length >= 4 && key.length >= 20 && key.length < 199 ? key : null;
 }
 
-async function shortHash(text: string): Promise<string> {
+// 128 bits: with fewer, a hostile feed could make two entries with one ID.
+async function idOf(text: string): Promise<string> {
   const bytes = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(text),
   );
-  return [...new Uint8Array(bytes).slice(0, 6)]
+  return [...new Uint8Array(bytes).slice(0, 16)]
     .map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -395,6 +396,7 @@ export const Dropped = z.object({
   prerelease: z.number().int(),
   sent: z.number().int(),
   merged: z.number().int().describe("Same story in another entry"),
+  sameId: z.number().int().describe("Another candidate has the same ID"),
   overLimit: z.number().int(),
 });
 
@@ -464,6 +466,7 @@ export async function selectCandidates(
     prerelease: 0,
     sent: 0,
     merged: 0,
+    sameId: 0,
     overLimit: 0,
   };
   const blocked = wordTest(settings.blockedWords);
@@ -478,6 +481,7 @@ export async function selectCandidates(
     place[a.kind] - place[b.kind]
   );
   const items: CandidateType[] = [];
+  const ids = new Set<string>();
   const byPage = new Map<string, CandidateType>();
   const byTitle = new Map<string, CandidateType[]>();
   for (const feed of feeds) {
@@ -525,7 +529,7 @@ export async function selectCandidates(
       const join = (a: string[], b: string[]) => [...new Set([...a, ...b])];
       const page = linkKey(entry.link);
       const part: PartType = {
-        id: await shortHash(
+        id: await idOf(
           `${release ? feed.id : ""}\n${entryKey(feed.kind, entry)}`,
         ),
         feed: feed.id,
@@ -557,18 +561,20 @@ export async function selectCandidates(
         dropped.sent++;
         continue;
       }
-      if (release) {
-        items.push(item);
-        if (!byPage.has(page)) byPage.set(page, item);
-        continue;
-      }
-      const twin = byPage.get(page) ??
+      const twin = release ? undefined : byPage.get(page) ??
         byTitle.get(part.title ?? "")?.find((o) =>
           o.parts.some((p) => sameTitle(p, part))
         );
       const kept = twin ?? item;
-      if (!twin) items.push(item);
-      else {
+      if (!twin) {
+        // One score must never count for two entries.
+        if (ids.has(item.id)) {
+          dropped.sameId++;
+          continue;
+        }
+        ids.add(item.id);
+        items.push(item);
+      } else {
         dropped.merged++;
         twin.feeds = join(twin.feeds, item.feeds);
         // A release is never joined with another entry. Only its list of feeds
@@ -648,8 +654,9 @@ export const MAX_MESSAGE = 2000;
  * Makes outside text plain in Discord: no formatting, mention or link. A
  * scheme becomes a space, never nothing, so its neighbours cannot join into a
  * new scheme. cleanText runs last, on the text as it will be, so no change
- * here can form a Swamp expression. An address without a scheme, such as an
- * invite, gets an invisible space before its slash.
+ * here can form a Swamp expression. A domain without a
+ * scheme gets an invisible space after each dot before a letter, and a number
+ * address or a port one before its slash.
  */
 function plain(text: string, maxChars: number, empty = ""): string {
   const unlinked = cleanText(text, 1000)
@@ -658,7 +665,8 @@ function plain(text: string, maxChars: number, empty = ""): string {
   return (cleanText(unlinked, maxChars) || empty)
     .replace(/[\\*_~`|>#[\]<]/g, "\\$&")
     .replace(/@/g, "@\u200b")
-    .replace(/(\.[\p{L}\p{N}-]{2,}\.*)(?=(?::\d*)?\/)/gu, "$1\u200b");
+    .replace(/([.\u3002\uff0e\uff61])(?=\p{L})/gu, "$1\u200b")
+    .replace(/(\.[\p{L}\p{N}-]+\.*)(?=(?::\d*)?\/)/gu, "$1\u200b");
 }
 
 /** Picks the best items and writes them as one Discord message. */

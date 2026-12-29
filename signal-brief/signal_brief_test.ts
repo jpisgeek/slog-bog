@@ -11,13 +11,14 @@ import {
 } from "jsr:@std/assert@1";
 import {
   addressHash,
+  feedAddress,
   FetchError,
   fetchFeed,
   hasCredential,
   isPublicAddress,
   type NetDeps,
   parseWebUrl,
-  redirectTarget,
+  publicNet,
   safeEtag,
 } from "./net.ts";
 import {
@@ -90,14 +91,18 @@ async function withServer(
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const { port } = server.address() as AddressInfo;
   const net: NetDeps = {
+    ...publicNet,
     resolve: (host) =>
       Promise.resolve(
         host === "private.example.com" ? ["10.0.0.7"] : ["127.0.0.1"],
       ),
     allow: (address) => address === "127.0.0.1" || isPublicAddress(address),
+    // This server has no certificate, so the last step is plain http.
+    request: (url, options) =>
+      http.request(new URL(url.href.replace(/^https:/, "http:")), options),
   };
   try {
-    await run(`http://feeds.example.com:${port}`, net, port, server);
+    await run(`https://feeds.example.com:${port}`, net, port, server);
   } finally {
     server.closeAllConnections();
     await new Promise((done) => server.close(done));
@@ -190,13 +195,10 @@ Deno.test("only http and https without a user name", () => {
       "https://{a}.example.com/",
     ]
   ) assertEquals(parseWebUrl(url), null, url);
-  const from = new URL("https://a.example/x");
-  assertEquals(redirectTarget("http://a.example/x", from), null);
-  assertEquals(redirectTarget("/y", from)?.href, "https://a.example/y");
-  assertEquals(
-    redirectTarget("https://b.example/", new URL("http://a.example/"))?.href,
-    "https://b.example/",
-  );
+  const from = "https://a.example/x";
+  assertEquals(feedAddress("http://a.example/x"), null);
+  assertEquals(feedAddress("http://a.example/x", from), null);
+  assertEquals(feedAddress("/y", from)?.href, "https://a.example/y");
   assert(parseWebUrl("https://example.com/feed"));
 });
 
@@ -204,11 +206,32 @@ Deno.test("the default network refuses this computer, by address and by name", a
   await withServer((_q, r) => r.end(rss()), async (_base, _net, port) => {
     for (const host of ["127.0.0.1", "[::1]", "localhost", "2130706433"]) {
       assertEquals(
-        await code(fetchFeed(`http://${host}:${port}/`, OPTIONS)),
+        await code(fetchFeed(`https://${host}:${port}/`, OPTIONS)),
         "private_address",
         host,
       );
     }
+  });
+});
+
+Deno.test("only https is used, also after a redirect", async () => {
+  let hits = 0;
+  await withServer((_q, r) => {
+    hits++;
+    r.writeHead(302, { location: "http://b.example.com/f" }).end();
+  }, async (base, net) => {
+    const open = base.replace("https:", "http:");
+    assertEquals(await code(fetchFeed(open, OPTIONS, net)), "bad_url");
+    assertEquals(hits, 0);
+    assertEquals(await code(fetchFeed(base, OPTIONS, net)), "bad_redirect");
+    assertEquals(hits, 1);
+    // The real request asks for a certificate, and this server has none.
+    const real = { ...net, request: publicNet.request };
+    assertEquals(
+      await code(fetchFeed(base, OPTIONS, real)),
+      "connection_failed",
+    );
+    assertEquals(hits, 1);
   });
 });
 
@@ -217,11 +240,11 @@ Deno.test("a redirect to a private address is refused and never contacted", asyn
   await withServer((q, r) => {
     hits.push(q.url ?? "");
     const target = q.url === "/ip"
-      ? "http://10.0.0.7/secret"
+      ? "https://10.0.0.7/secret"
       : q.url === "/name"
-      ? "http://private.example.com/secret"
+      ? "https://private.example.com/secret"
       : q.url === "/metadata"
-      ? "http://169.254.169.254/latest"
+      ? "https://169.254.169.254/latest"
       : "file:///etc/passwd";
     r.writeHead(302, { location: target }).end();
   }, async (base, net) => {
@@ -241,6 +264,7 @@ Deno.test("a redirect to a private address is refused and never contacted", asyn
 
 Deno.test("one private address among several refuses the host", async () => {
   const net: NetDeps = {
+    ...publicNet,
     resolve: () => Promise.resolve(["8.8.8.8", "192.168.1.1"]),
     allow: isPublicAddress,
   };
@@ -302,6 +326,7 @@ Deno.test("size, time, status and encoding limits", async () => {
 
 Deno.test("a DNS answer that never comes hits the time limit", async () => {
   const net: NetDeps = {
+    ...publicNet,
     resolve: () => new Promise(() => {}),
     allow: isPublicAddress,
   };
@@ -1038,13 +1063,13 @@ Deno.test("words match whole words in any case", () => {
 });
 
 const FEEDS = [
-  { id: "links", name: "Links", kind: "links", url: "http://l.example/f" },
-  { id: "blog", name: "Blog", url: "http://b.example/f" },
+  { id: "links", name: "Links", kind: "links", url: "https://l.example/f" },
+  { id: "blog", name: "Blog", url: "https://b.example/f" },
   {
     id: "tool",
     name: "Tool",
     kind: "releases",
-    url: "http://t.example/f",
+    url: "https://t.example/f",
     topics: ["tools"],
   },
 ];
@@ -1162,6 +1187,7 @@ Deno.test("one full round, then a second one with nothing new", async () => {
     prerelease: 1,
     sent: 0,
     merged: 1,
+    sameId: 0,
     overLimit: 0,
   });
   // The story is credited to the site that wrote it, not to the collection.
@@ -1660,7 +1686,7 @@ Deno.test("a feed waits for the next collect after its settings change", async (
   await collectFrom(context, feeds);
   assertEquals(await names(), ["Blog", "Links", "Tool"]);
   // Another address or kind: the old record does not belong to it.
-  for (const change of [{ url: "http://b.example/new" }, { kind: "links" }]) {
+  for (const change of [{ url: "https://b.example/new" }, { kind: "links" }]) {
     context.globalArgs = Settings.parse({
       ...SETTINGS,
       feeds: FEEDS.map((f) => f.id === "blog" ? { ...f, ...change } : f),
@@ -1901,7 +1927,7 @@ Deno.test("one title of two projects or two versions is two stories", async () =
       id: "other",
       name: "Other",
       kind: "releases",
-      url: "http://o.example/f",
+      url: "https://o.example/f",
     }],
   };
   const { context, read } = memory(settings);
@@ -1997,9 +2023,9 @@ Deno.test("a release takes nothing from an article that links to it", async () =
 Deno.test("articles with one title do not join two projects", async () => {
   const feeds = [
     FEEDS[1],
-    { ...FEEDS[1], id: "second", url: "http://s.example/f" },
+    { ...FEEDS[1], id: "second", url: "https://s.example/f" },
     FEEDS[2],
-    { ...FEEDS[2], id: "other", name: "Other", url: "http://o.example/f" },
+    { ...FEEDS[2], id: "other", name: "Other", url: "https://o.example/f" },
   ];
   const { context, read } = memory({ feeds });
   const title = "New stable release available today";
@@ -2081,7 +2107,7 @@ Deno.test("without a tag, a title and its page are the release", async () => {
     ...FEEDS[2],
     id: "other",
     name: "Other",
-    url: "http://o.example/f",
+    url: "https://o.example/f",
   }];
   const { context, read } = memory({ feeds });
   const page = "https://t.example/downloads";
@@ -2141,7 +2167,7 @@ Deno.test("releases without a number are never joined by title", async () => {
       id: "other",
       name: "Other",
       kind: "releases",
-      url: "http://o.example/f",
+      url: "https://o.example/f",
     }],
   };
   const { context, read } = memory(settings);
@@ -2286,7 +2312,7 @@ Deno.test("a sent tag does not come back when the feed moves", async () => {
   await send(context, read, [one.id]);
   // A new address is a new feed, so its first dates are gone.
   const feeds = FEEDS.map((f) =>
-    f.id === "tool" ? { ...f, url: "http://t.example/new" } : f
+    f.id === "tool" ? { ...f, url: "https://t.example/new" } : f
   );
   context.globalArgs = Settings.parse({ ...SETTINGS, feeds });
   assertEquals(await listOf(context, read, { t: spring(1) }), []);
@@ -2309,7 +2335,7 @@ Deno.test("two titles that differ only in signs are two titles", async () => {
 Deno.test("two trusted feeds with one story are merged fully", async () => {
   const feeds = [
     FEEDS[1],
-    { ...FEEDS[1], id: "second", name: "Second", url: "http://s.example/f" },
+    { ...FEEDS[1], id: "second", name: "Second", url: "https://s.example/f" },
     FEEDS[0],
   ];
   const { context, read } = memory({ ...SETTINGS, feeds });
@@ -2333,7 +2359,7 @@ Deno.test("the title of a merged entry finds the next one", async () => {
   const feeds = ["blog", "second", "third"].map((id) => ({
     id,
     name: id,
-    url: `http://${id[0]}.example/f`,
+    url: `https://${id[0]}.example/f`,
   }));
   const { context, read } = memory({ feeds });
   const title = "A long title about one new thing";
@@ -2600,7 +2626,7 @@ Deno.test("a sent release hides no older one of another project", async () => {
     ...FEEDS[2],
     id: "other",
     name: "Other",
-    url: "http://o.example/f",
+    url: "https://o.example/f",
   };
   const { context, read } = memory({ ...SETTINGS, feeds: [FEEDS[2], other] });
   const feeds = {
@@ -2920,7 +2946,30 @@ Deno.test("an address without a scheme is broken in the brief", async () => {
   await run("brief", context);
   const { markdown } = read("brief");
   assertFalse(/discord\.(?:gg|com)\.?(?::\d*)?\//i.test(markdown), markdown);
-  assert(markdown.includes("discord.gg\u200b/abc and/or read"), markdown);
+  assert(markdown.includes("discord.\u200bgg/abc and/or read"), markdown);
+});
+
+Deno.test("a bare domain is broken in the brief, and only there", async () => {
+  const { context, read } = memory(SETTINGS);
+  const title = "Node.js 1.2.0 and evil.example or a.evil\u3002example";
+  const [item] = await listOf(context, read, {
+    l: rss(rssItem(title, "https://x.example/1")),
+  });
+  assertEquals(item.title, title);
+  await model.methods.score.execute({
+    listId: read("candidates").listId,
+    scorer: "m",
+    scores: [
+      score(item.id, 5, { reason: "At 192.0.2.7/x or 192.0.2.7:80/x" }),
+    ],
+  }, context);
+  await run("brief", context);
+  const { markdown, items } = read("brief");
+  assertEquals(items[0].title, title);
+  const outside = markdown.replace("<https://x.example/1>", "");
+  assertFalse(/[.\u3002]\p{L}/u.test(outside), markdown);
+  assertStringIncludes(outside, "Node.\u200bjs 1.2.0 and evil.\u200bexample");
+  assertFalse(/7(?::80)?\/x/.test(outside), markdown);
 });
 
 Deno.test("low scores and 'ignore' give one line, with the dead feeds", async () => {
@@ -3059,9 +3108,9 @@ Deno.test("settings are checked", () => {
   const feed = { id: "a", name: "A", url: "https://a.example/f" };
   assert(Settings.safeParse({ feeds: [feed] }).success);
   assertFalse(Settings.safeParse({ feeds: [feed, feed] }).success);
-  assertFalse(
-    Settings.safeParse({ feeds: [{ ...feed, url: "file:///x" }] }).success,
-  );
+  for (const url of ["file:///x", "http://a.example/f"]) {
+    assertFalse(Settings.safeParse({ feeds: [{ ...feed, url }] }).success, url);
+  }
   assertFalse(Settings.safeParse({ feeds: [] }).success);
 });
 
@@ -3139,14 +3188,56 @@ Deno.test("a link without a page of its own does not take over a key", async () 
       return read("feed-a").entries.map((e: any) => e.link).sort();
     };
     const two = `${base}/real?p=2`;
-    assertEquals(await links("/feed"), [`${base}/real#one`, two]);
-    assertEquals(await links("/empty"), [`${base}/real#one`, two]);
-    assertEquals(await links("/real?ref=x"), [`${base}/real#one`, two]);
-    // The query of the settings is public, also after a redirect.
-    const week = `${base}/real?edition=weekly#one`;
-    assertEquals(await links("/real?edition=weekly"), [week, two]);
-    assertEquals(await links("/moved?edition=weekly"), [week, two]);
+    const one = `${base}/real#one`;
+    assertEquals(await links("/real"), [one, two]);
+    assertEquals(await links("/empty"), [one, two]);
+    // The page of "#one" is not known without the query, and that can be a key.
+    for (
+      const feed of ["/feed", "/real?session=x", "/moved?a=1", "/real?ref=x"]
+    ) {
+      assertEquals(await links(feed), [two], feed);
+    }
   });
+  const from = (xml: string) => {
+    const { entries, skipped } = parseFeed(
+      bytes(xml),
+      "text/xml",
+      "https://a.example/f?session=hunter2",
+      LIMITS,
+      NOW,
+    );
+    return [entries[0]?.link ?? "none", skipped];
+  };
+  const entry = (attributes: string, link: string) =>
+    `<feed ${attributes}><entry><title>a</title>${link}</entry></feed>`;
+  const part = '<link href="#one"/>';
+  assertEquals(from(entry("", part)), ["none", 1]);
+  assertEquals(from(entry('xml:base="#x"', part)), ["none", 1]);
+  // A base of the feed's own, or a second link, gives a page.
+  assertEquals(from(entry('xml:base="/p"', part)), [
+    "https://a.example/p#one",
+    0,
+  ]);
+  assertEquals(
+    from(entry("", `${part}<link href="https://b.example/2"/>`)),
+    ["https://b.example/2", 0],
+  );
+});
+
+Deno.test("two candidates never have the same ID", async () => {
+  const { context, store, read } = memory(SETTINGS);
+  const [item] = await listOf(context, read, {
+    t: atom(release("o/tool", "v1.0.0")),
+  });
+  assert(/^[0-9a-f]{32}$/.test(item.id), item.id);
+  const feed = read("feed-tool");
+  store.set("feed-tool", {
+    ...feed,
+    entries: [...feed.entries, ...feed.entries],
+  });
+  await run("candidates", context);
+  const { items, dropped } = read("candidates");
+  assertEquals([items.length, dropped.sameId], [1, 1]);
 });
 
 Deno.test("each list says if something was cut", async () => {
@@ -3234,7 +3325,7 @@ Deno.test("a merged story takes the first text that has a word", async () => {
       feeds: ["one", "two"].map((id) => ({
         id,
         name: id,
-        url: `http://${id}.example/feed`,
+        url: `https://${id}.example/feed`,
       })),
     });
     const page = "https://x.example/1";
@@ -3247,7 +3338,7 @@ Deno.test("a merged story takes the first text that has a word", async () => {
 });
 
 Deno.test("a reason or a scorer without visible text is refused", () => {
-  const id = "0123456789ab";
+  const id = "0123456789abcdef0123456789abcdef";
   const { shape } = model.methods.score.arguments;
   for (const text of ["\u200b", "\u200b\u2060 \u00ad", "\u2800"]) {
     assertFalse(Score.safeParse(score(id, 4, { reason: text })).success);

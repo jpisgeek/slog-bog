@@ -25,7 +25,7 @@ swamp extension pull @jpisgeek/signal-brief
 | `feeds`               | array of object                     | yes      |              | The feeds to read                                                                                                                                                                  |
 | `feeds[].id`          | string                              | yes      |              | Short name, used in the stored data                                                                                                                                                |
 | `feeds[].name`        | string                              | yes      |              | Name to show in the brief                                                                                                                                                          |
-| `feeds[].url`         | string                              | yes      |              | RSS or Atom address of a public feed, without a password, token or key. Use https: with http, somebody on the way can read or change the feed                                      |
+| `feeds[].url`         | string                              | yes      |              | RSS or Atom address of a public feed: https only, without a password, token or key                                                                                                 |
 | `feeds[].kind`        | `articles` \| `releases` \| `links` | no       | `"articles"` | articles: a site's own posts. releases: versions of one project, best a feed with a tag in each link, as on GitHub. links: a collection of other sites' pages, such as Hacker News |
 | `feeds[].topics`      | array of string                     | no       | `[]`         | Topics that every entry of this feed has                                                                                                                                           |
 | `feeds[].prereleases` | boolean                             | no       | `false`      | Keep alpha, beta, rc and nightly versions                                                                                                                                          |
@@ -175,7 +175,7 @@ dead. It reports problems in the data and does not fail.
 listId: 00000000-0000-4000-8000-000000000000 # from the candidates
 scorer: name-of-the-model
 scores:
-  - id: 0123456789ab
+  - id: 0123456789abcdef0123456789abcdef
     score: 4
     reason: One sentence that says why it matters to the reader.
     action: test # test, watch or ignore
@@ -186,16 +186,16 @@ A score is 0 to 5, with at most two decimals. One unknown ID, repeated ID or
 wrong value refuses the whole call, and so does the `listId` of an older list.
 `brief` gives the "nothing today" line only when every candidate has a score.
 
-**Public feeds only:** the settings refuse an address with a user name or a
-password, or with a query name that ends in a word such as `token`, `key`,
-`auth`, `secret`, `password` or `signature`. A feed record keeps a SHA-256 hash
-of the address, not the address. A relative link in the feed still gets the
-server and the path of the feed. A link such as `#one` also gets the query,
-without tracking parts. It gets none when the final query differs from the
-configured query. An `xml:base` in the feed can replace all of this. Known
-limit: a secret in the path, after a `#` or under another query name is not
-recognized, and Swamp keeps the settings as you write them. So do not use the
-private address of a feed.
+**Public feeds only:** the settings accept only an https address, without a user
+name or a password. They also refuse one with a query name that ends in a word
+such as `token`, `key`, `auth`, `secret`, `password` or `signature`. A feed
+record keeps a SHA-256 hash of the address, not the address. A relative link in
+the feed still gets the server and the path of the feed. This extension never
+puts the query into a link: when the address of the feed has one, an entry whose
+only link is a part of that page, such as `#one`, has no usable link and counts
+in `skipped`. Known limit: a secret in the path, after a `#` or under another
+query name is not recognized, and Swamp keeps the settings as you write them. So
+do not use the private address of a feed.
 
 **Cut lists:** each list that has a limit says when something is missing, in
 `truncated`. In a brief, `omitted` counts the good items that were left out. In
@@ -298,12 +298,13 @@ invisible characters are removed, the length is cut, and Swamp expression marks
 are split, so a feed cannot plant a vault reference. A tag that was encoded
 twice stays as text, such as `<b>`: it is data, so do not show it as HTML. The
 text can still try to persuade a model: give the scorer no tools and no secrets,
-and treat titles and texts as data. Only http and https are used. Use https:
-somebody on the way can read a feed with an http address, and change it. Every
-address of a host must be public, also after each redirect, and the connection
-uses the checked address. In the brief, formatting, links and mentions from
-outside are disabled. No subprocess, environment or vault access. Errors are
-fixed codes, never text from a server.
+and treat titles and texts as data. A feed is read only over https, also after a
+redirect. Every address of a host must be public, also after each redirect, and
+the connection uses the checked address. In the brief, formatting, links and
+mentions from outside are disabled. For that, a name with a dot, such as
+`Node.js`, gets an invisible character. Feed texts and score reasons can contain
+personal information, and the resources keep them. No subprocess, environment or
+vault access. Errors are fixed codes, never text from a server.
 
 See [SECURITY.md](https://github.com/jpisgeek/slog-bog/blob/main/SECURITY.md)
 for the release gates every version passes before it reaches the registry.

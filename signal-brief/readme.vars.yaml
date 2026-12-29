@@ -51,7 +51,7 @@ caveats: |
   listId: 00000000-0000-4000-8000-000000000000 # from the candidates
   scorer: name-of-the-model
   scores:
-    - id: 0123456789ab
+    - id: 0123456789abcdef0123456789abcdef
       score: 4
       reason: One sentence that says why it matters to the reader.
       action: test # test, watch or ignore
@@ -63,13 +63,13 @@ caveats: |
   the `listId` of an older list. `brief` gives the "nothing today" line only when
   every candidate has a score.
 
-  **Public feeds only:** the settings refuse an address with a user name or a
-  password, or with a query name that ends in a word such as `token`, `key`,
+  **Public feeds only:** the settings accept only an https address, without a
+  user name or a password. They also refuse one with a query name that ends in a word such as `token`, `key`,
   `auth`, `secret`, `password` or `signature`. A feed record keeps
   a SHA-256 hash of the address, not the address. A relative link in the feed
-  still gets the server and the path of the feed. A link such as `#one` also gets
-  the query, without tracking parts. It gets none when the final query differs
-  from the configured query. An `xml:base` in the feed can replace all of this. Known limit: a secret in the path, after a `#` or under
+  still gets the server and the path of the feed. This extension never puts the query into a link: when the
+  address of the feed has one, an entry whose only link is a part of that page,
+  such as `#one`, has no usable link and counts in `skipped`. Known limit: a secret in the path, after a `#` or under
   another query name is not recognized, and Swamp keeps the settings as you write
   them. So do not use the private address of a feed.
 
@@ -174,9 +174,10 @@ security: >-
   that was encoded twice stays as text, such as `<b>`: it is data, so do not show
   it as HTML. The text can still
   try to persuade a model: give the scorer no tools and no secrets, and treat
-  titles and texts as data. Only http and https are used. Use https: somebody on the way can read a feed
-  with an http address, and change it. Every address of a
-  host must be public, also after each redirect, and the connection uses the
+  titles and texts as data. A feed is read only over https, also after a
+  redirect. Every address of a host must be public, also after each redirect, and the connection uses the
   checked address. In the brief, formatting, links and mentions from outside are
-  disabled. No subprocess, environment or vault access. Errors are fixed codes,
+  disabled. For that, a name with a dot, such as `Node.js`, gets an invisible
+  character. Feed texts and score reasons can contain personal information, and
+  the resources keep them. No subprocess, environment or vault access. Errors are fixed codes,
   never text from a server.

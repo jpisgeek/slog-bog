@@ -9,7 +9,7 @@
  * @module
  */
 import { createHash } from "node:crypto";
-import http from "node:http";
+import type { ClientRequest } from "node:http";
 import https from "node:https";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
@@ -47,6 +47,11 @@ export interface NetDeps {
   resolve: (host: string) => Promise<string[]>;
   /** Decides if a connection to an address is allowed. */
   allow: (address: string) => boolean;
+  /** Starts the request. The tests have a server without a certificate. */
+  request: (
+    url: URL,
+    options: https.RequestOptions,
+  ) => ClientRequest;
 }
 
 /** What one request may use, and what the server said last time. */
@@ -128,11 +133,12 @@ export function isPublicAddress(address: string): boolean {
   return false;
 }
 
-/** The real network: system DNS, public addresses only. */
+/** The real network: system DNS, public addresses and https only. */
 export const publicNet: NetDeps = {
   resolve: async (host) =>
     (await dnsLookup(host, { all: true })).map((a) => a.address),
   allow: isPublicAddress,
+  request: https.request,
 };
 
 /**
@@ -174,11 +180,10 @@ export function addressHash(address: string): string {
   return createHash("sha256").update(address).digest("hex");
 }
 
-/** Where a redirect goes, or null when it must not be followed. */
-export function redirectTarget(location: string, from: URL): URL | null {
-  const next = parseWebUrl(location, from.href);
-  // Never from a protected connection to an open one.
-  return from.protocol === "https:" && next?.protocol === "http:" ? null : next;
+/** The address of a feed or of a redirect, or null: https only. */
+export function feedAddress(value: string, base?: string): URL | null {
+  const url = parseWebUrl(value, base);
+  return url?.protocol === "https:" ? url : null;
 }
 
 /**
@@ -231,6 +236,7 @@ function requestOnce(
   addresses: string[],
   options: FetchOptions,
   signal: AbortSignal,
+  net: NetDeps,
 ): Promise<Hop> {
   return new Promise<Hop>((resolve, reject) => {
     const headers: Record<string, string> = {
@@ -247,7 +253,7 @@ function requestOnce(
       address,
       family: isIP(address),
     }));
-    const request = (url.protocol === "https:" ? https : http).request(url, {
+    const request = net.request(url, {
       method: "GET",
       headers,
       agent: false,
@@ -349,7 +355,7 @@ export async function fetchFeed(
     else signal.addEventListener("abort", stop, { once: true });
   });
   const follow = async (): Promise<FetchResult> => {
-    let url = parseWebUrl(address);
+    let url = feedAddress(address);
     if (!url) throw new FetchError("bad_url");
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const addresses = await checkedAddresses(url, net);
@@ -358,13 +364,22 @@ export async function fetchFeed(
       // An ETag means something only to the address that gave it. Another
       // server in the chain could know the same one for other content.
       const own = options.validatorsFrom === addressHash(url.href);
-      const answer: Hop = await requestOnce(url, addresses, {
-        ...options,
-        etag: own ? options.etag : null,
-        lastModified: own ? options.lastModified : null,
-      }, signal);
+      const answer: Hop = await requestOnce(
+        url,
+        addresses,
+        {
+          ...options,
+          etag: own ? options.etag : null,
+          lastModified: own ? options.lastModified : null,
+        },
+        signal,
+        net,
+      );
       if (!("redirect" in answer)) return answer;
-      const next: URL | null = redirectTarget(answer.redirect, url);
+      const next: URL | null = feedAddress(
+        answer.redirect,
+        url.href,
+      );
       if (!next) throw new FetchError("bad_redirect");
       url = next;
     }

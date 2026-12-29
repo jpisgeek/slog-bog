@@ -342,6 +342,16 @@ const TRACKING =
 /** Marks that say where a reader came from, and name no part of the page. */
 const TRACKING_PART = /^#(?:(?:atom|rss)(?:-everything|-feed)?|utm_.*)?$/i;
 
+// Stands for the query of the feed, which can hold a key.
+const FEED_QUERY = "?the-query-of-the-feed";
+
+/** The base for relative links: the address of the feed without its query. */
+function feedBase(address: string): string {
+  const url = new URL(address);
+  url.search = url.search && FEED_QUERY;
+  return url.href;
+}
+
 /**
  * Cleans a link: web addresses only, no tracking parts. A fragment stays when
  * it can name a part of the page, such as one entry of a changelog. Braces and
@@ -518,7 +528,7 @@ export function parseFeed(
   const root = parseXml(text);
   const atom = root.name === "feed";
   let nodes: Node[];
-  let base = baseOf(feedUrl, root);
+  let base = baseOf(feedBase(feedUrl), root);
   if (atom) nodes = elements(root, "entry");
   else if (root.name === "rdf:RDF") nodes = elements(root, "item");
   else if (root.name === "rss") {
@@ -533,8 +543,9 @@ export function parseFeed(
   const linkOf = (node: Node): string | null => {
     const from = baseOf(base, node);
     const own = (page: Node, href: string) => {
-      const link = href.trim() && cleanLink(href, baseOf(from, page));
-      return link || null;
+      const url = href.trim() && parseWebUrl(href, baseOf(from, page));
+      // A link such as "#one" takes over the query of the feed.
+      return url && url.search !== FEED_QUERY ? cleanLink(url.href) : null;
     };
     // Only the page of the entry: not a sound file, a comment feed or the
     // entry's own address in the feed.
