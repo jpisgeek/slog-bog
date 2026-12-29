@@ -35,6 +35,15 @@
 //   typeSummaries: with pages, one line per type for the index table
 //   typeCaveats:   with pages, optional markdown per type for its page
 //
+// Write every text after the rules of ASD-STE100 (Simplified Technical English):
+//   - at most 20 words in an instruction, 25 in a description
+//   - one instruction in a sentence, active voice, present tense
+//   - one word for one meaning, and a warning before the step it belongs to
+//   - leave commands, code, product names and quoted output as they are
+//   - a fact, a limit or a security statement comes first: if a shorter sentence
+//     loses a part of it, keep the longer one
+// Swamp has no check for this, so do not claim conformance.
+//
 // A report listed under `reports:` gets a section when its module exports
 // `report`, `OptionsSchema`, `OutputSchema` and `OPTION_PREFIX`.
 //

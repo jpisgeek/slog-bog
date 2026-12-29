@@ -1,9 +1,9 @@
 # slog-bog
 
-Public [swamp](https://github.com/swamp-club/swamp) extensions, published to the
-registry as `@jpisgeek/*`. Thin, unopinionated building blocks for workflows
-that run over a homelab or small fleet. The opinions (thresholds, node lists,
-dashboards) belong in your own models, not here.
+These are public [swamp](https://github.com/swamp-club/swamp) extensions,
+published to the registry as `@jpisgeek/*`. They are thin building blocks for
+workflows that run over a homelab or a small fleet. They make no choices for
+you: thresholds, node lists and dashboards belong in your own models, not here.
 
 <!-- extensions:start -->
 
@@ -32,9 +32,9 @@ dashboards) belong in your own models, not here.
 
 <!-- extensions:end -->
 
-Each extension lives in its own directory with its manifest, source, tests,
-LICENSE, and a README generated from the source. That README is the reference
-for arguments, methods, and data written.
+Each extension has its own directory, with its manifest, source, tests, LICENSE
+and README. A script generates the README from the source. That README is the
+reference for the arguments, the methods and the data written.
 
 ## Using one
 
@@ -45,9 +45,14 @@ swamp model create @jpisgeek/<type> <your-model-name>
 
 ## Trust
 
-Publication requires format and tests, a registry quality score, a
-generated-README drift check, a mechanical scan for private identifiers, and an
-independent secrets and security review. A PASS verdict must be committed under
-`reviews/` for the exact release content hash before an extension ships. Details
-in [SECURITY.md](SECURITY.md); how to contribute in
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Publication requires all of these:
+
+- format and tests
+- a registry quality score
+- a check that the README is the generated text
+- a mechanical scan for private identifiers
+- an independent secrets and security review
+
+Before an extension ships, a PASS verdict must be committed under `reviews/` for
+the exact release content hash. [SECURITY.md](SECURITY.md) has the details.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to contribute.
