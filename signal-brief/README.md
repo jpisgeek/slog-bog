@@ -189,13 +189,13 @@ wrong value refuses the whole call, and so does the `listId` of an older list.
 **Public feeds only:** the settings accept only an https address, without a user
 name or a password. They also refuse one with a query name that ends in a word
 such as `token`, `key`, `auth`, `secret`, `password` or `signature`. A feed
-record keeps a SHA-256 hash of the address, not the address. A relative link in
-the feed still gets the server and the path of the feed. This extension never
-puts the query into a link: when the address of the feed has one, an entry whose
-only link is a part of that page, such as `#one`, has no usable link and counts
-in `skipped`. Known limit: a secret in the path, after a `#` or under another
-query name is not recognized, and Swamp keeps the settings as you write them. So
-do not use the private address of a feed.
+record keeps a SHA-256 hash of the address, not the address. Relative links use
+the final feed address unless `xml:base` changes the base. Entry links never
+inherit the query of the final feed address. If a link such as `#one` would
+inherit that query, the extension rejects the link. An entry without another
+usable link counts in `skipped`. Known limit: a secret in the path, after a `#`
+or under another query name is not recognized, and Swamp keeps the settings as
+you write them. So do not use the private address of a feed.
 
 **Cut lists:** each list that has a limit says when something is missing, in
 `truncated`. In a brief, `omitted` counts the good items that were left out. In

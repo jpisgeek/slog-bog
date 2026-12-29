@@ -3213,6 +3213,9 @@ Deno.test("a link without a page of its own does not take over a key", async () 
   const part = '<link href="#one"/>';
   assertEquals(from(entry("", part)), ["none", 1]);
   assertEquals(from(entry('xml:base="#x"', part)), ["none", 1]);
+  // The entry's own query is no query of the feed.
+  const own = "https://b.example/s?the-query-of-the-feed";
+  assertEquals(from(entry("", `<link href="${own}"/>`)), [own, 0]);
   // A base of the feed's own, or a second link, gives a page.
   assertEquals(from(entry('xml:base="/p"', part)), [
     "https://a.example/p#one",

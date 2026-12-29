@@ -342,8 +342,8 @@ const TRACKING =
 /** Marks that say where a reader came from, and name no part of the page. */
 const TRACKING_PART = /^#(?:(?:atom|rss)(?:-everything|-feed)?|utm_.*)?$/i;
 
-// Stands for the query of the feed, which can hold a key.
-const FEED_QUERY = "?the-query-of-the-feed";
+// Stands for the query of the feed, which can hold a key. No feed can know it.
+const FEED_QUERY = `?${crypto.randomUUID()}`;
 
 /** The base for relative links: the address of the feed without its query. */
 function feedBase(address: string): string {
