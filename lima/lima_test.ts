@@ -1911,6 +1911,11 @@ Deno.test("plan: a script that is not the reviewed one is not rendered, hashed o
     assert(!PlanSchema.safeParse({ ...plan, configHash: "" }).success);
     assertEquals(plan.validated, false);
     assertStringIncludes(plan.prerequisites.join(), "hash mismatch");
+    // Both hashes in full: a record says when it leaves something out.
+    assertEquals(
+      plan.prerequisites.join().match(/[0-9a-f]{64}/g)?.length,
+      2,
+    );
     assert(!JSON.stringify(r).includes("config-assistant-vm"));
     assert(!(await f.calls()).some((c) => c.includes(" validate ")));
   } finally {
@@ -2340,17 +2345,17 @@ Deno.test("guest mounts must have the approved place and be virtiofs", () => {
     args({ mounts: [{ location: "/srv/share" }] }),
   );
   const pass = (line: string) => guestMountsCheck(g, line).pass;
-  assert(pass("/ ext4;/srv/share virtiofs;"));
-  assert(!pass("/ ext4;"));
-  assert(!pass("/ ext4;/srv/share fuse.sshfs;"));
-  assert(!pass("/ ext4;/srv/share 9p;"));
-  assert(!pass("/ ext4;/srv/share virtiofs;/srv/share virtiofs;"));
+  assert(pass("/ ext4\t/srv/share virtiofs\t"));
+  assert(!pass("/ ext4\t"));
+  assert(!pass("/ ext4\t/srv/share fuse.sshfs\t"));
+  assert(!pass("/ ext4\t/srv/share 9p\t"));
+  assert(!pass("/ ext4\t/srv/share virtiofs\t/srv/share virtiofs\t"));
   assertEquals(
-    guestMountsCheck(g, "/ ext4;/srv/share virtiofs;/srv/share virtiofs;")
+    guestMountsCheck(g, "/ ext4\t/srv/share virtiofs\t/srv/share virtiofs\t")
       .detail,
     "1 approved, 2 in the guest: 0 missing, 1 not approved",
   );
-  assertEquals(guestMountsCheck(g, "/ ext4;/SECRET virtiofs;"), {
+  assertEquals(guestMountsCheck(g, "/ ext4\t/SECRET virtiofs\t"), {
     name: "guest-mounts",
     pass: false,
     detail: "1 approved, 1 in the guest: 1 missing, 1 not approved",
@@ -2359,15 +2364,19 @@ Deno.test("guest mounts must have the approved place and be virtiofs", () => {
   // Without approved mounts, text that is no mount list is not "no shares".
   const none = GlobalArgsSchema.parse(args());
   const clean = (line: string) => guestMountsCheck(none, line).pass;
-  assert(clean("/ ext4;/proc proc;/run/user/501 tmpfs;/a\\x20b ext4;"));
+  assert(
+    clean(
+      "/ ext4\t/proc proc\t/run/user/501 tmpfs\t/a\\x20b ext4\t/mnt/a;b tmpfs\t",
+    ),
+  );
   for (
     const line of [
       "unreadable",
-      "/ ext4;unreadable;",
-      "/ ext4;/proc;",
-      "/ ext4;relative ext4;",
-      "/ ext4;/x y virtiofs;",
-      "/proc proc;/dev devtmpfs;",
+      "/ ext4\tunreadable\t",
+      "/ ext4\t/proc\t",
+      "/ ext4\trelative ext4\t",
+      "/ ext4\t/x y virtiofs\t",
+      "/proc proc\t/dev devtmpfs\t",
     ]
   ) assert(!clean(line), line);
 });
@@ -2390,7 +2399,7 @@ Deno.test("verify: a degraded guest is read, and an unreachable one says so", as
   const f = await fakeLimactl();
   try {
     const { inst } = await ownedFixture(f, "Running");
-    await f.set("out.shell", "aarch64\nubuntu 24.04\n/ ext4;\ndegraded\n");
+    await f.set("out.shell", "aarch64\nubuntu 24.04\n/ ext4\t\ndegraded\n");
     const verify = async (over = {}) => {
       const r = fakeCtx(withFake(f, over));
       await behavior.methods.verify.execute({}, r.ctx as any);
@@ -2413,18 +2422,18 @@ Deno.test("verify: a degraded guest is read, and an unreachable one says so", as
     // The guest's own path stays out of the stored record.
     await f.set(
       "out.shell",
-      "aarch64\nubuntu 24.04\n/ ext4;/SECRET virtiofs;\nrunning\n",
+      "aarch64\nubuntu 24.04\n/ ext4\t/SECRET virtiofs\t\nrunning\n",
     );
     checks = await verify();
     assertEquals(checks["guest-mounts"].pass, false);
     assert(!JSON.stringify(checks).includes("SECRET"));
     for (
       const text of [
-        "SECRET\nubuntu 24.04\n/ ext4;\nrunning",
-        "aarch64\nubuntu SECRET\n/ ext4;\nrunning",
-        "aarch64\nubuntu 24.04 SECRET\n/ ext4;\nrunning",
-        "aarch64\nubuntu 24.04\n/ ext4;\nSECRET",
-        "aarch64\nubuntu 24.04\n/ SECRET;\nrunning SECRET",
+        "SECRET\nubuntu 24.04\n/ ext4\t\nrunning",
+        "aarch64\nubuntu SECRET\n/ ext4\t\nrunning",
+        "aarch64\nubuntu 24.04 SECRET\n/ ext4\t\nrunning",
+        "aarch64\nubuntu 24.04\n/ ext4\t\nSECRET",
+        "aarch64\nubuntu 24.04\n/ SECRET\t\nrunning SECRET",
       ]
     ) {
       await f.set("out.shell", text);
@@ -2448,7 +2457,7 @@ Deno.test("verify: a degraded guest is read, and an unreachable one says so", as
     );
     await f.set("out.list", JSON.stringify(inst));
     // findmnt is missing or failed: no mounts at all is not "no shares".
-    await f.set("out.shell", "aarch64\nubuntu 24.04\n;\nrunning\n");
+    await f.set("out.shell", "aarch64\nubuntu 24.04\n\t\nrunning\n");
     checks = await verify();
     assertEquals(checks["guest-mounts"].pass, false);
     assertStringIncludes(checks["guest-mounts"].detail, "could not be read");
@@ -2543,7 +2552,7 @@ Deno.test("a record says when it leaves entries out: 50 fit, 51 do not", async (
   const f = await fakeLimactl();
   try {
     const { inst } = await ownedFixture(f, "Running");
-    await f.set("out.shell", "aarch64\nubuntu 24.04\n/ ext4;\nrunning\n");
+    await f.set("out.shell", "aarch64\nubuntu 24.04\n/ ext4\t\nrunning\n");
     // Unknown fields: off ones are listed as not checked, set ones block.
     for (const value of [false, true]) {
       for (const count of [50, 51]) {
@@ -2595,7 +2604,7 @@ Deno.test("a record says when it leaves entries out: 50 fit, 51 do not", async (
 
 Deno.test("cut output is a failure, also when limactl has already ended with 0", async () => {
   using _host = fakeHost("darwin", "aarch64");
-  const good = "aarch64\\nubuntu 24.04\\n/ ext4;\\nrunning\\n";
+  const good = "aarch64\\nubuntu 24.04\\n/ ext4\t\\nrunning\\n";
   const flood = `head -c 2200000 /dev/zero | tr '\\0' x`;
   // A child keeps the pipe open: limactl is gone before the limit is reached.
   const late = (to: string) =>
@@ -2639,13 +2648,13 @@ Deno.test("verify: an answer that is not exactly four lines does not pass", asyn
   const f = await fakeLimactl();
   try {
     await ownedFixture(f, "Running");
-    const good = "aarch64\nubuntu 24.04\n/ ext4;\nrunning\n";
+    const good = "aarch64\nubuntu 24.04\n/ ext4\t\nrunning\n";
     for (
       const [text, pass] of [
         [good, true],
         [good + "one more line\n", false],
         ["\n" + good, false],
-        ["aarch64\nubuntu 24.04\n/ ext4;\n", false],
+        ["aarch64\nubuntu 24.04\n/ ext4\t\n", false],
         ["aarch64\nubuntu 24.04\nunreadable\nrunning\n", false],
       ] as const
     ) {
@@ -2698,7 +2707,8 @@ Deno.test("records say when a version, a status or a field name was shortened", 
     const cut = await record({ status: "z".repeat(41) });
     assertEquals([cut.instance, cut.plan], [true, true]);
     assertEquals((await record({}, "2".repeat(40))).host, false);
-    assertEquals((await record({}, "2".repeat(41))).host, true);
+    const version = await record({}, "2".repeat(41));
+    assertEquals([version.host, version.plan], [true, true]);
   } finally {
     await Deno.remove(f.dir, { recursive: true });
   }
@@ -2763,7 +2773,7 @@ Deno.test("destroy: a marker that cannot be removed is reported", async () => {
           fakeCtx(withFake(f)).ctx as any,
         ),
       Error,
-      "its marker is still there",
+      "the marker is still there; run inspect",
     );
   } finally {
     await Deno.chmod(owned, 0o700);

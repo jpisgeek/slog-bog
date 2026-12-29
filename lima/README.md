@@ -339,8 +339,8 @@ not block the clean-up. Mutations recheck paths, host prerequisites and
 ownership under lock. Start checks the creation hash and complete observed
 configuration, even if already running. Unrelated facts about an instance are
 discarded; every field of the VM configuration is looked at. An answer that
-cannot be read fails closed, and the error names the field, or says that the
-answer is not JSON.
+cannot be read fails closed, and the error says why: a field, an answer that is
+not JSON, or two VMs with the same name.
 
 Compatibility: the full life of a VM (inspect, plan, create, start, verify,
 stop, destroy) ran through this model on Apple silicon with the official Lima

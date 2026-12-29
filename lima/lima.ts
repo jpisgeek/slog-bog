@@ -368,9 +368,7 @@ export async function loadProvisionScripts(g: GlobalArgs): Promise<string[]> {
     const actual = await sha256Hex(text);
     if (actual !== p.sha256) {
       throw new Error(
-        `provision script hash mismatch for ${p.file}: reviewed ${
-          p.sha256.slice(0, 12)
-        }…, found ${actual.slice(0, 12)}…`,
+        `provision script hash mismatch for ${p.file}: reviewed ${p.sha256}, found ${actual}`,
       );
     }
     if (text.includes("{{")) {
@@ -1682,11 +1680,15 @@ const SYSTEM_STATES = [
   "unknown",
 ];
 
-/** Compare the guest's own mount list ("target type;…") with the approved mounts. */
+/**
+ * Compare the guest's own mount list with the approved mounts. A tab ends each
+ * "target type" row: findmnt -r never prints one inside a row, but a target
+ * can hold any other mark.
+ */
 export function guestMountsCheck(g: GlobalArgs, line: string) {
   const name = "guest-mounts";
   // All mounts are read, so an empty answer means the query failed.
-  const all = line.split(";").map((s) => s.trim().replace(/\s+/g, " "))
+  const all = line.split("\t").map((s) => s.trim().replace(/\s+/g, " "))
     .filter((s) => s !== "");
   if (all.length === 0) {
     return {
@@ -2064,7 +2066,8 @@ export const model = {
         let action: z.infer<typeof PlanSchema>["action"];
         let diff: string[] = [];
         let unknownFields: string[] = [];
-        let truncated = obs.instance.status !== null &&
+        // A prerequisite can name the version, so its cut counts here too.
+        let truncated = obs.host.truncated ||
           isShortened(obs.raw?.status ?? "", 40);
         if (examined.blocked || !scripts) {
           action = examined.blocked ?? "blocked-prerequisites";
@@ -2290,7 +2293,7 @@ export const model = {
         checks.push(...configChecks(g, scripts, obs.raw?.config));
         const guest = await guestShell(
           g,
-          "uname -m; . /etc/os-release; echo \"$ID $VERSION_ID\"; m=$(findmnt -rn -o TARGET,FSTYPE) || m=; echo \"$m\" | tr '\\n' ';'; echo; systemctl is-system-running || true",
+          "uname -m; . /etc/os-release; echo \"$ID $VERSION_ID\"; m=$(findmnt -rn -o TARGET,FSTYPE) || m=; echo \"$m\" | tr '\\n' '\\t'; echo; systemctl is-system-running || true",
           ctx.signal,
         );
         if (!guest.ok) {
@@ -2433,7 +2436,7 @@ export const model = {
           } catch (e) {
             if (!(e instanceof Deno.errors.NotFound)) {
               throw new Error(
-                `the VM and its disk are deleted, but its marker is still there; remove ${
+                `limactl delete returned success, but the marker is still there; run inspect, and when no VM of this name is left, remove ${
                   markerPath(g)
                 } by hand`,
               );
