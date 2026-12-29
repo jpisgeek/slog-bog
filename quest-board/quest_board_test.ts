@@ -64,7 +64,7 @@ Deno.test("parseRanks is strict: unknown fields and missing boards fail", () => 
         ...r,
         boards: {
           ...r.boards,
-          week: { found: true, rows: [], extra: 1 },
+          today: { found: false, rows: [], extra: 1 },
         },
       },
       "example-user",
@@ -170,11 +170,13 @@ Deno.test("records of the published version still parse; not-found is strict", (
 });
 
 const logs: string[] = [];
-async function runWith(fetchImpl: typeof fetch, signal?: AbortSignal) {
+async function runWith(
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+  written: unknown[] = [],
+) {
   const orig = globalThis.fetch;
   globalThis.fetch = fetchImpl;
-  const written: unknown[] = [];
-  let url = "";
   try {
     await model.methods.ranks.execute({} as Record<string, never>, {
       globalArgs: { username: "example-user" },
@@ -193,7 +195,7 @@ async function runWith(fetchImpl: typeof fetch, signal?: AbortSignal) {
   } finally {
     globalThis.fetch = orig;
   }
-  return { written, url };
+  return { written };
 }
 
 Deno.test("ranks asks for the configured user and records the result", async () => {
@@ -220,20 +222,21 @@ Deno.test("a failed lookup is recorded as unavailable, never as zero", async () 
 Deno.test("the caller's cancel throws and writes nothing", async () => {
   const ac = new AbortController();
   ac.abort();
-  let threw = false, wrote = 0;
+  let threw = false;
+  const written: unknown[] = [];
   try {
-    const r = await runWith(
+    await runWith(
       (_i, init) =>
         init?.signal?.aborted
           ? Promise.reject(new DOMException("aborted", "AbortError"))
           : Promise.resolve(new Response("{}")),
       ac.signal,
+      written,
     );
-    wrote = r.written.length;
   } catch {
     threw = true;
   }
-  assertEquals([threw, wrote], [true, 0]);
+  assertEquals([threw, written.length], [true, 0]);
 });
 
 Deno.test("a stored row cannot mix a rank with a missing value", () => {
@@ -282,18 +285,32 @@ Deno.test("a malformed reply is logged as bad-response", async () => {
 
 Deno.test("a cancel after a successful lookup still writes nothing", async () => {
   const ac = new AbortController();
-  let wrote = -1, threw = false;
+  const written: unknown[] = [];
+  let threw = false, sent = false;
+  // The cancel lands when the whole answer is read: the last read ends well.
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (sent) {
+        c.close();
+        ac.abort();
+      } else {
+        sent = true;
+        c.enqueue(
+          new TextEncoder().encode(JSON.stringify(reply("example-user"))),
+        );
+      }
+    },
+  }, { highWaterMark: 0 });
   try {
-    const r = await runWith(() => {
-      const res = new Response(JSON.stringify(reply("example-user")));
-      ac.abort();
-      return Promise.resolve(res);
-    }, ac.signal);
-    wrote = r.written.length;
+    await runWith(
+      () => Promise.resolve(new Response(body)),
+      ac.signal,
+      written,
+    );
   } catch {
     threw = true;
   }
-  assertEquals([threw, wrote], [true, -1]);
+  assertEquals([sent, threw, written.length], [true, true, 0]);
 });
 
 Deno.test("the answer must agree with itself and with the query", () => {
@@ -314,6 +331,25 @@ Deno.test("the answer must agree with itself and with the query", () => {
     { username: "example-user", rank: 2, score: 30 },
   ] as never;
   assertThrows(() => parseRanks(r2, "example-user", AT));
+  // Found, but on none of the four boards.
+  assertThrows(() =>
+    parseRanks(
+      { ...ok, boards: unknown("example-user").boards },
+      "example-user",
+      AT,
+    )
+  );
+  // The match flag is on another user's row, with and without our own row.
+  const other = { username: "other", rank: 2, score: 4, isMatch: true };
+  const r3 = reply("example-user");
+  r3.boards.today = { found: false, rows: [other] } as never;
+  assertThrows(() => parseRanks(r3, "example-user", AT));
+  const r4 = reply("example-user");
+  r4.boards.week.rows.push(other);
+  assertThrows(() => parseRanks(r4, "example-user", AT));
+  const r5 = reply("example-user");
+  r5.boards.week.rows.push({ ...other, isMatch: false } as never);
+  assertEquals(parseRanks(r5, "example-user", AT).rows[1].rank, 1);
 });
 
 Deno.test("logs never carry the username", async () => {
@@ -347,7 +383,9 @@ Deno.test("ranks records an unknown name as not-found and logs no name", async (
   const r = RankingsSchema.parse(written[0]);
   assertEquals([written.length, r.state, r.rows], [1, "not-found", []]);
   assertEquals(r.observedAt, r.checkedAt);
-  assertEquals(logs.some((l) => l.startsWith("warning User not found")), true);
+  assertEquals(logs.filter((l) => l.startsWith("warning")), [
+    "warning User not found: the configured username is on no board. Check its spelling and case undefined",
+  ]);
   assertEquals(logs.some((l) => l.includes("example-user")), false);
 });
 
@@ -362,4 +400,42 @@ Deno.test("only HTTP 200 can say not-found", async () => {
     assertEquals(RankingsSchema.parse(written[0]).state, "unavailable");
     assertEquals(logs.some((l) => l.includes(`"http-${status}"`)), true);
   }
+});
+
+Deno.test("the observed time is when the answer came, not when it was asked", async () => {
+  for (const answer of [unknown("example-user"), reply("example-user")]) {
+    let came = "";
+    const { written } = await runWith(async () => {
+      await new Promise((done) => setTimeout(done, 30));
+      came = new Date().toISOString();
+      return new Response(JSON.stringify(answer));
+    });
+    const r = RankingsSchema.parse(written[0]);
+    assertEquals(r.observedAt! >= came && r.checkedAt >= came, true);
+  }
+});
+
+Deno.test("a timeout is recorded as unavailable", async () => {
+  logs.length = 0;
+  const orig = AbortSignal.timeout;
+  let asked = 0;
+  AbortSignal.timeout = (ms: number) => {
+    asked = ms;
+    return orig.call(AbortSignal, 5);
+  };
+  try {
+    const { written } = await runWith((_i, init) =>
+      new Promise((_, reject) =>
+        init!.signal!.addEventListener(
+          "abort",
+          () => reject(init!.signal!.reason),
+        )
+      )
+    );
+    assertEquals(RankingsSchema.parse(written[0]).state, "unavailable");
+  } finally {
+    AbortSignal.timeout = orig;
+  }
+  assertEquals(asked, 10000);
+  assertEquals(logs.some((l) => l.includes('"reason":"timeout"')), true);
 });

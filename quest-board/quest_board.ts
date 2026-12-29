@@ -135,6 +135,9 @@ export function parseRanks(
     });
   }
   if (d.target !== username) throw new Error("Leaderboard identity mismatch");
+  if (!BOARDS.some((board) => d.boards[board].found)) {
+    throw new Error("Leaderboard found flag mismatch");
+  }
   return RankingsSchema.parse({
     checkedAt: at,
     observedAt: at,
@@ -146,7 +149,10 @@ export function parseRanks(
       if (mine.length > 1) throw new Error("Leaderboard duplicate match");
       const row = mine[0];
       if (b.found !== !!row) throw new Error("Leaderboard found flag mismatch");
-      if (row && row.isMatch === false) {
+      if (
+        row?.isMatch === false ||
+        b.rows.some((r) => r.isMatch && r.username !== username)
+      ) {
         throw new Error("Leaderboard match flag mismatch");
       }
       if (!row) return { board, listed: false, rank: null, value: null };
@@ -251,10 +257,12 @@ export const model = {
             await res.body?.cancel().catch(() => {});
             throw new Failure(`http-${res.status}`);
           }
+          const body = await readCapped(res, signal);
+          // The record carries the time of the answer, not of the question.
           value = parseRanks(
-            JSON.parse(await readCapped(res, signal)),
+            JSON.parse(body),
             username,
-            at,
+            new Date().toISOString(),
           );
         } catch (e) {
           if (ctx.signal?.aborted) throw e;
