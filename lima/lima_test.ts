@@ -1482,7 +1482,7 @@ for (const r of REAL) {
     assertEquals("hostname" in read.instance, false, "unrelated facts dropped");
     assertEquals(
       compareConfig(realArgs(), [SCRIPT], read.instance.config),
-      { blocking: [], unknown: [] },
+      { blocking: [], unknown: [], shortened: false },
     );
   });
 }
@@ -1634,6 +1634,8 @@ Deno.test("a configuration that is not there or not an object fails each check",
   for (const config of [undefined, null, "x", []]) {
     const checks = configChecks(GlobalArgsSchema.parse(args()), [], config);
     assert(checks.slice(0, 4).every((c) => !c.pass), String(config));
+    // No check may say that the fields are equal when there are none.
+    assert(!JSON.stringify(checks).includes("equals the approved render"));
   }
 });
 
@@ -2354,6 +2356,33 @@ Deno.test("guest mounts must have the approved place and be virtiofs", () => {
     detail: "1 approved, 1 in the guest: 1 missing, 1 not approved",
   });
   assert(!pass(""));
+  // Without approved mounts, text that is no mount list is not "no shares".
+  const none = GlobalArgsSchema.parse(args());
+  const clean = (line: string) => guestMountsCheck(none, line).pass;
+  assert(clean("/ ext4;/proc proc;/run/user/501 tmpfs;/a\\x20b ext4;"));
+  for (
+    const line of [
+      "unreadable",
+      "/ ext4;unreadable;",
+      "/ ext4;/proc;",
+      "/ ext4;relative ext4;",
+      "/ ext4;/x y virtiofs;",
+      "/proc proc;/dev devtmpfs;",
+    ]
+  ) assert(!clean(line), line);
+});
+
+Deno.test("a loopback address has four real parts", () => {
+  const ok = (hostIP: string) =>
+    GlobalArgsSchema.safeParse(
+      args({ portForwards: [{ guestPort: 80, hostPort: 8080, hostIP }] }),
+    ).success;
+  for (const good of ["127.0.0.1", "127.255.255.254", "127.10.99.199"]) {
+    assert(ok(good), good);
+  }
+  for (
+    const bad of ["127.999.999.999", "127.0.0.256", "127.0.0.01", "128.0.0.1"]
+  ) assert(!ok(bad), bad);
 });
 
 Deno.test("verify: a degraded guest is read, and an unreachable one says so", async () => {
@@ -2602,6 +2631,231 @@ Deno.test("cut output is a failure, also when limactl has already ended with 0",
     } finally {
       await Deno.remove(f.dir, { recursive: true });
     }
+  }
+});
+
+Deno.test("verify: an answer that is not exactly four lines does not pass", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    await ownedFixture(f, "Running");
+    const good = "aarch64\nubuntu 24.04\n/ ext4;\nrunning\n";
+    for (
+      const [text, pass] of [
+        [good, true],
+        [good + "one more line\n", false],
+        ["\n" + good, false],
+        ["aarch64\nubuntu 24.04\n/ ext4;\n", false],
+        ["aarch64\nubuntu 24.04\nunreadable\nrunning\n", false],
+      ] as const
+    ) {
+      await f.set("out.shell", text);
+      const r = fakeCtx(withFake(f));
+      await behavior.methods.verify.execute({}, r.ctx as any);
+      const v = r.written["verification-assistant-vm"] as any;
+      assertEquals(v.pass, pass, JSON.stringify(text));
+    }
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("records say when a version, a status or a field name was shortened", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const { inst } = await ownedFixture(f, "Running");
+    const record = async (over = {}, version = "2.2.0") => {
+      await f.set(
+        "out.info",
+        JSON.stringify({ version, limaHome: f.home, vmTypes: ["vz"] }),
+      );
+      await f.set("out.list", JSON.stringify({ ...inst, ...over }));
+      const r = fakeCtx(withFake(f));
+      await behavior.methods.plan.execute({}, r.ctx as any);
+      if (version === "2.2.0" && !("status" in over)) {
+        await behavior.methods.verify.execute({}, r.ctx as any);
+      }
+      return Object.fromEntries(
+        Object.entries(r.written).map(([k, v]) => [
+          k.split("-")[0],
+          (v as any).truncated,
+        ]),
+      );
+    };
+    const key = (n: number) => ({
+      config: { ...inst.config, ["k".repeat(n)]: false },
+    });
+    const all = (plan: boolean, verification: boolean) => ({
+      host: false,
+      instance: false,
+      plan,
+      verification,
+    });
+    assertEquals(await record(), all(false, false));
+    assertEquals(await record(key(64)), all(false, false));
+    assertEquals(await record(key(65)), all(true, true));
+    const cut = await record({ status: "z".repeat(41) });
+    assertEquals([cut.instance, cut.plan], [true, true]);
+    assertEquals((await record({}, "2".repeat(40))).host, false);
+    assertEquals((await record({}, "2".repeat(41))).host, true);
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("an unreadable marker without a VM is unknown, not missing", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    await Deno.mkdir(`${f.home}/.swamp-owned`);
+    await Deno.writeTextFile(`${f.home}/.swamp-owned/assistant-vm.json`, "{");
+    const r = fakeCtx(withFake(f));
+    await behavior.methods.inspect.execute({}, r.ctx as any);
+    assertEquals((r.written["instance-assistant-vm"] as any).state, "unknown");
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+for (const verb of ["start", "stop"] as const) {
+  Deno.test(`${verb}: a VM that cannot be read afterwards is not called absent`, async () => {
+    using _host = fakeHost("darwin", "aarch64");
+    const f = await fakeLimactl();
+    try {
+      await ownedFixture(f, verb === "start" ? "Stopped" : "Running");
+      const run = () =>
+        behavior.methods[verb].execute({}, fakeCtx(withFake(f)).ctx as any);
+      // limactl says yes, but the VM did not change.
+      await assertRejects(
+        run,
+        Error,
+        `the instance is ${verb === "start" ? "Stopped" : "Running"}`,
+      );
+      await onCall(
+        f,
+        verb,
+        `echo 1 > "${f.dir}/exit.list"; : > "${f.dir}/err.list"; exit 0`,
+      );
+      const error = await assertRejects(run, Error, "the VM cannot be read");
+      assertStringIncludes(error.message, "limactl list failed");
+    } finally {
+      await Deno.remove(f.dir, { recursive: true });
+    }
+  });
+}
+
+Deno.test("destroy: a marker that cannot be removed is reported", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  const owned = `${f.home}/.swamp-owned`;
+  try {
+    await ownedFixture(f);
+    await onCall(
+      f,
+      "delete",
+      `: > "${f.dir}/out.list"; chmod 500 "${owned}"; exit 0`,
+    );
+    await assertRejects(
+      () =>
+        behavior.methods.destroy.execute(
+          { confirmName: "assistant-vm", preservation: "no-unique-data" },
+          fakeCtx(withFake(f)).ctx as any,
+        ),
+      Error,
+      "its marker is still there",
+    );
+  } finally {
+    await Deno.chmod(owned, 0o700);
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("create: a template that cannot be written leaves no marker and no file", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  const write = Deno.writeTextFile;
+  let folder = "";
+  let templates = 0;
+  try {
+    const g = withFake(f);
+    const planned = fakeCtx(g);
+    await behavior.methods.plan.execute({}, planned.ctx as any);
+    const configHash = (planned.written["plan-assistant-vm"] as any)
+      .configHash as string;
+    // The first two are for the checks, the third is the one for create.
+    Deno.writeTextFile = async (path, data, options) => {
+      if (String(path).endsWith("/assistant-vm.yaml") && ++templates === 3) {
+        folder = String(path).slice(0, String(path).lastIndexOf("/"));
+        throw new Error("disk full");
+      }
+      await write(path, data, options);
+    };
+    await assertRejects(
+      () =>
+        behavior.methods.create.execute({ configHash }, fakeCtx(g).ctx as any),
+      Error,
+      "disk full",
+    );
+    Deno.writeTextFile = write;
+    for (const gone of [markerPath(GlobalArgsSchema.parse(g)), folder]) {
+      assert(gone !== "");
+      await assertRejects(() => Deno.lstat(gone), Deno.errors.NotFound);
+    }
+    assert(!(await f.calls()).some((c) => c.includes(" create ")));
+  } finally {
+    Deno.writeTextFile = write;
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("a stream that breaks ends limactl before the call returns", async () => {
+  const f = await fakeLimactl();
+  const Real = Deno.Command;
+  let pid = 0;
+  try {
+    await onCall(f, "shell", "exec sleep 20");
+    const g = GlobalArgsSchema.parse(withFake(f));
+    class Broken {
+      #real: Deno.Command;
+      constructor(path: string, options?: Deno.CommandOptions) {
+        this.#real = new Real(path, options);
+      }
+      spawn() {
+        const child = this.#real.spawn();
+        pid = child.pid;
+        void child.stdout.cancel();
+        const stdout = new ReadableStream({
+          start: (c) =>
+            void setTimeout(() => c.error(new Error("SECRET")), 100),
+        });
+        return new Proxy(child, {
+          get(target, key) {
+            if (key === "stdout") return stdout;
+            const value = Reflect.get(target, key, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      }
+    }
+    Object.defineProperty(Deno, "Command", {
+      value: Broken,
+      configurable: true,
+      writable: true,
+    });
+    const started = Date.now();
+    const r = await runLimactl(g, ["shell"], new AbortController().signal);
+    assert(!r.ok);
+    assertEquals(r.detail, "limactl could not be run or read (Error)");
+    assert(Date.now() - started < 10_000, "limactl was ended, not awaited");
+    assertThrowsProcessGone(pid);
+  } finally {
+    Object.defineProperty(Deno, "Command", {
+      value: Real,
+      configurable: true,
+      writable: true,
+    });
+    await Deno.remove(f.dir, { recursive: true });
   }
 });
 

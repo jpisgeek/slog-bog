@@ -45,7 +45,8 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const SIZE = /^[1-9][0-9]{0,3}GiB$/;
 const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/;
-const LOOPBACK = /^127\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}$/;
+const LOOPBACK =
+  /^127(?:\.(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])){3}$/;
 
 /** Output cap per stream. Lima's largest legitimate answer is kilobytes. */
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
@@ -396,12 +397,14 @@ export type RunResult =
     detail: string;
   };
 
+type CappedText = { text: string; cut: boolean };
+
 async function readCapped(
   stream: ReadableStream<Uint8Array>,
   cap: number,
   onOverflow: () => void,
   signal: AbortSignal,
-): Promise<{ text: string; cut: boolean }> {
+): Promise<CappedText> {
   const reader = stream.getReader();
   // A descendant can inherit a pipe even after limactl exits. Do not let that
   // pipe keep a cancelled call (and its mutation lock) alive indefinitely.
@@ -521,16 +524,28 @@ export async function runLimactl(
     termination.addEventListener("abort", terminate, { once: true });
     if (termination.aborted) terminate();
     try {
-      const [stdout, stderr, status] = await Promise.all([
-        readCapped(
+      // A stream that breaks ends the child too, and all three are awaited:
+      // nothing may return, and release a lock, while limactl still runs.
+      const read = async (stream: ReadableStream<Uint8Array>, cap: number) => {
+        try {
+          return await readCapped(stream, cap, kill, termination);
+        } catch (e) {
+          kill();
+          throw e;
+        }
+      };
+      const ends = await Promise.allSettled([
+        read(
           child.stdout,
           sub[0] === "list" ? MAX_LIST_BYTES : MAX_OUTPUT_BYTES,
-          kill,
-          termination,
         ),
-        readCapped(child.stderr, MAX_OUTPUT_BYTES, kill, termination),
+        read(child.stderr, MAX_OUTPUT_BYTES),
         child.status,
       ]);
+      for (const end of ends) if (end.status === "rejected") throw end.reason;
+      const [stdout, stderr, status] = ends.map((end) =>
+        (end as PromiseFulfilledResult<unknown>).value
+      ) as [CappedText, CappedText, Deno.CommandStatus];
       signal.throwIfAborted();
       if (deadline.signal.aborted) {
         return {
@@ -585,7 +600,8 @@ export async function runLimactl(
       ok: false,
       kind: "failed",
       code: -1,
-      detail: safeText((e as Error).message),
+      // The kind of error only: its text can hold a path of any length.
+      detail: `limactl could not be run or read (${(e as Error).name})`,
     };
   } finally {
     clearTimeout(timer);
@@ -621,6 +637,7 @@ export const LimaInstanceSchema = z.object({
   disk: z.number().nonnegative().optional(),
   sshLocalPort: z.number().int().optional(),
   limaVersion: z.string().optional(),
+  /** Lima leaves the list out when it has no error. */
   errors: z.array(z.string()).optional(),
   config: z.unknown().optional(),
 });
@@ -716,6 +733,8 @@ export type ConfigFindings = {
   blocking: string[];
   /** Unknown to this model and off. Not checked: off can also mean that a protection is off. */
   unknown: string[];
+  /** A name in the lists was shortened. */
+  shortened: boolean;
 };
 
 const MAX_FINDINGS = 50;
@@ -746,6 +765,7 @@ function walk(
     }
     const at = (key: string) => {
       const shown = safeText(key, 64);
+      if (isShortened(key, 64)) out.shortened = true;
       return path ? `${path}.${shown}` : shown;
     };
     for (const [key, w] of Object.entries(want.required)) {
@@ -868,7 +888,7 @@ export function compareConfig(
   scripts: string[],
   config: unknown,
 ): ConfigFindings {
-  const out: ConfigFindings = { blocking: [], unknown: [] };
+  const out: ConfigFindings = { blocking: [], unknown: [], shortened: false };
   if (config === undefined) {
     out.blocking.push("(observed configuration unavailable)");
   } else walk(config, expectedConfig(g, scripts), "", out);
@@ -883,9 +903,9 @@ function listed(paths: string[]): string[] {
   ];
 }
 
-/** Does a record of these findings leave some out? */
+/** Does a record of these findings leave something out? */
 function isCut(found: ConfigFindings): boolean {
-  return found.blocking.length > MAX_FINDINGS ||
+  return found.shortened || found.blocking.length > MAX_FINDINGS ||
     found.unknown.length > MAX_FINDINGS;
 }
 
@@ -1007,9 +1027,10 @@ export function ownership(
   dir: DirIdentity | null,
   g: GlobalArgs,
   id: Identity,
-): "missing" | "unmanaged" | "owned" | "orphan-marker" {
+): "missing" | "unmanaged" | "owned" | "orphan-marker" | "unknown" {
   if (!inst) {
-    return marker && marker !== "malformed" ? "orphan-marker" : "missing";
+    if (marker === "malformed") return "unknown";
+    return marker ? "orphan-marker" : "missing";
   }
   return markerIsOurs(marker, g, id) && marker.instanceDir === inst.dir &&
       dir !== null && dir.createId === marker.createId &&
@@ -1020,10 +1041,15 @@ export function ownership(
 
 async function writeMarker(g: GlobalArgs, marker: Marker): Promise<void> {
   const tmp = `${markerPath(g)}.tmp`;
-  await Deno.writeTextFile(tmp, JSON.stringify(marker, null, 2) + "\n", {
-    mode: 0o600,
-  });
-  await Deno.rename(tmp, markerPath(g));
+  try {
+    await Deno.writeTextFile(tmp, JSON.stringify(marker, null, 2) + "\n", {
+      mode: 0o600,
+    });
+    await Deno.rename(tmp, markerPath(g));
+  } catch (e) {
+    await Deno.remove(tmp).catch(() => {});
+    throw e;
+  }
 }
 
 /**
@@ -1200,6 +1226,8 @@ export const HostSchema = z.object({
   hostArch: z.string(),
   instancesInHome: z.number().nullable(),
   prerequisites: z.array(z.string()),
+  /** True when the version that Lima reports was shortened. */
+  truncated: z.boolean(),
 });
 
 /** Instance observation: ownership state, Lima status, sizes, and the hash it was created from. */
@@ -1252,7 +1280,7 @@ export const PlanSchema = z.object({
   validated: z.boolean(),
   diff: z.array(z.string()),
   unknownFields: z.array(z.string()),
-  /** True when diff or unknownFields had more entries than a record keeps. */
+  /** True when diff or unknownFields had more entries than a record keeps, or a text was shortened. */
   truncated: z.boolean(),
   prerequisites: z.array(z.string()),
 });
@@ -1264,7 +1292,7 @@ export const VerificationSchema = z.object({
   checks: z.array(
     z.object({ name: z.string(), pass: z.boolean(), detail: z.string() }),
   ),
-  /** True when a check found more fields than its detail names. */
+  /** True when a check found more fields than its detail names, or a name was shortened. */
   truncated: z.boolean(),
 });
 
@@ -1305,6 +1333,7 @@ export async function observe(
     hostArch: hostArch(),
     instancesInHome: null,
     prerequisites,
+    truncated: false,
   };
   const marker = await readMarker(g);
   const blank = (state: InstanceState["state"]): InstanceState => ({
@@ -1361,6 +1390,7 @@ export async function observe(
   }
   const parsedInfo = answer.info;
   host.limaVersion = safeText(parsedInfo.version, 40);
+  host.truncated = isShortened(parsedInfo.version, 40);
   host.vmTypeSupported = parsedInfo.vmTypes.includes(g.vmType);
   if (parsedInfo.version !== g.limaVersion) {
     host.limactl = "unsupported-version";
@@ -1470,6 +1500,27 @@ async function persist(ctx: Ctx, g: GlobalArgs, obs: Observation) {
 function requireHost(obs: Observation) {
   if (obs.host.limactl !== "ok" || obs.host.prerequisites.length > 0) {
     throw new Error(`host is not ready: ${obs.host.prerequisites.join("; ")}`);
+  }
+}
+
+/** The look at the VM after a start or stop that limactl called a success. */
+function requireStatus(
+  after: Observation,
+  verb: "start" | "stop",
+  want: "Running" | "Stopped",
+) {
+  const { state, status } = after.instance;
+  const why = after.host.prerequisites.length > 0
+    ? `the VM cannot be read: ${after.host.prerequisites.join("; ")}`
+    : state !== "owned"
+    ? `the instance is ${state}`
+    : status !== want
+    ? `the instance is ${status}`
+    : null;
+  if (why) {
+    throw new Error(
+      `limactl ${verb} returned success, but ${why}; run inspect`,
+    );
   }
 }
 
@@ -1592,7 +1643,7 @@ export function configChecks(
 ) {
   const { blocking, unknown } = compareConfig(g, scripts, config);
   const check = (name: string, keys: string[] | null) => {
-    const bad = config === undefined || keys === null
+    const bad = !isObject(config) || keys === null
       ? blocking
       : blocking.filter((p) => keys.includes(p.split(/[.[ ]/)[0]));
     return {
@@ -1642,6 +1693,18 @@ export function guestMountsCheck(g: GlobalArgs, line: string) {
       name,
       pass: false,
       detail: "the guest's mounts could not be read",
+    };
+  }
+  // Each row must be one that findmnt can print, and there is always a root.
+  // Text that is not a mount list must not count as "no shares".
+  if (
+    !all.every((s) => /^\/\S* [A-Za-z0-9._-]+$/.test(s)) ||
+    !all.some((s) => s.startsWith("/ "))
+  ) {
+    return {
+      name,
+      pass: false,
+      detail: "the guest's answer is not a list of mounts",
     };
   }
   const shares = all.filter((s) => / (virtiofs|9p|fuse\.sshfs)$/.test(s));
@@ -1712,17 +1775,20 @@ async function writeTemplate(
   // JSON is YAML; Lima reads it as such, and it is what the hash was taken over.
   // Lima keeps this file byte for byte as <instance>/lima.yaml, so the create
   // ID, a YAML comment, stays with the VM. It is not part of the config hash.
-  await Deno.writeTextFile(
-    path,
-    JSON.stringify(rendered, null, 2) + "\n" +
-      (createId ? `${CREATE_ID_LINE}${createId}\n` : ""),
-    { mode: 0o600 },
-  );
-  return {
-    path,
-    cleanup: async () =>
-      await Deno.remove(dir, { recursive: true }).catch(() => {}),
-  };
+  const cleanup = async () =>
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+  try {
+    await Deno.writeTextFile(
+      path,
+      JSON.stringify(rendered, null, 2) + "\n" +
+        (createId ? `${CREATE_ID_LINE}${createId}\n` : ""),
+      { mode: 0o600 },
+    );
+  } catch (e) {
+    await cleanup();
+    throw e;
+  }
+  return { path, cleanup };
 }
 
 /** What plan and create find out before a VM can be made. */
@@ -1998,7 +2064,8 @@ export const model = {
         let action: z.infer<typeof PlanSchema>["action"];
         let diff: string[] = [];
         let unknownFields: string[] = [];
-        let truncated = false;
+        let truncated = obs.instance.status !== null &&
+          isShortened(obs.raw?.status ?? "", 40);
         if (examined.blocked || !scripts) {
           action = examined.blocked ?? "blocked-prerequisites";
         } else if (nothingThere(obs, g, id)) action = "create";
@@ -2008,7 +2075,7 @@ export const model = {
             found.unknown.map((p) => `${p} (unknown field, not checked)`),
           );
           diff = listed(found.blocking);
-          truncated = isCut(found);
+          truncated ||= isCut(found);
           const change = await definitionChange(g, scripts, obs.marker);
           if (change) diff.push(`(${change})`);
           action = diff.length === 0 ? "noop" : "replacement-required";
@@ -2096,19 +2163,23 @@ export const model = {
             imageDigest: g.image.digest,
             createdAt: new Date().toISOString(),
           };
-          await writeMarker(g, marker);
+          // The template is written before it: a full disk leaves no marker.
           const tmp = await writeTemplate(g, rendered, marker.createId);
           let r: RunResult;
           let left: "ours" | "gone" | "unproven" = "unproven";
           try {
-            r = await runLimactl(
-              g,
-              ["create", "--name", g.name, tmp.path],
-              ctx.signal,
-              g.startTimeoutSec,
-            );
+            await writeMarker(g, marker);
+            try {
+              r = await runLimactl(
+                g,
+                ["create", "--name", g.name, tmp.path],
+                ctx.signal,
+                g.startTimeoutSec,
+              );
+            } finally {
+              left = await settleMarker(g, marker).catch(() => "unproven");
+            }
           } finally {
-            left = await settleMarker(g, marker).catch(() => "unproven");
             await tmp.cleanup();
           }
           const next = {
@@ -2185,11 +2256,7 @@ export const model = {
             throw new Error(`limactl start failed (${r.kind}): ${r.detail}`);
           }
           const after = await observe(g, id, ctx.signal, "start");
-          if (after.instance.status !== "Running") {
-            throw new Error(
-              `instance is ${after.instance.status ?? "absent"} after start`,
-            );
-          }
+          requireStatus(after, "start", "Running");
           after.instance.changed = true;
           return { dataHandles: await persist(ctx, g, after) };
         } finally {
@@ -2233,7 +2300,14 @@ export const model = {
             detail: guest.detail,
           });
         } else {
-          const lines = guest.stdout.trim().split("\n");
+          const lines = guest.stdout.trimEnd().split("\n");
+          if (lines.length !== 4) {
+            checks.push({
+              name: "guest-answer",
+              pass: false,
+              detail: "the guest did not answer with exactly four lines",
+            });
+          }
           const [arch = "", os = "", mountsLine = "", ready = ""] = lines;
           // Only values that this model knows: the rest is the guest's own text.
           const system = os.trim();
@@ -2300,11 +2374,7 @@ export const model = {
             throw new Error(`limactl stop failed (${r.kind}): ${r.detail}`);
           }
           const after = await observe(g, id, ctx.signal, "stop");
-          if (after.instance.status !== "Stopped") {
-            throw new Error(
-              `instance is ${after.instance.status ?? "absent"} after stop`,
-            );
-          }
+          requireStatus(after, "stop", "Stopped");
           after.instance.changed = true;
           return { dataHandles: await persist(ctx, g, after) };
         } finally {
@@ -2358,7 +2428,17 @@ export const model = {
           if (!r.ok) {
             throw new Error(`limactl delete failed (${r.kind}): ${r.detail}`);
           }
-          await Deno.remove(markerPath(g)).catch(() => {});
+          try {
+            await Deno.remove(markerPath(g));
+          } catch (e) {
+            if (!(e instanceof Deno.errors.NotFound)) {
+              throw new Error(
+                `the VM and its disk are deleted, but its marker is still there; remove ${
+                  markerPath(g)
+                } by hand`,
+              );
+            }
+          }
           const after = await observe(g, id, ctx.signal, "destroy");
           if (after.instance.state !== "missing") {
             throw new Error(

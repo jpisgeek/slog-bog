@@ -119,7 +119,7 @@ inspected. Never a rollback step.
 
 | resource       | lifetime | fields                                                                                                                                                                                                               | description                                                                                                                                       |
 | -------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `host`         | infinite | `observedAt`, `limactl`, `limaVersion`, `expectedLimaVersion`, `vmTypeSupported`, `limaHome`, `hostOs`, `hostArch`, `instancesInHome`, `prerequisites`                                                               | What the Mac and its limactl offer: version, backend support, the dedicated home, and every unmet prerequisite.                                   |
+| `host`         | infinite | `observedAt`, `limactl`, `limaVersion`, `expectedLimaVersion`, `vmTypeSupported`, `limaHome`, `hostOs`, `hostArch`, `instancesInHome`, `prerequisites`, `truncated`                                                  | What the Mac and its limactl offer: version, backend support, the dedicated home, and every unmet prerequisite.                                   |
 | `instance`     | infinite | `observedAt`, `name`, `limaHome`, `state`, `status`, `dir`, `vmType`, `arch`, `cpus`, `memoryBytes`, `diskBytes`, `sshLocalPort`, `limaVersion`, `errors`, `truncated`, `createdConfigHash`, `lastAction`, `changed` | Observed state of the one instance this model may own: missing, unmanaged, owned, an orphan marker, or unknown, with Lima's own status and sizes. |
 | `plan`         | infinite | `renderedAt`, `action`, `configHash`, `imageDigest`, `limaVersion`, `observedState`, `observedStatus`, `validated`, `diff`, `unknownFields`, `truncated`, `prerequisites`                                            | The rendered configuration's hash, the action it implies, the keys that drifted, and what still blocks it.                                        |
 | `verification` | infinite | `observedAt`, `pass`, `checks`, `truncated`                                                                                                                                                                          | Isolation and identity checks against the running guest, each named with its own pass/fail.                                                       |
@@ -199,9 +199,10 @@ clone, a rename, a home restored from a backup, and a `limactl edit` that drops
 the line are all `unmanaged`, and nothing here will stop or delete them.
 
 Drift is never repaired. A changed CPU count, disk, image, mount, or
-provisioning script makes the next plan say `replacement-required` and list the
-fields that moved; the old instance stays exactly as it was until a person
-decides.
+provisioning script in the definition makes the next plan say
+`replacement-required` and list the fields that moved; the old instance stays
+exactly as it was until a person decides. A script file whose content no longer
+has the `sha256` of the definition blocks the plan instead.
 
 What Lima prints is compared with the approved render and Lima's own defaults,
 field by field. `start` refuses a VM with a field that differs, is missing, or
@@ -245,7 +246,8 @@ with the same VM name in different homes do not share a record. If you change
 under the same name. `host` and `instance` records name their home, so read it
 before you compare two versions. `truncated` is true when a record leaves
 something out. A `plan` and a `verification` keep up to 50 fields that differ
-and up to 50 that are not checked. An `instance` can have a shortened text, or
+and up to 50 that are not checked, and shorten a very long field name. A `host`
+can have a shortened Lima version. An `instance` can have a shortened text, or
 problems that are given only as a number.
 
 `destroy` is its own method with its own arguments: the exact name typed back, a
@@ -287,11 +289,12 @@ terminal cannot act on them and bounded so a resource name stays readable.
 Lima's error texts are not passed on, because they can quote configuration
 values: this model names the causes that it knows, and otherwise asks you to run
 `limactl` by hand. The guest command `verify` runs is a fixed string, never
-composed from input. The operator values that reach an argv element are `name`,
-the Lima home, and the rendered template path, and each is refused at parse time
-rather than repaired if it contains a character that could change its meaning; a
-mount location is additionally refused if it sits at or under the home
-directory, the system tree, `/Volumes`, or a temp tree, or names a `.ssh`,
+composed from input. The operator values that reach an argv element are `name`
+and `startTimeoutSec`; the path of the rendered template is this model's own,
+and the Lima home goes to the child as `LIMA_HOME`. A value is refused at parse
+time rather than repaired if it contains a character that could change its
+meaning; a mount location is additionally refused if it sits at or under the
+home directory, the system tree, `/Volumes`, or a temp tree, or names a `.ssh`,
 `.swamp`, `.gnupg`, `.aws`, or `.config` directory. Provisioning scripts are
 referenced by absolute path and content hash; a script whose hash moved is
 refused before rendering. What the model cannot promise: that `limactl` at the
@@ -336,7 +339,8 @@ not block the clean-up. Mutations recheck paths, host prerequisites and
 ownership under lock. Start checks the creation hash and complete observed
 configuration, even if already running. Unrelated facts about an instance are
 discarded; every field of the VM configuration is looked at. An answer that
-cannot be read fails closed, and the error names the field.
+cannot be read fails closed, and the error names the field, or says that the
+answer is not JSON.
 
 Compatibility: the full life of a VM (inspect, plan, create, start, verify,
 stop, destroy) ran through this model on Apple silicon with the official Lima
