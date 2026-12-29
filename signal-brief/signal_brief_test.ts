@@ -3118,20 +3118,29 @@ Deno.test("an address with a credential is refused, and not repeated", () => {
 
 Deno.test("a link without a page of its own does not take over a key", async () => {
   await withServer((q, r) => {
-    if (q.url === "/feed") {
+    const [path, query] = q.url!.split("?");
+    if (path === "/feed") {
       return r.writeHead(302, { location: "/real?sig=hunter2" }).end();
+    }
+    if (path === "/moved") {
+      return r.writeHead(302, { location: `/real?${query}` }).end();
     }
     r.end(rss(rssItem("One", "#one"), rssItem("Two", "?p=2")));
   }, async (base, net) => {
-    const { context, read } = memory({
-      feeds: [{ id: "a", name: "A", url: `${base}/feed` }],
-    });
-    await collect(context, net);
-    assertEquals(
+    const links = async (address: string) => {
+      const { context, read } = memory({
+        feeds: [{ id: "a", name: "A", url: `${base}${address}` }],
+      });
+      await collect(context, net);
       // deno-lint-ignore no-explicit-any
-      read("feed-a").entries.map((e: any) => e.link).sort(),
-      [`${base}/real#one`, `${base}/real?p=2`],
-    );
+      return read("feed-a").entries.map((e: any) => e.link).sort();
+    };
+    const two = `${base}/real?p=2`;
+    assertEquals(await links("/feed"), [`${base}/real#one`, two]);
+    // The query of the settings is public, also after a redirect.
+    const week = `${base}/real?edition=weekly#one`;
+    assertEquals(await links("/real?edition=weekly"), [week, two]);
+    assertEquals(await links("/moved?edition=weekly"), [week, two]);
   });
 });
 

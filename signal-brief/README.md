@@ -190,9 +190,11 @@ wrong value refuses the whole call, and so does the `listId` of an older list.
 password, or with a query name that ends in a word such as `token`, `key`,
 `auth`, `secret`, `password` or `signature`. A feed record keeps a SHA-256 hash
 of the address, not the address. A relative link in the feed still gets the
-server and the path of the feed. Known limit: a secret in the path, after a `#`
-or under another query name is not recognized, and Swamp keeps the settings as
-you write them. So do not use the private address of a feed.
+server and the path of the feed. A link such as `#one` also gets the query, but
+not one that a redirect changed: then the link has no query. Known limit: a
+secret in the path, after a `#` or under another query name is not recognized,
+and Swamp keeps the settings as you write them. So do not use the private
+address of a feed.
 
 **Cut lists:** each list that has a limit says when something is missing, in
 `truncated`. In a brief, `omitted` counts the good items that were left out. In
