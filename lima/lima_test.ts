@@ -1978,6 +1978,7 @@ Deno.test("a config that Lima's list could not give back is refused by plan and 
     await behavior.methods.plan.execute({}, r.ctx as any);
     const plan = r.written["plan-assistant-vm"] as any;
     assertEquals(plan.action, "blocked-prerequisites");
+    assertEquals(Object.keys(r.files), [], "no config file over the limit");
     await assertRejects(
       () =>
         behavior.methods.create.execute(
@@ -2001,6 +2002,113 @@ Deno.test("a config that Lima's list could not give back is refused by plan and 
     assertEquals(obs.host.instancesInHome, 1);
   } finally {
     await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("create refuses for every reason for which plan is blocked, before the marker", async () => {
+  type Setup = (f: Fake) => Promise<Record<string, unknown> | void>;
+  const info = (f: Fake, over: Record<string, unknown>) =>
+    f.set(
+      "out.info",
+      JSON.stringify({
+        version: "2.2.0",
+        limaHome: f.home,
+        vmTypes: ["vz"],
+        ...over,
+      }),
+    );
+  const vm = (f: Fake) =>
+    f.set(
+      "out.list",
+      JSON.stringify({
+        name: "assistant-vm",
+        status: "Stopped",
+        dir: `${f.home}/assistant-vm`,
+      }),
+    );
+  const script = async (f: Fake, text: string, sha256?: string) => {
+    const file = `${f.dir}/p.sh`;
+    await Deno.writeTextFile(file, text);
+    return {
+      provision: [{
+        mode: "system",
+        file,
+        sha256: sha256 ?? await sha256Hex(text),
+      }],
+    };
+  };
+  const fail = async (f: Fake, sub: string) => {
+    await f.set(`exit.${sub}`, "1");
+    await f.set(`err.${sub}`, `no ${sub} today`);
+  };
+  // The text that plan stores; for an instance in the way, its state.
+  const cases: [string, Setup, typeof Deno.build.os?, "x86_64"?][] = [
+    ["host os is linux", async () => {}, "linux"],
+    ["host arch x86_64", async () => {}, "darwin", "x86_64"],
+    ["is not installed", (f) => Deno.remove(f.bin)],
+    ["limactl info failed", (f) => fail(f, "info")],
+    ["limactl info: ", (f) => f.set("out.info", "no json")],
+    ["approved version is", (f) => info(f, { version: "2.1.0" })],
+    ["is not offered", (f) => info(f, { vmTypes: ["qemu"] })],
+    ["did not honour LIMA_HOME", (f) => info(f, { limaHome: "/elsewhere" })],
+    ["limactl list failed", (f) => fail(f, "list")],
+    ["limactl list: ", (f) => f.set("out.list", "no json")],
+    ["ownership marker is unreadable", async (f) => {
+      await Deno.mkdir(`${f.home}/.swamp-owned`);
+      await Deno.writeTextFile(`${f.home}/.swamp-owned/assistant-vm.json`, "{");
+    }],
+    ["script is unreadable", async (f) => {
+      const over = await script(f, "true");
+      await Deno.remove(`${f.dir}/p.sh`);
+      return over;
+    }],
+    ["script hash mismatch", (f) => script(f, "true", "0".repeat(64))],
+    ['contains "{{"', (f) => script(f, "{{.Name}}")],
+    ["the limit is 1048576", (f) => script(f, "<".repeat(200_000))],
+    ["limactl validate rejected", (f) => fail(f, "validate")],
+    ["unmanaged", vm],
+    // The marker of another definition, with and without its VM.
+    ["unmanaged", async (f) => {
+      await writeOwned(f, { definitionId: "def-2" });
+      await vm(f);
+    }],
+    ["orphan-marker", async (f) => {
+      await writeOwned(f, { definitionId: "def-2" });
+      await Deno.remove(`${f.home}/assistant-vm`, { recursive: true });
+    }],
+  ];
+  for (const [reason, setup, os, arch] of cases) {
+    using _host = fakeHost(os ?? "darwin", arch ?? "aarch64");
+    const f = await fakeLimactl();
+    try {
+      const g = withFake(f, await setup(f) ?? {});
+      const marker = markerPath(GlobalArgsSchema.parse(g));
+      const read = () => Deno.readTextFile(marker).catch(() => null);
+      const before = await read();
+      const r = fakeCtx(g);
+      await behavior.methods.plan.execute({}, r.ctx as any);
+      const plan = r.written["plan-assistant-vm"] as any;
+      assert(plan.action.startsWith("blocked-"), `${reason}: ${plan.action}`);
+      const reasons = plan.action === "blocked-unmanaged"
+        ? [plan.observedState]
+        : plan.prerequisites;
+      assertStringIncludes(reasons.join("; "), reason);
+      const c = fakeCtx(g);
+      const error = await assertRejects(
+        () =>
+          behavior.methods.create.execute(
+            { configHash: plan.configHash ?? "0".repeat(64) },
+            c.ctx as any,
+          ),
+        Error,
+      );
+      for (const r of reasons) assertStringIncludes(error.message, r);
+      assertEquals(await read(), before, `${reason}: marker`);
+      assertEquals(c.written, {}, reason);
+      assert(!(await f.calls()).some((c) => c.includes(" create ")), reason);
+    } finally {
+      await Deno.remove(f.dir, { recursive: true });
+    }
   }
 });
 

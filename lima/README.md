@@ -73,9 +73,9 @@ No arguments.
 
 #### `create`
 
-Create the exact planned instance without booting it. Requires the reviewed
-config hash; refuses an existing instance whether owned or not, and does not
-roll back a failed create.
+Create the instance without booting it. Requires the hash of exactly this
+configuration and repeats every check of plan; refuses an existing instance
+whether owned or not, and does not roll back a failed create.
 
 | argument     | type   | required | default | description                        |
 | ------------ | ------ | -------- | ------- | ---------------------------------- |
@@ -106,14 +106,14 @@ No arguments.
 #### `destroy`
 
 Delete the owned, stopped instance and its disk. A separate door: the exact name
-must be typed, a preservation decision recorded, and the instance freshly
+must be typed, a preservation decision given, and the instance freshly
 inspected. Never a rollback step.
 
-| argument       | type                                  | required | default | description                                                    |
-| -------------- | ------------------------------------- | -------- | ------- | -------------------------------------------------------------- |
-| `confirmName`  | string                                | yes      |         | Must equal the instance name                                   |
-| `preservation` | `no-unique-data` \| `backup-verified` | yes      |         | Why deleting the disk is acceptable                            |
-| `backupRef`    | string                                | no       |         | Where the verified backup lives; required with backup-verified |
+| argument       | type                                  | required | default | description                                                                                                  |
+| -------------- | ------------------------------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `confirmName`  | string                                | yes      |         | Must equal the instance name                                                                                 |
+| `preservation` | `no-unique-data` \| `backup-verified` | yes      |         | Why deleting the disk is acceptable                                                                          |
+| `backupRef`    | string                                | no       |         | Where the verified backup lives, in your own words; required with backup-verified, but not stored or checked |
 
 ### Data written
 
@@ -185,9 +185,10 @@ globalArguments:
 `plan` first, always. It renders and validates the configuration with the
 approved `limactl`, records the hash, and says whether applying it means
 `create`, `noop`, `replacement-required`, or that something blocks it. `create`
-wants that hash back as its one argument and refuses any other, so a plan nobody
-read cannot become a VM. It also refuses an instance that already exists under
-the name, owned or not.
+wants that hash back as its one argument and refuses any other. The hash names
+exactly this configuration, and `create` repeats all checks of `plan`; it does
+not prove that a person read it. `create` also refuses an instance that already
+exists under the name, owned or not.
 
 Lima has no instance identity beyond name and directory, so this model makes
 one. Before `create` it writes an ownership marker with a random ID, and it puts
@@ -211,7 +212,8 @@ means, and off can also mean that a protection is off. Look such a field up in
 the Lima release notes. `inspect`, `stop` and `destroy` do not depend on the
 configuration. A provisioning script with `{{` in it is refused, because Lima
 reads it as a template and could give the guest another script than the reviewed
-one. The rendered configuration, scripts included, can be 1 MiB at most.
+one. The rendered configuration, scripts included, can be 1 MiB at most; `plan`
+does not store a larger one.
 
 This model does not roll back a create that fails part-way, on purpose, because
 a half-made VM with its logs is worth more to the person fixing it than a clean
@@ -247,8 +249,9 @@ problems that are given only as a number.
 
 `destroy` is its own method with its own arguments: the exact name typed back, a
 preservation decision, a fresh inspection, and a stopped instance. It is never a
-rollback step. `verify` reads the guest as well as Lima's config: actual mounts,
-OS and architecture, readiness, and the forwarding rules, each as a named check.
+rollback step. `backupRef` is your own statement: it is neither stored nor
+checked. `verify` reads the guest as well as Lima's config: actual mounts, OS
+and architecture, readiness, and the forwarding rules, each as a named check.
 Only Ubuntu guests pass the guest identity check.
 
 Isolation here is about what the guest is handed, not about the network. A VM

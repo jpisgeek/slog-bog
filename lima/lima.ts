@@ -1716,6 +1716,109 @@ async function writeTemplate(
   };
 }
 
+/** What plan and create find out before a VM can be made. */
+type Examined = {
+  /** Why nothing can be created or compared; null when nothing blocks. */
+  blocked: "blocked-prerequisites" | "blocked-unmanaged" | null;
+  prerequisites: string[];
+  /** The three are null when a provisioning script is not the reviewed one. */
+  scripts: string[] | null;
+  rendered: Rendered | null;
+  configHash: string | null;
+  tooLarge: boolean;
+  /** limactl validate accepted the rendered config. */
+  validated: boolean;
+};
+
+/**
+ * Every check that can block a plan. create runs the same function, so it
+ * refuses whatever plan calls blocked.
+ */
+async function examine(
+  g: GlobalArgs,
+  id: Identity,
+  obs: Observation,
+  signal: AbortSignal,
+  createId?: string,
+): Promise<Examined> {
+  const prerequisites = [...obs.host.prerequisites];
+  let scripts: string[] | null = null;
+  try {
+    scripts = await loadProvisionScripts(g);
+  } catch (e) {
+    // Without the reviewed scripts there is nothing to render or to hash.
+    prerequisites.push((e as Error).message);
+  }
+  const rendered = scripts && renderTemplate(g, scripts);
+  const configHash = rendered && await sha256Hex(canonical(rendered));
+  const size = rendered && configTooLarge(rendered);
+  if (size) prerequisites.push(size);
+  let validated = false;
+  if (rendered && obs.host.limactl === "ok") {
+    const tmp = await writeTemplate(g, rendered, createId);
+    try {
+      const v = await runLimactl(g, ["validate", tmp.path], signal);
+      validated = v.ok;
+      if (!v.ok) {
+        prerequisites.push(
+          `limactl validate rejected the rendered config: ${v.detail}`,
+        );
+      }
+    } finally {
+      await tmp.cleanup();
+    }
+  }
+  const blocked = prerequisites.length > 0
+    ? "blocked-prerequisites"
+    : nothingThere(obs, g, id) || obs.instance.state === "owned"
+    ? null
+    : "blocked-unmanaged";
+  return {
+    blocked,
+    prerequisites,
+    scripts,
+    rendered,
+    configHash,
+    tooLarge: size !== null,
+    validated,
+  };
+}
+
+/** Throws unless a plan made now says "create" with the hash that was named. */
+async function requireCreatable(
+  g: GlobalArgs,
+  id: Identity,
+  obs: Observation,
+  signal: AbortSignal,
+  named: string,
+  createId?: string,
+): Promise<{ scripts: string[]; rendered: Rendered; configHash: string }> {
+  requireHost(obs);
+  const examined = await examine(g, id, obs, signal, createId);
+  const { scripts, rendered, configHash } = examined;
+  if (
+    examined.blocked === "blocked-prerequisites" || !scripts || !rendered ||
+    !configHash
+  ) {
+    throw new Error(
+      `refusing to create: ${examined.prerequisites.join("; ")}`,
+    );
+  }
+  if (examined.blocked || !nothingThere(obs, g, id)) {
+    throw new Error(
+      `refusing to create: an instance named ${g.name} already exists in this home (${obs.instance.state})`,
+    );
+  }
+  if (configHash !== named) {
+    throw new Error(
+      `config hash ${configHash.slice(0, 12)}… does not match the reviewed ${
+        named.slice(0, 12)
+      }…; run plan again`,
+    );
+  }
+  return { scripts, rendered, configHash };
+}
+
 async function guestShell(
   g: GlobalArgs,
   script: string,
@@ -1881,44 +1984,16 @@ export const model = {
         await validatePaths(g);
         const id = identity(ctx);
         const obs = await observe(g, id, ctx.signal, "plan");
-        const prerequisites = [...obs.host.prerequisites];
-        let scripts: string[] | null = null;
-        try {
-          scripts = await loadProvisionScripts(g);
-        } catch (e) {
-          // Without the reviewed scripts there is nothing to render or to hash.
-          prerequisites.push((e as Error).message);
-        }
-        const rendered = scripts && renderTemplate(g, scripts);
-        const tooLarge = rendered && configTooLarge(rendered);
-        if (tooLarge) prerequisites.push(tooLarge);
-        const configHash = rendered && await sha256Hex(canonical(rendered));
-        let validated = false;
-        if (rendered && obs.host.limactl === "ok") {
-          const tmp = await writeTemplate(g, rendered);
-          try {
-            const v = await runLimactl(g, ["validate", tmp.path], ctx.signal);
-            validated = v.ok;
-            if (!v.ok) {
-              prerequisites.push(
-                `limactl validate rejected the rendered config: ${v.detail}`,
-              );
-            }
-          } finally {
-            await tmp.cleanup();
-          }
-        }
+        const examined = await examine(g, id, obs, ctx.signal);
+        const { prerequisites, scripts, rendered, configHash } = examined;
         let action: z.infer<typeof PlanSchema>["action"];
         let diff: string[] = [];
         let unknownFields: string[] = [];
         let truncated = false;
-        if (!scripts || prerequisites.length > 0) {
-          action = "blocked-prerequisites";
+        if (examined.blocked || !scripts) {
+          action = examined.blocked ?? "blocked-prerequisites";
         } else if (nothingThere(obs, g, id)) action = "create";
-        else if (
-          obs.instance.state === "owned" && obs.marker &&
-          obs.marker !== "malformed"
-        ) {
+        else {
           const found = compareConfig(g, scripts, obs.raw?.config);
           unknownFields = listed(
             found.unknown.map((p) => `${p} (unknown field, not checked)`),
@@ -1928,7 +2003,7 @@ export const model = {
           const change = await definitionChange(g, scripts, obs.marker);
           if (change) diff.push(`(${change})`);
           action = diff.length === 0 ? "noop" : "replacement-required";
-        } else action = "blocked-unmanaged";
+        }
         const plan = {
           renderedAt: new Date().toISOString(),
           action,
@@ -1937,7 +2012,7 @@ export const model = {
           limaVersion: g.limaVersion,
           observedState: obs.instance.state,
           observedStatus: obs.instance.status,
-          validated,
+          validated: examined.validated,
           diff,
           unknownFields,
           truncated,
@@ -1953,7 +2028,7 @@ export const model = {
             },
           }),
         );
-        if (rendered && configHash) {
+        if (rendered && configHash && !examined.tooLarge) {
           handles.push(
             await ctx.createFileWriter(
               "config",
@@ -1971,7 +2046,7 @@ export const model = {
     },
     create: {
       description:
-        "Create the exact planned instance without booting it. Requires the reviewed config hash; refuses an existing instance whether owned or not, and does not roll back a failed create.",
+        "Create the instance without booting it. Requires the hash of exactly this configuration and repeats every check of plan; refuses an existing instance whether owned or not, and does not roll back a failed create.",
       arguments: z.object({
         configHash: z.string().regex(HEX64).describe(
           "The plan's configHash, as reviewed",
@@ -1981,37 +2056,22 @@ export const model = {
         const g = GlobalArgsSchema.parse(ctx.globalArgs);
         await validatePaths(g);
         const id = identity(ctx);
-        const obs = await observe(g, id, ctx.signal, "create");
-        requireHost(obs);
-        if (!nothingThere(obs, g, id)) {
-          throw new Error(
-            `refusing to create: an instance named ${g.name} already exists in this home (${obs.instance.state})`,
+        const check = async (createId?: string) =>
+          await requireCreatable(
+            g,
+            id,
+            await observe(g, id, ctx.signal, "create"),
+            ctx.signal,
+            args.configHash,
+            createId,
           );
-        }
-        const scripts = await loadProvisionScripts(g);
-        const rendered = renderTemplate(g, scripts);
-        const configHash = await sha256Hex(canonical(rendered));
-        if (configHash !== args.configHash) {
-          throw new Error(
-            `config hash ${
-              configHash.slice(0, 12)
-            }… does not match the reviewed ${
-              args.configHash.slice(0, 12)
-            }…; run plan again`,
-          );
-        }
-        const tooLarge = configTooLarge(rendered);
-        if (tooLarge) throw new Error(`refusing to create: ${tooLarge}`);
+        await check();
         const release = await lockCreateOrDestroy(g, "create", ctx);
         try {
           await validatePaths(g);
-          const again = await observe(g, id, ctx.signal, "create");
-          requireHost(again);
-          if (!nothingThere(again, g, id)) {
-            throw new Error(
-              "instance appeared while acquiring the lock; inspect",
-            );
-          }
+          // Once more under the lock, and with the exact file that create gets.
+          const createId = crypto.randomUUID();
+          const { scripts, rendered, configHash } = await check(createId);
           // The marker comes first, so a VM that a failed or cancelled create
           // leaves behind is provably ours and destroy can remove it.
           const marker: Marker = {
@@ -2021,7 +2081,7 @@ export const model = {
             name: g.name,
             limaHome: g.limaHome,
             instanceDir: instanceDir(g),
-            createId: crypto.randomUUID(),
+            createId,
             instanceInode: null,
             configHash,
             imageDigest: g.image.digest,
@@ -2245,14 +2305,14 @@ export const model = {
     },
     destroy: {
       description:
-        "Delete the owned, stopped instance and its disk. A separate door: the exact name must be typed, a preservation decision recorded, and the instance freshly inspected. Never a rollback step.",
+        "Delete the owned, stopped instance and its disk. A separate door: the exact name must be typed, a preservation decision given, and the instance freshly inspected. Never a rollback step.",
       arguments: z.object({
         confirmName: z.string().describe("Must equal the instance name"),
         preservation: z.enum(["no-unique-data", "backup-verified"]).describe(
           "Why deleting the disk is acceptable",
         ),
         backupRef: z.string().max(200).optional().describe(
-          "Where the verified backup lives; required with backup-verified",
+          "Where the verified backup lives, in your own words; required with backup-verified, but not stored or checked",
         ),
       }),
       execute: async (

@@ -66,9 +66,10 @@ caveats: |-
   `plan` first, always. It renders and validates the configuration with the
   approved `limactl`, records the hash, and says whether applying it means
   `create`, `noop`, `replacement-required`, or that something blocks it.
-  `create` wants that hash back as its one argument and refuses any other,
-  so a plan nobody read cannot become a VM. It also refuses an instance that
-  already exists under the name, owned or not.
+  `create` wants that hash back as its one argument and refuses any other.
+  The hash names exactly this configuration, and `create` repeats all checks
+  of `plan`; it does not prove that a person read it. `create` also refuses an
+  instance that already exists under the name, owned or not.
 
   Lima has no instance identity beyond name and directory, so this model
   makes one. Before `create` it writes an ownership marker with a random ID,
@@ -94,7 +95,8 @@ caveats: |-
   `destroy` do not depend on the configuration. A provisioning
   script with `{{` in it is refused, because Lima reads it as a template and
   could give the guest another script than the reviewed one.
-  The rendered configuration, scripts included, can be 1 MiB at most.
+  The rendered configuration, scripts included, can be 1 MiB at most; `plan`
+  does not store a larger one.
 
   This model does not roll back a create that fails part-way, on purpose,
   because a half-made VM with its logs is worth more to the person fixing it
@@ -132,7 +134,8 @@ caveats: |-
 
   `destroy` is its own method with its own
   arguments: the exact name typed back, a preservation decision, a fresh
-  inspection, and a stopped instance. It is never a rollback step. `verify`
+  inspection, and a stopped instance. It is never a rollback step.
+  `backupRef` is your own statement: it is neither stored nor checked. `verify`
   reads the guest as well as Lima's config: actual mounts, OS and
   architecture, readiness, and the forwarding rules, each as a named check.
   Only Ubuntu guests pass the guest identity check.
