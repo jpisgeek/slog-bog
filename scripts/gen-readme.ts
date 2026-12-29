@@ -22,8 +22,8 @@
 //   caveats:   optional markdown
 //   install:   optional install Markdown (defaults to fenced registry pull)
 //   firstUse:  optional markdown, the steps to a first result. The template puts
-//              repo init, the pull and the exact-version line before it, so
-//              write only what comes after them
+//              the sign-in, repo init, the pull and the exact-version line
+//              before it, so write only what comes after them
 //   publicationNote: optional distribution-specific security footer
 //   security:  markdown — transport, what is sensitive, what is written
 //   pages:     optional, default off. true: README.md is an index (install,

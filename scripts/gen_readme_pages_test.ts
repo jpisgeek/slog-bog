@@ -153,6 +153,7 @@ Deno.test("firstUse: a section with the exact version, only when it is set", asy
     const out = await Deno.readTextFile(readme);
     assertStringIncludes(out, "`swamp extension pull @me/fx@2026.12.26.1`");
     assertStringIncludes(out, "Do this first.");
+    assertStringIncludes(out, "`swamp auth login`");
     assert(out.indexOf("## Install") < out.indexOf("## First use"));
     assert(out.indexOf("## First use") < out.indexOf("## Example"));
   }
