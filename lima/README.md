@@ -109,11 +109,11 @@ Delete the owned, stopped instance and its disk. A separate door: the exact name
 must be typed, a preservation decision given, and the instance freshly
 inspected. Never a rollback step.
 
-| argument       | type                                  | required | default | description                                                                                                  |
-| -------------- | ------------------------------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------ |
-| `confirmName`  | string                                | yes      |         | Must equal the instance name                                                                                 |
-| `preservation` | `no-unique-data` \| `backup-verified` | yes      |         | Why deleting the disk is acceptable                                                                          |
-| `backupRef`    | string                                | no       |         | Where the verified backup lives, in your own words; required with backup-verified, but not stored or checked |
+| argument       | type                                  | required | default | description                                                                                                                  |
+| -------------- | ------------------------------------- | -------- | ------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `confirmName`  | string                                | yes      |         | Must equal the instance name                                                                                                 |
+| `preservation` | `no-unique-data` \| `backup-verified` | yes      |         | Why deleting the disk is acceptable                                                                                          |
+| `backupRef`    | string                                | no       |         | Where the verified backup lives, in your own words; required with backup-verified, but this model does not store or check it |
 
 ### Data written
 
@@ -140,7 +140,7 @@ globalArguments:
   # A dedicated LIMA_HOME. Never ~/.lima, so nothing inherited from other
   # instances or global overrides can change this one. Keep it short: Lima
   # puts sockets there, and macOS limits a socket path to 104 characters.
-  limaHome: /opt/lima-homes/assistant
+  limaHome: <absolute path of your dedicated Lima home>
   # Without a leading v. The official binary prints v2.3.1, Homebrew's 2.3.1.
   limaVersion: 2.3.1
   arch: aarch64
@@ -159,7 +159,7 @@ globalArguments:
   # Optional: reviewed scripts, each with its SHA-256 (shasum -a 256 <file>).
   provision:
     - mode: system
-      file: /srv/reviewed/provision-base.sh
+      file: <absolute path of your reviewed script>
       sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 # 3. Look, then plan. Read the plan's action and prerequisites.
 #
@@ -252,10 +252,10 @@ problems that are given only as a number.
 
 `destroy` is its own method with its own arguments: the exact name typed back, a
 preservation decision, a fresh inspection, and a stopped instance. It is never a
-rollback step. `backupRef` is your own statement: it is neither stored nor
-checked. `verify` reads the guest as well as Lima's config: actual mounts, OS
-and architecture, readiness, and the forwarding rules, each as a named check.
-Only Ubuntu guests pass the guest identity check.
+rollback step. `backupRef` is your own statement: this model neither stores nor
+checks it. Do not put a secret in it. `verify` reads the guest as well as Lima's
+config: actual mounts, OS and architecture, readiness, and the forwarding rules,
+each as a named check. Only Ubuntu guests pass the guest identity check.
 
 Isolation here is about what the guest is handed, not about the network. A VM
 can still reach the LAN and the Mac, also services that listen only on the Mac's

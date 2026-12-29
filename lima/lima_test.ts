@@ -2381,6 +2381,28 @@ Deno.test("guest mounts must have the approved place and be virtiofs", () => {
   ) assert(!clean(line), line);
 });
 
+Deno.test("the README example holds placeholders that nobody can use by accident", async () => {
+  const readme = await Deno.readTextFile(
+    new URL("./README.md", import.meta.url),
+  );
+  const value = (key: string) =>
+    readme.match(new RegExp(`^\\s+${key}: (<.*>)$`, "m"))?.[1];
+  const limaHome = value("limaHome");
+  const file = value("file");
+  assert(limaHome && file, "both paths are placeholders");
+  const script = { mode: "system", sha256: "0".repeat(64) };
+  const ok = (over: Record<string, unknown>) =>
+    GlobalArgsSchema.safeParse(args(over)).success;
+  assert(ok({ provision: [{ ...script, file: "/x/base.sh" }] }));
+  assert(!ok({ limaHome }));
+  assert(!ok({ provision: [{ ...script, file }] }));
+});
+
+Deno.test("backupRef is marked as sensitive", () => {
+  const shape = behavior.methods.destroy.arguments.shape;
+  assertEquals(shape.backupRef.meta()?.sensitive, true);
+});
+
 Deno.test("a loopback address has four real parts", () => {
   const ok = (hostIP: string) =>
     GlobalArgsSchema.safeParse(

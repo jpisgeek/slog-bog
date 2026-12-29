@@ -670,7 +670,9 @@ export function parseInfo(
 /**
  * Read `limactl list --json`: one object per line or, in other versions, one
  * array. Only the entry with our name is read in full; of the others only the
- * name. An answer that cannot be read is never treated as an empty home.
+ * name. An answer that cannot be read is never treated as an empty home. No
+ * text at all is an empty home: limactl then prints only a warning, to stderr,
+ * and ends with 0. A VM that it cannot read is in the list, as "Broken".
  */
 export function parseList(
   stdout: string,
@@ -2393,9 +2395,10 @@ export const model = {
         preservation: z.enum(["no-unique-data", "backup-verified"]).describe(
           "Why deleting the disk is acceptable",
         ),
+        // Sensitive: Swamp prints the arguments of a run, and this is free text.
         backupRef: z.string().max(200).optional().describe(
-          "Where the verified backup lives, in your own words; required with backup-verified, but not stored or checked",
-        ),
+          "Where the verified backup lives, in your own words; required with backup-verified, but this model does not store or check it",
+        ).meta({ sensitive: true }),
       }),
       execute: async (
         args: { confirmName: string; preservation: string; backupRef?: string },
