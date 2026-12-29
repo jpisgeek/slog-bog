@@ -49,6 +49,7 @@ import {
   runLimactl,
   safeText,
   sha256Hex,
+  validateHome,
   validatePaths,
   VerificationSchema,
 } from "./lima.ts";
@@ -2439,6 +2440,30 @@ Deno.test("the user's home and Lima's default home are refused in any case", () 
   }
   assert(ok(`${home}/.lima2`));
   assert(ok(`${home}/lima`));
+});
+
+Deno.test("Lima's default home behind a linked user home is refused in any case", async () => {
+  const dir = await Deno.realPath(await Deno.makeTempDir());
+  const home = Deno.env.get("HOME")!;
+  try {
+    await Deno.mkdir(`${dir}/real`);
+    await Deno.symlink(`${dir}/real`, `${dir}/link`);
+    Deno.env.set("HOME", `${dir}/link`);
+    // The schema compares with the link and sees nothing wrong.
+    const g = (name: string) =>
+      GlobalArgsSchema.parse(args({ limaHome: `${dir}/real/${name}` }));
+    for (const name of [".lima", ".LIMA", ".Lima/x"]) {
+      await assertRejects(
+        () => validateHome(g(name)),
+        Error,
+        "canonical and dedicated",
+      );
+    }
+    await validateHome(g("own"));
+  } finally {
+    Deno.env.set("HOME", home);
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("records are named by VM and home, a config file by its full hash", async () => {
