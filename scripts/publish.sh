@@ -93,6 +93,8 @@ prepare=""; approved=""; digest=""; factory=0
 cleanup() {
   local rc=$?
   if [ "$#" = 2 ]; then rm -rf "$1" "$2" || true; fi
+  # Without a review, leave no empty folder: the next run refuses an untracked one.
+  rmdir "$root/reviews/$name/swamp-extension-review" "$root/reviews/$name" "$root/reviews" 2>/dev/null || true
   if [ -n "$approved" ] && [ "$rc" = 4 ]; then exit 1; fi
   exit "$rc"
 }

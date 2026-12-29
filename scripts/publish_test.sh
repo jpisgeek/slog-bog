@@ -1296,15 +1296,24 @@ new_case
 export STUB_INFO=live STUB_FINDING='| 1 | old-fault | pubtest/pubtest.ts:1 | f | `no such line in the live code` | fix |'
 run_publish JP-GO
 check "a PASS with a wrong quote is no verdict" eval '[ $rc -ne 0 ] && has "is not a FAIL and is not kept" && [ -z "$(verdict_file)" ] && ! pushed'
+new_case
+export STUB_REPORT=missing-id
+run_publish JP-GO
+check "an unusable report of a PASS leaves no folder behind" eval '[ $rc -ne 0 ] && has "is not a FAIL and is not kept" && [ ! -e "$case_dir/reviews" ]'
 
 # --before-review: what the factory runs first.
 new_case
 run_publish "" --before-review
 check "--before-review stops before the reviewer" \
   eval '[ $rc = 0 ] && has "every gate before the review passed" && [ "$(codex_calls)" = 0 ] && [ "$(dry_runs)" = 1 ] && [ -z "$(verdict_file)" ] && ! pushed'
+check "--before-review leaves nothing in the checkout, not even an empty folder" \
+  eval '[ ! -e "$case_dir/reviews" ] && [ -z "$(git -C "$case_dir" status --porcelain --ignored | grep -v "\.stub/")" ]'
+run_publish JP-GO
+check "and the review can follow in the same checkout" eval '[ $rc = 0 ] && [ "$(codex_calls)" = 1 ] && pushed'
 new_case
 export STUB_DRY_ON=1 STUB_DRY_MERGE='{"warnings":{"safety":[{"ruleId":"deno-command"}]}}'
 run_publish "" --before-review
+check "a refused early check leaves no empty folder" eval '[ $rc = 1 ] && [ ! -e "$case_dir/reviews" ]'
 check "--before-review refuses an open Swamp warning" eval '[ $rc = 1 ] && has "deno-command"'
 new_case
 sed -i.bak '/Threat model/d' "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_dir/pubtest/readme.vars.yaml.bak"
@@ -1313,7 +1322,7 @@ run_publish "" --before-review
 check "--before-review refuses a README without a threat model" eval '[ $rc = 1 ] && has "has no Threat model section"'
 new_case
 run_publish "" --before-review --prepare facts
-check "--before-review makes no facts file" eval '[ $rc = 2 ] && [ ! -e "$case_dir/facts" ]'
+check "--before-review cannot be used with an approval file" eval '[ $rc = 2 ] && [ ! -e "$case_dir/facts" ]'
 
 # Which public checks run in the factory's two modes.
 new_case

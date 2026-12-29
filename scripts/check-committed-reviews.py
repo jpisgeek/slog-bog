@@ -227,13 +227,29 @@ class Checker:
                     "content hash does not match captured committed bytes")
             resolved[manifest] = (files, content_hash)
             verdict = "reviews/" + name + "/" + content_hash + ".md"
+            held = None
             if name == pending and verdict not in self.tree:
-                reports.append("Awaiting first review of " + name + " at " + content_hash)
-                continue
+                # Kept files: the verdict of exactly this content and one report, nothing else.
+                new = set(before_reviews[0]) - set(self.tree)
+                report = re.compile(r"reviews/" + re.escape(name) + r"/swamp-extension-review/[^/]+\.json")
+                extra = sorted(p for p in new if p != verdict and not report.fullmatch(p))
+                require(not extra, "unexpected kept review file: " + repr(extra))
+                require(len(new - {verdict}) <= 1, "more than one kept report")
+                held = before_reviews[0].get(verdict)
+                if held is None:
+                    require(not new, "a kept report without a verdict of this content")
+                    reports.append("Awaiting first review of " + name + " at " + content_hash)
+                    continue
+                if not re.search(rb"^verdict:\s*PASS\s*$", held[1], re.M):
+                    reports.append("KEPT     " + name + "  " + content_hash + "  not a PASS: publish.sh refuses it")
+                    continue
+                require(held[1].startswith(b"review-rule: "), "a kept verdict must name its rule on line 1: " + verdict)
+            elif name == pending:
+                require(set(before_reviews[0]) <= set(self.tree), "kept review files beside a committed verdict")
             if verdict not in self.tree and name in allowed:
                 reports.append("DEBT     " + name + "  missing exact-hash verdict  HEAD=" + self.head + "  [CI baseline; no release authority]")
                 continue
-            verdict_bytes = self.verify_file(verdict, before_index)[1]
+            verdict_bytes = (held or self.verify_file(verdict, before_index))[1]
             if name == pending:
                 lines = verdict_bytes.split(b"\n")
                 if not any(line.startswith(b"review-parts:") for line in lines):
@@ -264,7 +280,8 @@ class Checker:
                 continue
             require(passed,
                     "NOT-PASS " + name + " (committed verdict does not contain the required PASS line)")
-            reports.append("PASS     " + name + "  " + content_hash + "  HEAD=" + self.head + "  blob=" + self.tree[verdict][2])
+            source = "kept, not committed" if held else "blob=" + self.tree[verdict][2]
+            reports.append("PASS     " + name + "  " + content_hash + "  HEAD=" + self.head + "  " + source)
         for manifest, (files, content_hash) in resolved.items():
             require(self.helper(manifest, listing=True).splitlines() == files and
                     self.helper(manifest).strip() == content_hash,

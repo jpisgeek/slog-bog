@@ -18,8 +18,10 @@ CI and the final interactive publish check always require the full set.
 The extension factory keeps the review files outside Git until a release is
 done, and puts them into its own checkout. `--pending NAME --kept` accepts such
 new files, below `reviews/NAME/` only. A changed or deleted committed file still
-refuses. `publish.sh` uses `--kept` only with `--prepare` and `--approved`, and
-judges the kept verdict itself. After an approval it runs `identifiers`, `fmt`,
+refuses. Only the verdict of the current content and one report can be there. A kept PASS
+meets the same rules as a committed one: exactly one verdict line, the right
+content hash and a rule line. `publish.sh` uses `--kept` only with `--prepare` and `--approved`,.
+It refuses a kept FAIL itself. After an approval it runs `identifiers`, `fmt`,
 `tests`, `coverage` and `readmes` again, not the tests of the release scripts:
 `--prepare` ran the full set on the same bytes.
 

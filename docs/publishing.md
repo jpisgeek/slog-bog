@@ -26,7 +26,7 @@ The final security review stays as strict as before. Rehearsals are optional.
    extension must have tests.
 6. Review the whole release for security. Require one PASS for the exact
    code. Every part must pass in the same review.
-7. Get Jason's approval. Then publish.
+7. Get the maintainer's approval. Then publish.
 
 ## Retirement and reopening
 
@@ -214,6 +214,8 @@ row that it cannot read, a private name, a bad report, or an error of Codex.
 - If the answer says PASS, it is not kept, and the review must run again. The
   gate cannot accept it: a wrong quote means that nobody showed that the fault
   is old.
+- A review in parts is stricter, as before: a part without a usable PASS makes
+  the whole review a permanent FAIL.
 - A private name is never kept. The file then has the FAIL and the reason only.
 
 This happened two times with `lima` on 2026-12-29.

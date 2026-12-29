@@ -129,7 +129,9 @@ class CommittedReviewsTest(unittest.TestCase):
 
     def test_kept_new_files_of_this_extension_only(self):
         self.remove_verdict()
-        self.write(self.review, "verdict: PASS\n")
+        self.kept(True)
+        good = "review-rule: full\ncontent-hash: " + self.hash + "\nverdict: PASS\n"
+        self.write(self.review, good)
         self.write("reviews/feature/swamp-extension-review/report.json", "{}")
         self.assertIn("differ from HEAD", self.pending().stderr)
         self.kept(True)
@@ -138,6 +140,32 @@ class CommittedReviewsTest(unittest.TestCase):
         (self.repo / "reviews/feature/half.tmp").unlink()
         self.write("reviews/other/" + "a" * 64 + ".md")
         self.assertIn("differ from HEAD", self.kept())
+        (self.repo / "reviews/other" / ("a" * 64 + ".md")).unlink()
+        (self.repo / "reviews/other").rmdir()
+        for name in ("reviews/feature/unrelated.txt", "reviews/feature/deep/er/report.json",
+                     "reviews/feature/" + "a" * 64 + ".md", "reviews/feature/swamp-extension-review/x/r.json"):
+            self.write(name)
+            self.assertIn("unexpected kept", self.kept())
+            (self.repo / name).unlink()
+            shutil.rmtree(self.repo / "reviews/feature/deep", ignore_errors=True)
+            shutil.rmtree(self.repo / "reviews/feature/swamp-extension-review/x", ignore_errors=True)
+        self.write("reviews/feature/swamp-extension-review/second.json", "{}")
+        self.assertIn("more than one kept report", self.kept())
+
+    def test_kept_verdict_is_judged(self):
+        self.remove_verdict()
+        good = "review-rule: full\ncontent-hash: " + self.hash + "\nverdict: PASS\n"
+        for text, error in [(good + "verdict: FAIL\n", "did not PASS"),
+                            (good + "verdict: PASS\n", "did not PASS"),
+                            (good.replace(self.hash, "a" * 64), "wrong content hash"),
+                            (good.split("\n", 1)[1], "name its rule"),
+                            (good, None)]:
+            self.write(self.review, text)
+            got = self.kept(error is None)
+            if error:
+                self.assertIn(error, got)
+        self.write(self.review, good.replace("PASS", "FAIL"))
+        self.assertIn("not a PASS", self.command(self.repo, ["scripts/check-review-verdicts.sh", "--pending", "feature", "--kept"]).stdout)
 
     def test_kept_does_not_excuse_a_committed_file(self):
         self.write(self.review, "content-hash: " + self.hash + "\nverdict: PASS\n")
