@@ -68,6 +68,7 @@ type CollectionType = z.infer<typeof Collection>;
 
 const Candidates = z.object({
   listId: z.string(),
+  runId: z.string().describe("The collect that the list was made from"),
   createdAt: Time,
   collectedAt: Time,
   items: z.array(Candidate),
@@ -88,6 +89,7 @@ const Scores = z.object({
 type ScoresType = z.infer<typeof Scores>;
 
 const Brief = z.object({
+  briefId: z.string(),
   createdAt: Time,
   listId: z.string(),
   empty: z.boolean(),
@@ -103,7 +105,7 @@ type BriefType = z.infer<typeof Brief>;
 
 const Sent = z.object({
   lastSentAt: Time.describe("Last brief that went out, empty ones included"),
-  briefAt: Time.nullable().describe("createdAt of that brief"),
+  briefId: z.string().nullable().describe("briefId of that brief"),
   items: z.array(SentItem),
   truncated: z.boolean().describe(
     "The oldest items were forgotten, so their stories can come back",
@@ -488,6 +490,7 @@ export const model = {
         );
         const list: CandidatesType = {
           listId: crypto.randomUUID(),
+          runId: collection.runId,
           createdAt: now.toISOString(),
           collectedAt: collection.lastGoodAt,
           ...result,
@@ -591,6 +594,7 @@ export const model = {
           );
         }
         const brief: BriefType = {
+          briefId: crypto.randomUUID(),
           createdAt: new Date().toISOString(),
           listId: list.listId,
           empty: result.items.length === 0,
@@ -634,8 +638,8 @@ export const model = {
         }
         // A delivery is new with a new item, or with the first call for an
         // empty brief. A repeat must not hide that a later brief is missing.
-        const briefAt = brief?.createdAt ?? null;
-        let news = args.ids.length === 0 && briefAt !== before?.briefAt;
+        const briefId = brief?.briefId ?? null;
+        let news = args.ids.length === 0 && briefId !== before?.briefId;
         for (const id of args.ids) {
           const item = known.get(id);
           // A repeated call keeps the first time.
@@ -656,7 +660,7 @@ export const model = {
         }
         const handle = await context.writeResource("sent", "sent", {
           lastSentAt: news ? now : before?.lastSentAt ?? now,
-          briefAt: news ? briefAt : before?.briefAt ?? null,
+          briefId: news ? briefId : before?.briefId ?? null,
           items: [...items.values()].slice(-MAX_SENT),
           truncated: before?.truncated || items.size > MAX_SENT,
         });
@@ -758,10 +762,10 @@ export const model = {
         // A brief of an earlier round does not count for this one.
         if (brief) {
           if (
-            list?.collectedAt !== collection?.lastGoodAt ||
+            list?.runId !== collection?.runId ||
             brief.listId !== list?.listId
           ) problems.push("The last collect has no brief yet");
-          else if (sent?.briefAt !== brief.createdAt) {
+          else if (sent?.briefId !== brief.briefId) {
             problems.push("The last brief is not recorded as sent");
           }
         }

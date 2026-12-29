@@ -2997,14 +2997,13 @@ Deno.test("low scores and 'ignore' give one line, with the dead feeds", async ()
 });
 
 Deno.test("status sees that the last collect has no brief, or an unsent one", async () => {
-  const { context, read } = memory(SETTINGS);
+  const { context, store, read } = memory(SETTINGS);
   const feeds = (n: number, tool = rssItem("Tool", "https://x.example/t")) => ({
     l: rss(rssItem(`Story ${n}`, `https://x.example/${n}`)),
     b: rss(rssItem(`Post ${n}`, `https://y.example/${n}`)),
     t: rss(tool),
   });
   const problems = async () => {
-    await new Promise((done) => setTimeout(done, 5));
     await run("status", context);
     return read("health").problems;
   };
@@ -3046,6 +3045,16 @@ Deno.test("status sees that the last collect has no brief, or an unsent one", as
   assertEquals(await problems(), unsent);
   await model.methods.sent.execute({ ids: [] }, context);
   assertEquals(await problems(), []);
+  // Another brief at the same time is another brief.
+  const { createdAt } = read("brief");
+  await run("brief", context);
+  store.set("brief", { ...read("brief"), createdAt });
+  assertEquals(await problems(), unsent);
+  await model.methods.sent.execute({ ids: [] }, context);
+  assertEquals(await problems(), []);
+  // A collect without an answer is a new round, also at the same time.
+  await assertRejects(() => collectFrom(context, { l: 500, b: 500, t: 500 }));
+  assertStringIncludes((await problems()).join(), none[0]);
 });
 
 Deno.test("a mark does not touch other items of the same site", async () => {
