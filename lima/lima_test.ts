@@ -2564,6 +2564,47 @@ Deno.test("a record says when it leaves entries out: 50 fit, 51 do not", async (
   }
 });
 
+Deno.test("cut output is a failure, also when limactl has already ended with 0", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const good = "aarch64\\nubuntu 24.04\\n/ ext4;\\nrunning\\n";
+  const flood = `head -c 2200000 /dev/zero | tr '\\0' x`;
+  // A child keeps the pipe open: limactl is gone before the limit is reached.
+  const late = (to: string) =>
+    `printf '${good}'; ( sleep 0.3; ${flood} ${to} ) & exit 0`;
+  const cases: [string, string, boolean][] = [
+    ["stdout, limactl ended", late(""), false],
+    ["stderr, limactl ended", late(">&2"), false],
+    ["stdout, limactl running", `printf '${good}'; ${flood}; exit 0`, false],
+    ["nothing cut", `printf '${good}'; exit 0`, true],
+  ];
+  for (const [name, shell, pass] of cases) {
+    const f = await fakeLimactl();
+    try {
+      const { g } = await ownedFixture(f, "Running");
+      await onCall(f, "shell", shell);
+      const r = await runLimactl(
+        g,
+        ["shell"],
+        new AbortController().signal,
+      );
+      assertEquals(r.ok, pass, name);
+      const c = fakeCtx(withFake(f));
+      await behavior.methods.verify.execute({}, c.ctx as any);
+      const v = c.written["verification-assistant-vm"] as any;
+      assertEquals(v.pass, pass, name);
+      if (pass) continue;
+      assert(!r.ok && r.detail === "it printed more than this model reads");
+      assertEquals(
+        v.checks.find((c: any) => c.name === "guest-reachable")?.pass,
+        false,
+        name,
+      );
+    } finally {
+      await Deno.remove(f.dir, { recursive: true });
+    }
+  }
+});
+
 Deno.test("an instance record says when a text of Lima is not there in full", async () => {
   using _host = fakeHost("darwin", "aarch64");
   const f = await fakeLimactl();

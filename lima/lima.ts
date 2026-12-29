@@ -401,7 +401,7 @@ async function readCapped(
   cap: number,
   onOverflow: () => void,
   signal: AbortSignal,
-) {
+): Promise<{ text: string; cut: boolean }> {
   const reader = stream.getReader();
   // A descendant can inherit a pipe even after limactl exits. Do not let that
   // pipe keep a cancelled call (and its mutation lock) alive indefinitely.
@@ -412,14 +412,14 @@ async function readCapped(
   if (signal.aborted) cancel();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  let truncated = false;
+  let cut = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       if (total + value.byteLength > cap) {
         chunks.push(value.subarray(0, cap - total));
-        truncated = true;
+        cut = true;
         onOverflow();
         break;
       }
@@ -436,8 +436,7 @@ async function readCapped(
     buf.set(c, at);
     at += c.byteLength;
   }
-  const text = new TextDecoder().decode(buf);
-  return truncated ? text + "\n[truncated]" : text;
+  return { text: new TextDecoder().decode(buf), cut };
 }
 
 /** The only environment the child ever sees. */
@@ -541,15 +540,25 @@ export async function runLimactl(
           detail: `no answer within ${timeoutSec}s`,
         };
       }
+      // Not by the exit code: a limactl that had already ended with 0 cannot be
+      // killed any more, and its cut output must not count as an answer.
+      if (stdout.cut || stderr.cut) {
+        return {
+          ok: false,
+          kind: "failed",
+          code: status.code,
+          detail: "it printed more than this model reads",
+        };
+      }
       if (!status.success) {
         return {
           ok: false,
           kind: "failed",
           code: status.code,
-          detail: failureCause(stderr.trim() || stdout.trim()),
+          detail: failureCause(stderr.text.trim() || stdout.text.trim()),
         };
       }
-      return { ok: true, stdout, stderr };
+      return { ok: true, stdout: stdout.text, stderr: stderr.text };
     } finally {
       clearTimeout(escalation);
       termination.removeEventListener("abort", terminate);
