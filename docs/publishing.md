@@ -18,7 +18,8 @@ The final security review stays as strict as before. Rehearsals are optional.
    what you did not test and which changes require another test.
 5. Run `scripts/publish.sh <name> --before-review`. It runs every gate before
    the security review, with Swamp's dry run and the README threat model, and
-   calls no model. It has the same public scans and tests as GitHub. Include the test data.
+   calls no model. It has the same public scans and tests as GitHub, with the test
+   data.
    `scripts/public-checks.sh` holds these checks. CI and `publish.sh` both
    call it, and `publish.sh` calls it before the security review. See
    `docs/public-checks.md`. The `--allow-untested` option is removed: every
