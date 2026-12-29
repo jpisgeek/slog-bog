@@ -2426,6 +2426,24 @@ Deno.test("a record says when it leaves entries out: 50 fit, 51 do not", async (
         assertEquals(named.length, count === 51 ? 1 : 0);
       }
     }
+    // The limit is for each list, not for the record.
+    const both = Object.fromEntries(
+      Array.from({ length: 60 }, (_, i) => [`extra${i}`, i < 30]),
+    );
+    await f.set(
+      "out.list",
+      JSON.stringify({ ...inst, config: { ...inst.config, ...both } }),
+    );
+    const r = fakeCtx(withFake(f));
+    await behavior.methods.plan.execute({}, r.ctx as any);
+    await behavior.methods.verify.execute({}, r.ctx as any);
+    const plan = r.written["plan-assistant-vm"] as any;
+    assertEquals([plan.diff.length, plan.unknownFields.length], [30, 30]);
+    assertEquals(plan.truncated, false);
+    assertEquals(
+      (r.written["verification-assistant-vm"] as any).truncated,
+      false,
+    );
   } finally {
     await Deno.remove(f.dir, { recursive: true });
   }

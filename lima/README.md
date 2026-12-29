@@ -241,8 +241,9 @@ with the same VM name in different homes do not share a record. If you change
 `limaHome` inside one definition, the next record becomes the newest version
 under the same name. `host` and `instance` records name their home, so read it
 before you compare two versions. `truncated` is true when a record leaves
-something out: more than 50 fields in a `plan` or a `verification`, or in an
-`instance` a shortened text or problems that are given only as a number.
+something out. A `plan` and a `verification` keep up to 50 fields that differ
+and up to 50 that are not checked. An `instance` can have a shortened text, or
+problems that are given only as a number.
 
 `destroy` is its own method with its own arguments: the exact name typed back, a
 preservation decision, a fresh inspection, and a stopped instance. It is never a

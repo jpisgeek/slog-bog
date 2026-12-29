@@ -1737,7 +1737,7 @@ export const model = {
   }, {
     toVersion: "2026.12.28.1",
     description:
-      "Read real Lima output and correct the port rule; global arguments are unchanged. A VM made by an older version is unmanaged: its marker does not prove which VM it belongs to. Look at it, then stop and delete it with limactl; see Caveats in the README",
+      "Read real Lima output and correct the port rule; global arguments are unchanged. A VM made by an older version is unmanaged: its marker does not prove which VM it belongs to. Read Caveats in the README before you do anything with it: only if it is the right VM and you need nothing from its disk, stop and delete it with limactl",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   // Swamp keeps the records of each definition apart, so two definitions with
