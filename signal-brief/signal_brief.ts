@@ -586,7 +586,7 @@ export const model = {
       description:
         "Record what was really sent, after the message went out. Use an empty list when the brief had no items",
       arguments: z.object({
-        ids: z.array(ItemId).max(50).describe(
+        ids: z.array(ItemId.describe("ID of a candidate")).max(50).describe(
           "IDs of items of the current brief",
         ),
       }),
