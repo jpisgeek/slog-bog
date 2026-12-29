@@ -21,6 +21,9 @@
 //     ...
 //   caveats:   optional markdown
 //   install:   optional install Markdown (defaults to fenced registry pull)
+//   firstUse:  optional markdown, the steps to a first result. The template puts
+//              repo init, the pull and the exact-version line before it, so
+//              write only what comes after them
 //   publicationNote: optional distribution-specific security footer
 //   security:  markdown — transport, what is sensitive, what is written
 //   pages:     optional, default off. true: README.md is an index (install,
@@ -500,6 +503,7 @@ for (const name of names) {
     publicationNote: vars.publicationNote === undefined
       ? "for the release gates every version passes before it reaches the registry."
       : String(vars.publicationNote).trim(),
+    firstUse: vars.firstUse ? String(vars.firstUse).trim() : "",
     purpose: String(vars.purpose).trim(),
     version: manifest.version ?? "",
     repository,

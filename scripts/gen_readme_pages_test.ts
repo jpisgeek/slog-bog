@@ -138,3 +138,22 @@ Deno.test("pages: a page missing from additionalFiles is an error", async () => 
   assert(w.code !== 0);
   assertStringIncludes(w.text, "additionalFiles must list README-part.md");
 });
+
+Deno.test("firstUse: a section with the exact version, only when it is set", async () => {
+  const dir = await fixture(["README.md", "README-fx.md", "README-part.md"]);
+  const vars = join(dir, "fx/readme.vars.yaml");
+  const readme = join(dir, "fx/README.md");
+  const base = await Deno.readTextFile(vars);
+  for (const text of [base, base.replace("pages: true\n", "")]) {
+    await Deno.writeTextFile(vars, text);
+    assertEquals((await gen(dir, ["fx"])).code, 0);
+    assert(!(await Deno.readTextFile(readme)).includes("## First use"));
+    await Deno.writeTextFile(vars, text + "firstUse: Do this first.\n");
+    assertEquals((await gen(dir, ["fx"])).code, 0);
+    const out = await Deno.readTextFile(readme);
+    assertStringIncludes(out, "`swamp extension pull @me/fx@2026.12.26.1`");
+    assertStringIncludes(out, "Do this first.");
+    assert(out.indexOf("## Install") < out.indexOf("## First use"));
+    assert(out.indexOf("## First use") < out.indexOf("## Example"));
+  }
+});

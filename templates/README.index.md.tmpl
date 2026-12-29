@@ -9,6 +9,22 @@
 
 {{install}}
 
+{{#firstUse}}
+## First use
+
+Start in a new, empty folder:
+
+```sh
+swamp repo init
+swamp extension pull {{package}}
+```
+
+This installs the newest version. For an exact version, add it to the name:
+`swamp extension pull {{package}}@{{version}}`.
+
+{{firstUse}}
+{{/firstUse}}
+
 ## Types
 
 One page for each type: its arguments, methods and the data it writes.
