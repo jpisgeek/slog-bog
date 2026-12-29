@@ -3125,6 +3125,9 @@ Deno.test("a link without a page of its own does not take over a key", async () 
     if (path === "/moved") {
       return r.writeHead(302, { location: `/real?${query}` }).end();
     }
+    if (path === "/empty") {
+      return r.writeHead(302, { location: "/real?" }).end();
+    }
     r.end(rss(rssItem("One", "#one"), rssItem("Two", "?p=2")));
   }, async (base, net) => {
     const links = async (address: string) => {
@@ -3137,6 +3140,8 @@ Deno.test("a link without a page of its own does not take over a key", async () 
     };
     const two = `${base}/real?p=2`;
     assertEquals(await links("/feed"), [`${base}/real#one`, two]);
+    assertEquals(await links("/empty"), [`${base}/real#one`, two]);
+    assertEquals(await links("/real?ref=x"), [`${base}/real#one`, two]);
     // The query of the settings is public, also after a redirect.
     const week = `${base}/real?edition=weekly#one`;
     assertEquals(await links("/real?edition=weekly"), [week, two]);

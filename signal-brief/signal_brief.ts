@@ -266,7 +266,8 @@ async function collectOne(
     // A link such as "#one" takes over the query of the feed. One that came with
     // a redirect can hold a key, so only the query in the settings is used.
     const from = new URL(answer.finalUrl);
-    if (from.search !== new URL(feed.url).search) from.search = "";
+    const { search } = new URL(feed.url);
+    from.search = from.search === search ? search : "";
     const heads: Head[] = [];
     let repeated = 0;
     const parsed = parseFeed(
