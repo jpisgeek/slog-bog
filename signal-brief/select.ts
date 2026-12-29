@@ -13,7 +13,9 @@ const Id = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 export const FeedSettings = z.object({
   id: Id.describe("Short name, used in the stored data"),
   name: z.string().min(1).max(60).describe("Name to show in the brief"),
-  url: z.url({ protocol: /^https?$/ }).max(500).describe("RSS or Atom address"),
+  url: z.url({ protocol: /^https?$/ }).max(500).describe(
+    "RSS or Atom address. Use https: with http, somebody on the way can read or change the feed",
+  ),
   kind: z.enum(["articles", "releases", "links"]).default("articles").describe(
     "articles: a site's own posts. releases: versions of one project, best a feed with a tag in each link, as on GitHub. links: a collection of other sites' pages, such as Hacker News",
   ),
@@ -121,8 +123,14 @@ export const FeedRecord = z.object({
   lastModified: z.string().nullable(),
   entries: z.array(StoredEntry),
   history: z.array(Known).describe("First dates of the entries seen lately"),
-  truncated: z.boolean().describe("The feed had more entries than are kept"),
+  historyTruncated: z.boolean().describe("Older first dates were forgotten"),
+  truncated: z.boolean().describe(
+    "The feed had more entries, or an entry more categories, than are kept",
+  ),
   skipped: z.number().int().describe("Entries without a usable link"),
+  repeated: z.number().int().describe(
+    "Entries with the page or version of a newer one in the feed",
+  ),
 });
 /** What is stored for one feed. */
 export type FeedRecordType = z.infer<typeof FeedRecord>;
@@ -165,11 +173,19 @@ export type CandidateType = z.infer<typeof Candidate>;
 /** The ID of an item. A const of its own, so that Swamp can read it for the listing. */
 export const ItemId = z.string().regex(/^[0-9a-f]{12}$/);
 
+/** True if something is left to read when the text is cleaned. */
+export function hasText(text: string): boolean {
+  return cleanText(text, 80) !== "";
+}
+
 /** The fixed format for one score, the same for every scorer. */
 export const Score = z.strictObject({
   id: ItemId.describe("ID of a candidate"),
   score: Points,
-  reason: z.string().trim().min(1).max(500).describe(
+  reason: z.string().trim().min(1).max(500).refine(
+    hasText,
+    "no visible text",
+  ).describe(
     "Why it matters to the reader, in one sentence",
   ),
   action: z.enum(["test", "watch", "ignore"]).describe("What to do with it"),
@@ -434,6 +450,7 @@ export async function selectCandidates(
   now: Date,
 ): Promise<{
   items: CandidateType[];
+  truncated: boolean;
   dropped: z.infer<typeof Dropped>;
 }> {
   const dropped = {
@@ -580,7 +597,11 @@ export async function selectCandidates(
     a.id.localeCompare(b.id)
   );
   dropped.overLimit = Math.max(0, items.length - settings.maxCandidates);
-  return { items: fairShare(items, settings.maxCandidates), dropped };
+  return {
+    items: fairShare(items, settings.maxCandidates),
+    truncated: dropped.overLimit > 0,
+    dropped,
+  };
 }
 
 /**
@@ -643,7 +664,12 @@ export function writeBrief(
   scores: ScoreType[],
   marks: MarkType[],
   failedFeeds: number,
-): { markdown: string; items: BriefItemType[]; omitted: number } {
+): {
+  markdown: string;
+  items: BriefItemType[];
+  truncated: boolean;
+  omitted: number;
+} {
   const byId = new Map(scores.map((s) => [s.id, s]));
   const ranked = candidates.flatMap((item) => {
     const score = byId.get(item.id);
@@ -701,9 +727,11 @@ export function writeBrief(
         ? ` ${failedFeeds} of ${settings.feeds.length} feeds did not answer.`
         : "");
   }
+  const omitted = ranked.length - count;
   return {
     markdown,
-    omitted: picked.length - count,
+    truncated: omitted > 0,
+    omitted,
     items: picked.slice(0, count).map(({ item, score, rank }) => ({
       id: item.id,
       title: item.title,

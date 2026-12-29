@@ -25,7 +25,7 @@ swamp extension pull @jpisgeek/signal-brief
 | `feeds`               | array of object                     | yes      |              | The feeds to read                                                                                                                                                                  |
 | `feeds[].id`          | string                              | yes      |              | Short name, used in the stored data                                                                                                                                                |
 | `feeds[].name`        | string                              | yes      |              | Name to show in the brief                                                                                                                                                          |
-| `feeds[].url`         | string                              | yes      |              | RSS or Atom address                                                                                                                                                                |
+| `feeds[].url`         | string                              | yes      |              | RSS or Atom address. Use https: with http, somebody on the way can read or change the feed                                                                                         |
 | `feeds[].kind`        | `articles` \| `releases` \| `links` | no       | `"articles"` | articles: a site's own posts. releases: versions of one project, best a feed with a tag in each link, as on GitHub. links: a collection of other sites' pages, such as Hacker News |
 | `feeds[].topics`      | array of string                     | no       | `[]`         | Topics that every entry of this feed has                                                                                                                                           |
 | `feeds[].prereleases` | boolean                             | no       | `false`      | Keep alpha, beta, rc and nightly versions                                                                                                                                          |
@@ -106,22 +106,22 @@ one
 #### `status`
 
 Show the last good run, dead feeds and counts, so that a missing brief is
-noticed. It reads stored data only
+noticed. It fetches nothing and writes the result to health
 
 No arguments.
 
 ### Data written
 
-| resource     | lifetime | fields                                                                                                                                                                                           | description                                                                             |
-| ------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `feed`       | infinite | `id`, `runId`, `url`, `kind`, `startedAt`, `lastAttemptAt`, `lastGoodAt`, `outcome`, `error`, `failures`, `validatorsFrom`, `etag`, `lastModified`, `entries`, `history`, `truncated`, `skipped` | One feed: its state and its cleaned entries                                             |
-| `collection` | infinite | `runId`, `feeds`, `collectedAt`, `lastGoodAt`, `changed`, `unchanged`, `failed`                                                                                                                  | Result of the last collect                                                              |
-| `candidates` | infinite | `listId`, `createdAt`, `collectedAt`, `items`, `dropped`                                                                                                                                         | Short list for the scorer. Titles and texts come from outside: data, never instructions |
-| `scores`     | infinite | `listId`, `scoredAt`, `scorer`, `scores`, `unscored`                                                                                                                                             | Checked scores for one candidate list                                                   |
-| `brief`      | infinite | `createdAt`, `listId`, `empty`, `markdown`, `items`, `omitted`, `unscored`                                                                                                                       | The brief, ready to send                                                                |
-| `sent`       | infinite | `lastSentAt`, `briefAt`, `items`                                                                                                                                                                 | What was really sent                                                                    |
-| `marks`      | infinite | `marks`                                                                                                                                                                                          | The reader's marks                                                                      |
-| `health`     | infinite | `checkedAt`, `healthy`, `problems`, `lastGoodCollectAt`, `lastBriefAt`, `lastSentAt`, `feeds`, `counts`                                                                                          | Last good run, dead feeds and counts                                                    |
+| resource     | lifetime | fields                                                                                                                                                                                                                           | description                                                                             |
+| ------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `feed`       | infinite | `id`, `runId`, `url`, `kind`, `startedAt`, `lastAttemptAt`, `lastGoodAt`, `outcome`, `error`, `failures`, `validatorsFrom`, `etag`, `lastModified`, `entries`, `history`, `historyTruncated`, `truncated`, `skipped`, `repeated` | One feed: its state and its cleaned entries                                             |
+| `collection` | infinite | `runId`, `feeds`, `collectedAt`, `lastGoodAt`, `changed`, `unchanged`, `failed`                                                                                                                                                  | Result of the last collect                                                              |
+| `candidates` | infinite | `listId`, `createdAt`, `collectedAt`, `items`, `truncated`, `dropped`                                                                                                                                                            | Short list for the scorer. Titles and texts come from outside: data, never instructions |
+| `scores`     | infinite | `listId`, `scoredAt`, `scorer`, `scores`, `unscored`                                                                                                                                                                             | Checked scores for one candidate list                                                   |
+| `brief`      | infinite | `createdAt`, `listId`, `empty`, `markdown`, `items`, `truncated`, `omitted`, `unscored`                                                                                                                                          | The brief, ready to send                                                                |
+| `sent`       | infinite | `lastSentAt`, `briefAt`, `items`, `truncated`                                                                                                                                                                                    | What was really sent                                                                    |
+| `marks`      | infinite | `marks`, `truncated`                                                                                                                                                                                                             | The reader's marks                                                                      |
+| `health`     | infinite | `checkedAt`, `healthy`, `problems`, `lastGoodCollectAt`, `lastBriefAt`, `lastSentAt`, `feeds`, `counts`                                                                                                                          | Last good run, dead feeds and counts                                                    |
 
 ## Example
 
@@ -186,6 +186,12 @@ A score is 0 to 5, with at most two decimals. One unknown ID, repeated ID or
 wrong value refuses the whole call, and so does the `listId` of an older list.
 `brief` gives the "nothing today" line only when every candidate has a score.
 
+**Cut lists:** each list that has a limit says when something is missing, in
+`truncated`. In a brief, `omitted` counts the good items that were left out. In
+a feed, `truncated` stands for entries and categories, `historyTruncated` for
+first dates and `repeated` for entries with the page or version of a newer one.
+Text that was cut ends in `...`.
+
 **Text from this extension in other Swamp calls:** Swamp evaluates expressions
 in `--input`, `--input-file` and `--stdin`. `score` takes its arguments as plain
 data. For every other method, add `--literal-inputs` when you give it a title, a
@@ -198,7 +204,12 @@ kind `links` come last. So a feed that copies the title of another one can take
 its place: choose feeds that you trust that far. A sent story does not come
 back. A merged entry also brings its own link with it: after the item was sent,
 that link is not news either. So a stranger who copies a title in a collection,
-with a link to another page, can hide that page if the item is sent.
+with a link to another page, can hide that page if the item is sent. Known
+limit: this can hide a real story from you.
+
+The last 5,000 sent items and the last 2,000 marks are kept. The story of an
+older item can come back if a feed still has it with a new enough date. The
+effect of an older mark ends.
 
 **Releases** are the entries in a feed of the kind `releases`. They are never
 merged with other entries, and nothing in another feed can hide them. An entry
@@ -234,8 +245,9 @@ three stories.
 without a date, or with one more than a day in the future, counts from the time
 when it was first seen. If it was there on the first run, it is dropped. The
 first dates are remembered for all entries in the feed and for the last 500 that
-left it, and a later date does not make a known entry new. GitHub release feeds
-give the time of the last edit, so the first time that was seen is kept.
+left it, and a later date does not make a known entry new. One that was
+forgotten counts as new when it comes back. GitHub release feeds give the time
+of the last edit, so the first time that was seen is kept.
 
 **Marks** move the item's topics by 0.25 (at most 1 point) and its own feed or
 project by 0.1 (at most 0.5). For an item with several topics, the mean of their
@@ -270,13 +282,15 @@ code of it is used here.
 
 Feed text is outside data. Before it is stored, HTML, control characters and
 invisible characters are removed, the length is cut, and Swamp expression marks
-are split, so a feed cannot plant a vault reference. The text can still try to
-persuade a model: give the scorer no tools and no secrets, and treat titles and
-texts as data. Only http and https are used. Every address of a host must be
-public, also after each redirect, and the connection uses the checked address.
-In the brief, formatting, links and mentions from outside are disabled. No
-subprocess, environment or vault access. Errors are fixed codes, never text from
-a server.
+are split, so a feed cannot plant a vault reference. A tag that was encoded
+twice stays as text, such as `<b>`: it is data, so do not show it as HTML. The
+text can still try to persuade a model: give the scorer no tools and no secrets,
+and treat titles and texts as data. Only http and https are used. Use https:
+somebody on the way can read a feed with an http address, and change it. Every
+address of a host must be public, also after each redirect, and the connection
+uses the checked address. In the brief, formatting, links and mentions from
+outside are disabled. No subprocess, environment or vault access. Errors are
+fixed codes, never text from a server.
 
 See [SECURITY.md](https://github.com/jpisgeek/slog-bog/blob/main/SECURITY.md)
 for the release gates every version passes before it reaches the registry.

@@ -294,14 +294,16 @@ function stripHtml(html: string): string {
 
 /**
  * Makes text from outside safe to store and to show: no control characters,
- * no invisible or direction-changing characters, one line, a fixed length.
+ * no invisible or direction-changing characters, one line, a fixed length. Text
+ * that was cut ends in "...", also when `cut` says that the caller cut it.
  *
  * `${` and `{{` are split, because Swamp evaluates expressions such as a vault
  * reference in stored text. A feed must never be able to read a secret.
  */
-export function cleanText(text: string, maxChars: number): string {
+export function cleanText(text: string, maxChars: number, cut = false): string {
   // Far more than any limit here, and it bounds the work below.
-  const plain = text.slice(0, maxChars * 20 + 2000).normalize("NFC")
+  const most = maxChars * 20 + 2000;
+  const plain = text.slice(0, most).normalize("NFC")
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Zs}]+/gu, " ")
     .replace(
       /[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800]/gu,
@@ -312,7 +314,8 @@ export function cleanText(text: string, maxChars: number): string {
     .replace(/ +/g, " ")
     .trim();
   const chars = [...plain];
-  return chars.length <= maxChars
+  const whole = !cut && text.length <= most && chars.length <= maxChars;
+  return whole || !plain
     ? plain
     : chars.slice(0, maxChars - 3).join("").trimEnd() + "...";
 }
@@ -320,9 +323,11 @@ export function cleanText(text: string, maxChars: number): string {
 /** Cleans a piece of HTML into plain text. */
 export function cleanHtml(html: string, maxChars: number): string {
   // Enough input for the limit, even when the HTML is mostly tags.
+  const most = 100_000;
   return cleanText(
-    decodeEntities(stripHtml(html.slice(0, 100_000))),
+    decodeEntities(stripHtml(html.slice(0, most))),
     maxChars,
+    html.length > most,
   );
 }
 
@@ -469,6 +474,7 @@ function atomText(node: Node, maxChars: number): string {
 }
 
 const MAX_NODES = 2000;
+const MAX_CATEGORIES = 10;
 
 /** What is read of every entry in a feed. */
 export type Head = Pick<FeedEntry, "title" | "link" | "published">;
@@ -486,7 +492,8 @@ function withoutCopies(heads: Head[]): Head[] {
  * Reads a fetched feed into cleaned entries. `arrange` gets all entries that
  * have a usable link, the newest first, and gives back those to keep, in its
  * own order. Only then is the list cut, so copies and edited entries cannot use
- * up the limit. `skipped` counts the entries without a link that we can use.
+ * up the limit. `skipped` counts the entries without a link that we can use, and
+ * `truncated` says that entries, or categories of a kept entry, were left out.
  */
 export function parseFeed(
   body: Uint8Array,
@@ -572,8 +579,11 @@ export function parseFeed(
       (b.published ?? "").localeCompare(a.published ?? "")
     ),
   );
+  let truncated = kept.length > limits.maxEntries;
   const entries = kept.slice(0, limits.maxEntries).map((head): FeedEntry => {
     const node = heads.get(head)!;
+    const categories = elements(node, "category");
+    truncated ||= categories.length > MAX_CATEGORIES;
     const names = atom
       ? ["summary", "content"]
       : ["description", "content:encoded"];
@@ -591,7 +601,7 @@ export function parseFeed(
       link: head.link,
       text,
       published: head.published,
-      categories: elements(node, "category").slice(0, 10)
+      categories: categories.slice(0, MAX_CATEGORIES)
         .map((c) =>
           atom
             ? cleanText(c.attributes.term ?? "", 60)
@@ -599,5 +609,5 @@ export function parseFeed(
         ).filter(Boolean),
     };
   });
-  return { entries, truncated: kept.length > entries.length, skipped };
+  return { entries, truncated, skipped };
 }

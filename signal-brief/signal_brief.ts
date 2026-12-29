@@ -27,6 +27,7 @@ import {
   entryKey,
   FeedRecord,
   type FeedRecordType,
+  hasText,
   isRecordOf,
   ItemId,
   Mark,
@@ -69,6 +70,9 @@ const Candidates = z.object({
   createdAt: Time,
   collectedAt: Time,
   items: z.array(Candidate),
+  truncated: z.boolean().describe(
+    "There were more than maxCandidates. dropped.overLimit has the number",
+  ),
   dropped: Dropped,
 });
 type CandidatesType = z.infer<typeof Candidates>;
@@ -88,7 +92,10 @@ const Brief = z.object({
   empty: z.boolean(),
   markdown: z.string().describe("One Discord message, at most 2000 characters"),
   items: z.array(BriefItem),
-  omitted: z.number().int().describe("Good items that did not fit"),
+  truncated: z.boolean().describe("Good items were left out"),
+  omitted: z.number().int().describe(
+    "Good items that were left out: over maxItems, too long for one message, or a second version of a project",
+  ),
   unscored: z.number().int().describe("Candidates without a score"),
 });
 type BriefType = z.infer<typeof Brief>;
@@ -97,10 +104,16 @@ const Sent = z.object({
   lastSentAt: Time.describe("Last brief that went out, empty ones included"),
   briefAt: Time.nullable().describe("createdAt of that brief"),
   items: z.array(SentItem),
+  truncated: z.boolean().describe(
+    "The oldest items were forgotten, so their stories can come back",
+  ),
 });
 type SentType = z.infer<typeof Sent>;
 
-const Marks = z.object({ marks: z.array(Mark) });
+const Marks = z.object({
+  marks: z.array(Mark),
+  truncated: z.boolean().describe("The oldest marks were forgotten"),
+});
 type MarksType = z.infer<typeof Marks>;
 
 const Health = z.object({
@@ -206,8 +219,10 @@ async function collectOne(
     lastModified: before?.lastModified ?? null,
     entries: before?.entries ?? [],
     history: before?.history ?? [],
+    historyTruncated: before?.historyTruncated ?? false,
     truncated: before?.truncated ?? false,
     skipped: before?.skipped ?? 0,
+    repeated: before?.repeated ?? 0,
   };
   try {
     const answer: FetchResult = await fetchFeed(feed.url, {
@@ -248,6 +263,7 @@ async function collectOne(
       return own.sort((a, b) => ages.get(b)!.localeCompare(ages.get(a)!));
     };
     const heads: Head[] = [];
+    let repeated = 0;
     const parsed = parseFeed(
       answer.body,
       answer.contentType,
@@ -256,6 +272,7 @@ async function collectOne(
       now,
       (all) => {
         for (const head of arrange(all)) heads.push(head);
+        repeated = all.length - heads.length;
         return heads;
       },
     );
@@ -263,9 +280,10 @@ async function collectOne(
       const { published, firstSeen } = seen.get(keyOf(entry))!;
       return { ...entry, published, firstSeen };
     });
+    const gone = base.history.filter((k) => !seen.has(k.key));
     const history = [
       ...heads.map((head) => seen.get(keyOf(head))!),
-      ...base.history.filter((k) => !seen.has(k.key)).slice(0, MAX_GONE),
+      ...gone.slice(0, MAX_GONE),
     ];
     // A stored address must not hold a Swamp expression. Without the address
     // the ETag is of no use.
@@ -281,8 +299,10 @@ async function collectOne(
       lastModified: from && answer.lastModified,
       entries,
       history,
+      historyTruncated: base.historyTruncated || gone.length > MAX_GONE,
       truncated: parsed.truncated,
       skipped: parsed.skipped,
+      repeated,
     };
   } catch (error) {
     if (!(error instanceof FetchError || error instanceof ParseError)) {
@@ -487,9 +507,10 @@ export const model = {
         "Take the scores for the current candidates. Scores for another list are refused. One bad or unknown entry refuses the whole call. A second call for the same list adds to the first",
       arguments: z.object({
         listId: z.uuid().describe("listId of the candidates that were scored"),
-        scorer: z.string().min(1).max(80).meta({ data: true }).describe(
-          "Name of the model or router that made the scores",
-        ),
+        scorer: z.string().min(1).max(80).refine(hasText, "no visible text")
+          .meta({ data: true }).describe(
+            "Name of the model or router that made the scores",
+          ),
         scores: z.array(Score).min(1).max(200).meta({ data: true }).describe(
           "One entry for each candidate",
         ),
@@ -521,7 +542,7 @@ export const model = {
         for (const score of args.scores) {
           merged.set(score.id, {
             ...score,
-            reason: cleanText(score.reason, 300) || "(no reason)",
+            reason: cleanText(score.reason, 300),
           });
         }
         const result: ScoresType = {
@@ -639,6 +660,7 @@ export const model = {
           lastSentAt: news ? now : before?.lastSentAt ?? now,
           briefAt: news ? briefAt : before?.briefAt ?? null,
           items: [...items.values()].slice(-MAX_SENT),
+          truncated: before?.truncated || items.size > MAX_SENT,
         });
         return { dataHandles: [handle] };
       },
@@ -658,7 +680,7 @@ export const model = {
       ) => {
         const sent = await load(context, "sent", Sent);
         const before = await load(context, "marks", Marks);
-        // A mark can be older than the list of sent items goes back.
+        // The item can be forgotten already, and its mark not.
         const item = sent?.items.find((i) => i.id === args.id) ??
           before?.marks.find((m) => m.id === args.id);
         if (!item) throw new Error(`No sent item has the ID ${args.id}`);
@@ -674,13 +696,14 @@ export const model = {
         }
         const handle = await context.writeResource("marks", "marks", {
           marks: marks.slice(-MAX_MARKS),
+          truncated: before?.truncated || marks.length > MAX_MARKS,
         });
         return { dataHandles: [handle] };
       },
     },
     status: {
       description:
-        "Show the last good run, dead feeds and counts, so that a missing brief is noticed. It reads stored data only",
+        "Show the last good run, dead feeds and counts, so that a missing brief is noticed. It fetches nothing and writes the result to health",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, context: Context) => {
         const settings = context.globalArgs;

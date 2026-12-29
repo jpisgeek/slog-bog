@@ -63,6 +63,12 @@ caveats: |
   the `listId` of an older list. `brief` gives the "nothing today" line only when
   every candidate has a score.
 
+  **Cut lists:** each list that has a limit says when something is missing, in
+  `truncated`. In a brief, `omitted` counts the good items that were left out. In
+  a feed, `truncated` stands for entries and categories, `historyTruncated` for
+  first dates and `repeated` for entries with the page or version of a newer one.
+  Text that was cut ends in `...`.
+
   **Text from this extension in other Swamp calls:** Swamp evaluates expressions
   in `--input`, `--input-file` and `--stdin`. `score` takes its arguments as
   plain data. For every other method, add `--literal-inputs` when you give it a
@@ -76,7 +82,11 @@ caveats: |
   back. A merged entry also brings its own link with it: after the item was sent,
   that link is not news either. So a stranger who copies a title in a
   collection, with a link to another page, can hide that page if the item is
-  sent.
+  sent. Known limit: this can hide a real story from you.
+
+  The last 5,000 sent items and the last 2,000 marks are kept. The story of an
+  older item can come back if a feed still has it with a new enough date. The
+  effect of an older mark ends.
 
   **Releases** are the entries in a feed of the kind `releases`. They are never
   merged with other entries, and nothing in another feed can hide them. An entry
@@ -113,7 +123,8 @@ caveats: |
   time when it was first seen. If it was there on the first run, it is dropped.
   The first dates are remembered for all entries in the feed and for the last 500
   that left it, and a later
-  date does not make a known entry new.
+  date does not make a known entry new. One that was forgotten counts as new when it
+  comes back.
   GitHub release feeds give the time of the last edit, so the first time that
   was seen is kept.
 
@@ -148,9 +159,12 @@ caveats: |
 security: >-
   Feed text is outside data. Before it is stored, HTML, control characters and
   invisible characters are removed, the length is cut, and Swamp expression
-  marks are split, so a feed cannot plant a vault reference. The text can still
+  marks are split, so a feed cannot plant a vault reference. A tag
+  that was encoded twice stays as text, such as `<b>`: it is data, so do not show
+  it as HTML. The text can still
   try to persuade a model: give the scorer no tools and no secrets, and treat
-  titles and texts as data. Only http and https are used. Every address of a
+  titles and texts as data. Only http and https are used. Use https: somebody on the way can read a feed
+  with an http address, and change it. Every address of a
   host must be public, also after each redirect, and the connection uses the
   checked address. In the brief, formatting, links and mentions from outside are
   disabled. No subprocess, environment or vault access. Errors are fixed codes,

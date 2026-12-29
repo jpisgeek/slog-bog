@@ -20,6 +20,7 @@ export type FetchErrorCode =
   | "private_address"
   | "dns_failed"
   | "timeout"
+  | "cancelled"
   | "too_large"
   | "too_many_redirects"
   | "bad_redirect"
@@ -198,6 +199,11 @@ async function checkedAddresses(url: URL, net: NetDeps): Promise<string[]> {
   return addresses;
 }
 
+/** Why a fetch was stopped: by the caller, or by its time limit. */
+function stopped(options: FetchOptions): FetchError {
+  return new FetchError(options.signal?.aborted ? "cancelled" : "timeout");
+}
+
 type Hop = { redirect: string } | FetchResult;
 
 function requestOnce(
@@ -241,7 +247,7 @@ function requestOnce(
     });
     // First of all, so that no error of the request is without a listener.
     request.on("error", () => fail(new FetchError("connection_failed")));
-    const stop = () => fail(new FetchError("timeout"));
+    const stop = () => fail(stopped(options));
     const fail = (error: FetchError) => {
       signal.removeEventListener("abort", stop);
       reject(error);
@@ -318,7 +324,7 @@ export async function fetchFeed(
     : timer.signal;
   // DNS has no cancel, so the time limit also races the whole chain.
   const expired = new Promise<never>((_, reject) => {
-    const stop = () => reject(new FetchError("timeout"));
+    const stop = () => reject(stopped(options));
     if (signal.aborted) stop();
     else signal.addEventListener("abort", stop, { once: true });
   });
@@ -328,7 +334,7 @@ export async function fetchFeed(
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const addresses = await checkedAddresses(url, net);
       // DNS can answer after the time limit. Then no request starts.
-      if (signal.aborted) throw new FetchError("timeout");
+      if (signal.aborted) throw stopped(options);
       // An ETag means something only to the address that gave it. Another
       // server in the chain could know the same one for other content.
       const own = options.validatorsFrom === url.href;

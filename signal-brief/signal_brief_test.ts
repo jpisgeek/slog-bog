@@ -1702,13 +1702,23 @@ Deno.test("the lists that are remembered have a limit", async () => {
   assertEquals(item.text.length, 400);
   // All that are in the feed, and the last 500 that left it.
   assertEquals(read("feed-links").history.length, 600);
+  assertFalse(read("feed-links").historyTruncated);
   await collectFrom(context, {
     b: rss(rssItem("New", "https://x.example/new")),
     l: rss(rssItem("One", "https://y.example/one", ago(200).toUTCString())),
   });
   assertEquals(read("feed-links").history.length, 501);
+  assert(read("feed-links").historyTruncated);
+  await collectFrom(context, {
+    l: rss(rssItem("One", "https://y.example/one", ago(200).toUTCString())),
+  });
+  assert(read("feed-links").historyTruncated);
+  // What was forgotten stays forgotten, also when nothing more goes.
+  await collectFrom(context, { l: 503 });
+  assert(read("feed-links").historyTruncated);
   await send(context, read, [item.id]);
   const [one] = read("sent").items;
+  assertFalse(read("sent").truncated);
   const copies = <T extends object>(from: T, count: number) =>
     Array.from({ length: count }, (_, i) => ({
       ...from,
@@ -1717,13 +1727,20 @@ Deno.test("the lists that are remembered have a limit", async () => {
   store.set("sent", { ...read("sent"), items: copies(one, 5000) });
   await model.methods.sent.execute({ ids: [item.id] }, context);
   assertEquals(read("sent").items.length, 5000);
+  assert(read("sent").truncated);
+  await model.methods.sent.execute({ ids: [item.id] }, context);
+  assert(read("sent").truncated);
   assertEquals(read("sent").items.at(-1).id, item.id);
   await model.methods.mark.execute({ id: item.id, value: "useful" }, context);
+  assertFalse(read("marks").truncated);
   const [mark] = read("marks").marks;
-  store.set("marks", { marks: copies(mark, 2000) });
+  store.set("marks", { marks: copies(mark, 2000), truncated: false });
   await model.methods.mark.execute({ id: item.id, value: "noise" }, context);
   assertEquals(read("marks").marks.length, 2000);
   assertEquals(read("marks").marks.at(-1).value, "noise");
+  assert(read("marks").truncated);
+  await model.methods.mark.execute({ id: item.id, value: "clear" }, context);
+  assert(read("marks").truncated);
 });
 
 Deno.test("an item exactly on the limit gets into the brief", async () => {
@@ -1744,6 +1761,7 @@ Deno.test("an item exactly on the limit gets into the brief", async () => {
       ...["1", "2", "3", "4"].map((id) => noise(id, ["topic:ssh"])),
       noise("5", ["feed:blog"]),
     ],
+    truncated: false,
   });
   await model.methods.score.execute({
     listId: read("candidates").listId,
@@ -2428,6 +2446,7 @@ Deno.test("one busy feed does not push out the others", async () => {
   assertEquals(items.length, 10);
   assertEquals(items.filter((i) => i.source === "Links").length, 2);
   assertEquals(read("candidates").dropped.overLimit, 42);
+  assert(read("candidates").truncated);
 });
 
 Deno.test("of two feeds with equal numbers, the lowest item goes", async () => {
@@ -2795,9 +2814,11 @@ Deno.test("the brief fits one message and hostile text stays plain", async () =>
     ),
   }, context);
   await run("brief", context);
-  const { markdown, items, omitted } = read("brief");
+  const { markdown, items, omitted, truncated } = read("brief");
   assert(markdown.length <= MAX_MESSAGE, `${markdown.length}`);
-  assertEquals(items.length + omitted, 5);
+  // Nine are good. What maxItems cuts counts too.
+  assertEquals(items.length + omitted, 9);
+  assert(truncated);
   assertEquals(markdown.split("\n").length, items.length * 2);
   assertFalse(/@(?!\u200b)/.test(markdown));
   assertFalse(markdown.includes("https://evil"));
@@ -3022,4 +3043,85 @@ Deno.test("settings are checked", () => {
     Settings.safeParse({ feeds: [{ ...feed, url: "file:///x" }] }).success,
   );
   assertFalse(Settings.safeParse({ feeds: [] }).success);
+});
+
+Deno.test("each list says if something was cut", async () => {
+  const { context, read } = memory(SETTINGS);
+  const page = "https://x.example/1";
+  const [item] = await listOf(context, read, {
+    b: rss(rssItem("New", page), rssItem("The same page again", page)),
+  });
+  const feed = read("feed-blog");
+  assertEquals([feed.entries.length, feed.repeated], [1, 1]);
+  assertFalse(feed.truncated);
+  assertFalse(read("candidates").truncated);
+  await send(context, read, [item.id]);
+  assertEquals([read("brief").truncated, read("brief").omitted], [false, 0]);
+  const entry = (count: number) =>
+    parse(rss(
+      rssItem("New", page).replace(
+        "</item>",
+        "<category>c</category>".repeat(count) + "</item>",
+      ),
+    ));
+  assertFalse(entry(10).truncated);
+  const many = entry(11);
+  assertEquals([many.entries[0].categories.length, many.truncated], [10, true]);
+});
+
+Deno.test("a second version of a project counts as left out", async () => {
+  const { context, read } = memory(SETTINGS);
+  const list = await listOf(context, read, {
+    t: atom(
+      release("example/tool", "v2.0.0"),
+      release("example/tool", "v1.0.0"),
+    ),
+  });
+  assertEquals(list.length, 2);
+  await model.methods.score.execute({
+    listId: read("candidates").listId,
+    scorer: "m",
+    scores: list.map((i: { id: string }) => score(i.id, 5)),
+  }, context);
+  await run("brief", context);
+  const { items, omitted, truncated } = read("brief");
+  assertEquals([items.length, omitted, truncated], [1, 1, true]);
+});
+
+Deno.test("text that was cut says so, also when little is left", () => {
+  assertEquals(cleanText("a" + " ".repeat(9000) + "b", 10), "a...");
+  assertEquals(cleanHtml(`Fix ${"<b>".repeat(40_000)} more`, 99), "Fix...");
+  assertEquals(cleanHtml(`Fix ${"<b>".repeat(30_000)} more`, 99), "Fix more");
+  assertEquals(cleanText("\u200b".repeat(9000), 10), "");
+});
+
+Deno.test("a reason or a scorer without visible text is refused", () => {
+  const id = "0123456789ab";
+  const { shape } = model.methods.score.arguments;
+  for (const text of ["\u200b", "\u200b\u2060 \u00ad", "\u2800"]) {
+    assertFalse(Score.safeParse(score(id, 4, { reason: text })).success);
+    assertFalse(shape.scorer.safeParse(text).success);
+  }
+  assert(Score.safeParse(score(id, 4, { reason: "\u200bNew" })).success);
+  assert(shape.scorer.safeParse("model").success);
+});
+
+Deno.test("a cancelled fetch is no timeout", async () => {
+  // Cancelled before the DNS answer, after it, and while the server is slow.
+  for (const [dns, stopAfter] of [[9000, 30], [60, 30], [0, 100]]) {
+    await withServer(() => {}, async (base, net) => {
+      const stop = new AbortController();
+      const timers = [setTimeout(() => stop.abort(), stopAfter)];
+      const slow: NetDeps = {
+        ...net,
+        resolve: (host) =>
+          new Promise((done) => {
+            timers.push(setTimeout(() => done(net.resolve(host)), dns));
+          }),
+      };
+      const options = { ...OPTIONS, signal: stop.signal };
+      assertEquals(await code(fetchFeed(base, options, slow)), "cancelled");
+      timers.forEach(clearTimeout);
+    });
+  }
 });
