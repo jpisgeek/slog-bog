@@ -8,6 +8,7 @@
  *
  * @module
  */
+import { createHash } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import { lookup as dnsLookup } from "node:dns/promises";
@@ -54,7 +55,7 @@ export interface FetchOptions {
   timeoutMs: number;
   /** Size limit for the body. */
   maxBytes: number;
-  /** The address that gave the ETag and the date. Only it gets them back. */
+  /** Hash of the address that gave the ETag and the date. Only it gets them back. */
   validatorsFrom?: string | null;
   /** ETag of the last good answer. */
   etag?: string | null;
@@ -152,6 +153,25 @@ export function parseWebUrl(value: string, base?: string): URL | null {
   // Encoding can make an address nine times longer.
   if (url.href.length > 2000) return null;
   return /^(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])$/.test(url.hostname) ? url : null;
+}
+
+const CREDENTIAL_NAME =
+  /(?:token|key|auth|authorization|secret|password|passwd|pass|pwd|credential|signature|sig|jwt)s?$/i;
+
+/** True for a user name, a password or a query name such as "token" or "api_key". */
+export function hasCredential(address: string): boolean {
+  if (!URL.canParse(address)) return false;
+  const { username, password, searchParams } = new URL(address);
+  return Boolean(username || password) ||
+    [...searchParams.keys()].some((name) => CREDENTIAL_NAME.test(name));
+}
+
+/**
+ * What is stored of an address that is only compared. The address itself could
+ * hold a key, also one that a server put in a redirect.
+ */
+export function addressHash(address: string): string {
+  return createHash("sha256").update(address).digest("hex");
 }
 
 /** Where a redirect goes, or null when it must not be followed. */
@@ -337,7 +357,7 @@ export async function fetchFeed(
       if (signal.aborted) throw stopped(options);
       // An ETag means something only to the address that gave it. Another
       // server in the chain could know the same one for other content.
-      const own = options.validatorsFrom === url.href;
+      const own = options.validatorsFrom === addressHash(url.href);
       const answer: Hop = await requestOnce(url, addresses, {
         ...options,
         etag: own ? options.etag : null,

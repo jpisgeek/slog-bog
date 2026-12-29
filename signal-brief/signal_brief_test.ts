@@ -10,8 +10,10 @@ import {
   assertThrows,
 } from "jsr:@std/assert@1";
 import {
+  addressHash,
   FetchError,
   fetchFeed,
+  hasCredential,
   isPublicAddress,
   type NetDeps,
   parseWebUrl,
@@ -1072,22 +1074,28 @@ async function collectFrom(
       ...f,
       url: f.url.replace(".example/", `.example:${port}/`),
     }));
-    // Stored records keep the plain address, as with a real server.
+    const hashes = settings.feeds.map((f, i) => [
+      addressHash(f.url),
+      addressHash(local[i].url),
+    ]);
+    // Stored records keep the hash of the plain address, as with a real server.
     const plain: Context = {
       ...context,
       globalArgs: { ...settings, feeds: local },
       readResource: async (name) => {
         const data = await context.readResource(name);
-        return data && typeof data.url === "string"
-          ? { ...data, url: data.url.replace(".example/", `.example:${port}/`) }
-          : data;
+        const at = hashes.findIndex(([plain]) => plain === data?.urlHash);
+        return at < 0 ? data : { ...data, urlHash: hashes[at][1] };
       },
       writeResource: (spec, name, data) =>
         context.writeResource(
           spec,
           name,
-          typeof data.url === "string"
-            ? { ...data, url: data.url.replace(`:${port}/`, "/") }
+          "urlHash" in data
+            ? {
+              ...data,
+              urlHash: hashes.find(([, local]) => local === data.urlHash)![0],
+            }
             : data,
         ),
     };
@@ -1293,6 +1301,7 @@ Deno.test("an ETag goes only to the address that gave it", async () => {
   let target = "/a";
   await withServer((q, r) => {
     const tag = q.headers["if-none-match"];
+    const path = q.url!.split("?")[0];
     seen.push(
       `${q.url} ${tag ?? "-"} ${q.headers["if-modified-since"] ?? "-"}`,
     );
@@ -1302,7 +1311,7 @@ Deno.test("an ETag goes only to the address that gave it", async () => {
       etag: '"1"',
       "last-modified": "Mon, 28 Dec 2026 10:00:00 GMT",
     });
-    r.end(rss(rssItem(`Story of ${q.url}`, `https://x.example${q.url}`)));
+    r.end(rss(rssItem(`Story of ${path}`, `https://x.example${path}`)));
   }, async (base, net) => {
     const { context, read } = memory({
       feeds: [{ id: "a", name: "A", url: `${base}/feed` }],
@@ -1325,14 +1334,21 @@ Deno.test("an ETag goes only to the address that gave it", async () => {
     // Nobody asked this address if something changed, so "no" is no answer.
     target = "/always";
     await assertRejects(() => collect(context, net), Error, "http_304");
-    // An address with an expression is not stored, and so neither is its ETag.
-    target = "/c?q=${{vault.get(a,b)}}";
+    // The address after a redirect can hold an expression or a key. Only its
+    // hash is stored, and that is enough for the ETag.
+    target = "/c?q=${{vault.get(a,b)}}&sig=hunter2";
     await collect(context, net);
-    assertEquals(
-      [read("feed-a").validatorsFrom, read("feed-a").etag],
-      [null, null],
+    const record = read("feed-a");
+    assertEquals([record.etag, record.urlHash], [
+      '"1"',
+      addressHash(`${base}/feed`),
+    ]);
+    assertFalse(
+      /\{\{|hunter2|127\.0\.0\.1|\/feed/.test(JSON.stringify(record)),
     );
-    assertFalse(JSON.stringify(read("feed-a")).includes("{{"));
+    await collect(context, net);
+    assertEquals(read("feed-a").outcome, "unchanged");
+    assertStringIncludes(seen.at(-1)!, ' "1" ');
   });
 });
 
@@ -3047,6 +3063,76 @@ Deno.test("settings are checked", () => {
     Settings.safeParse({ feeds: [{ ...feed, url: "file:///x" }] }).success,
   );
   assertFalse(Settings.safeParse({ feeds: [] }).success);
+});
+
+Deno.test("an address with a credential is refused, and not repeated", () => {
+  const base = "a.example/f";
+  const bad = [
+    `https://hunter2@${base}`,
+    `https://me:hunter2@${base}`,
+    `https://:hunter2@${base}`,
+    ...[
+      "token",
+      "feed_token",
+      "accessToken",
+      "key",
+      "api_key",
+      "APIKEY",
+      "auth",
+      "authorization",
+      "client-secret",
+      "password",
+      "passwd",
+      "pass",
+      "pwd",
+      "X-Amz-Credential",
+      "X-Amz-Signature",
+      "sig",
+      "jwt",
+      "to%6ben",
+      "keys",
+    ].map((name) => `https://${base}?page=1&${name}=hunter2`),
+  ];
+  for (const url of bad) {
+    const { error } = Settings.safeParse({
+      feeds: [{ id: "a", name: "A", url }],
+    });
+    assert(error, url);
+    assertStringIncludes(error.message, "only public feeds");
+    assertFalse(error.message.includes("hunter2"), url);
+    assertFalse(error.message.includes(base), url);
+  }
+  // Ordinary names that only begin like one, and a path, which nobody can judge.
+  for (
+    const rest of [
+      "?keyword=a&author=b&design=c&page=2",
+      "/token/x",
+      "#token=1",
+    ]
+  ) assertFalse(hasCredential(`https://${base}${rest}`), rest);
+  const broken = Settings.safeParse({
+    feeds: [{ id: "a", name: "A", url: "hunter2?token=1" }],
+  });
+  assertFalse(broken.error!.message.includes("hunter2"));
+});
+
+Deno.test("a link without a page of its own does not take over a key", async () => {
+  await withServer((q, r) => {
+    if (q.url === "/feed") {
+      return r.writeHead(302, { location: "/real?sig=hunter2" }).end();
+    }
+    r.end(rss(rssItem("One", "#one"), rssItem("Two", "?p=2")));
+  }, async (base, net) => {
+    const { context, read } = memory({
+      feeds: [{ id: "a", name: "A", url: `${base}/feed` }],
+    });
+    await collect(context, net);
+    assertEquals(
+      // deno-lint-ignore no-explicit-any
+      read("feed-a").entries.map((e: any) => e.link).sort(),
+      [`${base}/real#one`, `${base}/real?p=2`],
+    );
+  });
 });
 
 Deno.test("each list says if something was cut", async () => {

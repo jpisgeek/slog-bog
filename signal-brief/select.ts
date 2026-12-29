@@ -6,6 +6,7 @@
  */
 import { z } from "npm:zod@4";
 import { cleanText, firstText } from "./feed.ts";
+import { addressHash, hasCredential } from "./net.ts";
 
 const Id = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 
@@ -13,8 +14,11 @@ const Id = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 export const FeedSettings = z.object({
   id: Id.describe("Short name, used in the stored data"),
   name: z.string().min(1).max(60).describe("Name to show in the brief"),
-  url: z.url({ protocol: /^https?$/ }).max(500).describe(
-    "RSS or Atom address. Use https: with http, somebody on the way can read or change the feed",
+  url: z.url({ protocol: /^https?$/ }).max(500).refine(
+    (url) => !hasCredential(url),
+    "only public feeds: no user name, password, token or key in the address",
+  ).describe(
+    "RSS or Atom address of a public feed, without a password, token or key. Use https: with http, somebody on the way can read or change the feed",
   ),
   kind: z.enum(["articles", "releases", "links"]).default("articles").describe(
     "articles: a site's own posts. releases: versions of one project, best a feed with a tag in each link, as on GitHub. links: a collection of other sites' pages, such as Hacker News",
@@ -108,7 +112,7 @@ export const Known = z.object({
 export const FeedRecord = z.object({
   id: z.string(),
   runId: z.string().describe("The collect that wrote this record"),
-  url: z.string(),
+  urlHash: z.string().describe("SHA-256 of the address in the settings"),
   kind: FeedSettings.shape.kind.unwrap(),
   startedAt: Time.describe("First good answer from this address").nullable(),
   lastAttemptAt: Time,
@@ -116,8 +120,8 @@ export const FeedRecord = z.object({
   outcome: z.enum(["changed", "unchanged", "failed"]),
   error: z.string().nullable().describe("Fixed code of the last failure"),
   failures: z.number().int().describe("Failures in a row"),
-  validatorsFrom: z.string().nullable().describe(
-    "The address that gave etag and lastModified",
+  validatorsFromHash: z.string().nullable().describe(
+    "SHA-256 of the address that gave etag and lastModified",
   ),
   etag: z.string().nullable(),
   lastModified: z.string().nullable(),
@@ -230,7 +234,7 @@ export function isRecordOf(
   record: FeedRecordType | null | undefined,
   feed: SettingsType["feeds"][number],
 ): record is FeedRecordType {
-  return record?.url === feed.url && record.kind === feed.kind;
+  return record?.urlHash === addressHash(feed.url) && record.kind === feed.kind;
 }
 
 /** Name of a page for comparing: no scheme, no "www.", no final slash. */

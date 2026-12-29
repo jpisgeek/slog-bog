@@ -13,6 +13,7 @@
  */
 import { z } from "npm:zod@4";
 import {
+  addressHash,
   FetchError,
   fetchFeed,
   type FetchResult,
@@ -207,14 +208,14 @@ async function collectOne(
   const base = {
     id: feed.id,
     runId: run.id,
-    url: feed.url,
+    urlHash: addressHash(feed.url),
     kind: feed.kind,
     startedAt: before?.startedAt ?? null,
     lastAttemptAt: time,
     lastGoodAt: time,
     error: null,
     failures: 0,
-    validatorsFrom: before?.validatorsFrom ?? null,
+    validatorsFromHash: before?.validatorsFromHash ?? null,
     etag: before?.etag ?? null,
     lastModified: before?.lastModified ?? null,
     entries: before?.entries ?? [],
@@ -228,7 +229,7 @@ async function collectOne(
     const answer: FetchResult = await fetchFeed(feed.url, {
       timeoutMs: settings.timeoutSeconds * 1000,
       maxBytes: settings.maxFeedBytes,
-      validatorsFrom: before?.validatorsFrom,
+      validatorsFrom: before?.validatorsFromHash,
       etag: before?.etag,
       lastModified: before?.lastModified,
       signal,
@@ -267,7 +268,8 @@ async function collectOne(
     const parsed = parseFeed(
       answer.body,
       answer.contentType,
-      answer.finalUrl,
+      // A link such as "#one" takes over its base, and a query can hold a key.
+      answer.finalUrl.replace(/[?#].*/, ""),
       { maxEntries: MAX_ENTRIES, maxTextChars: MAX_TEXT },
       now,
       (all) => {
@@ -285,18 +287,15 @@ async function collectOne(
       ...heads.map((head) => seen.get(keyOf(head))!),
       ...gone.slice(0, MAX_GONE),
     ];
-    // A stored address must not hold a Swamp expression. Without the address
-    // the ETag is of no use.
-    const from = /[{}]/.test(answer.finalUrl) ? null : answer.finalUrl;
     return {
       ...base,
       outcome: JSON.stringify(entries) === JSON.stringify(base.entries)
         ? "unchanged"
         : "changed",
       startedAt,
-      validatorsFrom: from,
-      etag: from && answer.etag,
-      lastModified: from && answer.lastModified,
+      validatorsFromHash: addressHash(answer.finalUrl),
+      etag: answer.etag,
+      lastModified: answer.lastModified,
       entries,
       history,
       historyTruncated: base.historyTruncated || gone.length > MAX_GONE,
