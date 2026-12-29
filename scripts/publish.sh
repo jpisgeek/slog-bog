@@ -3,12 +3,14 @@
 # at the first failure. The only human step is the approval prompt at the end.
 #
 # Usage:
-#   scripts/publish.sh <name> [--review-only] [--skip-review] [--channel beta|rc]
+#   scripts/publish.sh <name> [--before-review | --review-only] [--skip-review] [--channel beta|rc]
 #
 #   scripts/publish.sh <name> --prepare <facts.json> [--channel stable|beta|rc]
 #   scripts/publish.sh <name> --approved <facts.json> --approved-sha256 <digest>
 #
 #   <name>          extension directory at the repo root (holds manifest.yaml)
+#   --before-review run every gate before the security review and stop: public
+#                   checks, scans, dry run 1, README threat model. No model call.
 #   --review-only   run gates 1–6 (through the security review) and stop
 #   --skip-review   reuse an existing PASS verdict for the current hash; do
 #                   not call the model. Fails if none exists.
@@ -85,7 +87,7 @@ fi
 
 name="${1:-}"; shift || true
 [ -n "$name" ] || { sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2; }
-review_only=0; skip_review=0; channel=""
+before_review=0; review_only=0; skip_review=0; channel=""
 prepare=""; approved=""; digest=""; factory=0
 # Reserve status 4 for an uncertain upload, even when an earlier tool exits 4.
 cleanup() {
@@ -100,6 +102,7 @@ refuse() {
 }
 while [ $# -gt 0 ]; do
   case "$1" in
+    --before-review) before_review=1 ;;
     --review-only) review_only=1 ;;
     --skip-review) skip_review=1 ;;
     --channel)
@@ -122,7 +125,7 @@ done
 if [ -n "$approved$digest$prepare" ]; then
   factory=1
   [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || refuse 2 "invalid extension name"
-  [ "$review_only" = 0 ] || refuse 2 "review-only cannot be used with approval files"
+  [ "$review_only$before_review" = 00 ] || refuse 2 "review-only and before-review cannot be used with approval files"
   if [ -n "$approved$digest" ]; then
     [ -n "$approved" ] && [ -n "$digest" ] && [ -z "$prepare" ] || refuse 2 "use --approved with --approved-sha256 and without --prepare"
     trap cleanup EXIT
@@ -186,7 +189,16 @@ for a in ${apps[@]+"${apps[@]}"}; do
 done
 # App inventories need the rebuilt payload. Check dist against HEAD after
 # the shared tests so a test cannot change the payload undetected.
-scripts/public-checks.sh all --pending "$name"
+# The factory keeps the review files outside Git, so its own checkout may have
+# new ones (--kept). With an approval, --prepare has run the full set on these
+# bytes. Only the checks that judge the published files run again.
+kept=()
+[ "$factory" = 0 ] || kept=(--kept)
+if [ -n "$approved" ]; then
+  for c in identifiers fmt tests coverage readmes; do scripts/public-checks.sh "$c"; done
+else
+  scripts/public-checks.sh all --pending "$name" ${kept[@]+"${kept[@]}"}
+fi
 for a in ${apps[@]+"${apps[@]}"}; do
   deno run -q --allow-read --allow-run=git scripts/dist-matches-head.ts "$a" ||
     { echo "REFUSING: rebuilt $a/dist differs from the committed dist/." >&2; exit 1; }
@@ -345,7 +357,6 @@ for w in (r.get("warnings") or {}).get("review") or []:
         break
 ' "$skeleton")" || { rm -f "$skeleton"; exit 1; }
 
-step "6/8 secrets & security review ($model)"
 # The review's stop rule judges findings against the extension's threat model:
 # a "Threat model" heading with text before the next heading, or a
 # "**Threat model.** text" paragraph. HTML comments are not text. A comment
@@ -370,6 +381,13 @@ awk '
   line ~ /^\*\*Threat model\.?\*\*[[:space:]]+[^[:space:]]/ { ok = 1 }
   END { exit bad || !ok }' "$name/README.md" ||
   { rm -f "$skeleton"; echo "REFUSING: $name/README.md has no Threat model section with text." >&2; exit 1; }
+if [ "$before_review" = 1 ]; then
+  rm -f "$skeleton"
+  echo "--before-review: every gate before the review passed. Nothing was sent to the reviewer."
+  exit 0
+fi
+
+step "6/8 secrets & security review ($model)"
 # The review rule. Full: every fault that meets the stop rule blocks. Update of a
 # live version: an older fault that people already have is an old-fault row, not
 # a block (review/secrets-security-pass.md, "Update rule"). The live source comes
@@ -449,6 +467,19 @@ else
   # judges code that it did not see. So measure it before the call.
   fits=0
   python3 scripts/release-rules.py whole-fits "$model" "$prompt" || fits=$?
+  # keep_fail <what is wrong> <reason> [--no-text]: the gate cannot use this answer.
+  # A FAIL stays the verdict of this content, or a new try could turn it into a PASS.
+  # Any other answer is no verdict, and the review can run again.
+  keep_fail() {
+    local rc=0 what="$1"; shift
+    python3 -B scripts/release-rules.py keep-fail "$verdict.tmp" "$@" || rc=$?
+    report_path=""
+    case "$rc" in
+      0) echo "KEPT AS FAIL: $what. The answer says FAIL, so this content is not reviewed again." >&2 ;;
+      3) rm -f "$verdict.tmp" "$skeleton"; echo "REFUSING: $what. The answer is not a FAIL and is not kept. Rerun." >&2; exit 1 ;;
+      *) rm -f "$skeleton"; echo "REFUSING: $what, and the answer could not be kept. Read $verdict.tmp first." >&2; exit 1 ;;
+    esac
+  }
   report_input="$verdict.tmp"
   scan_inputs=("$verdict.tmp")
   if [ "$fits" -eq 2 ]; then
@@ -484,25 +515,31 @@ else
       --disable remote_plugin --disable memories \
       --cd "$emptydir" -o "$root/$verdict.tmp" - < "$prompt" >/dev/null || review_rc=$?
     rm -rf "$prompt" "$emptydir"
-    [ "$review_rc" -eq 0 ] || { rm -f "$verdict.tmp" "$skeleton"; echo "the review failed (codex exit $review_rc)" >&2; exit 1; }
-    [ -s "$verdict.tmp" ] || { rm -f "$verdict.tmp" "$skeleton"; echo "review produced no output" >&2; exit 1; }
+    [ -s "$verdict.tmp" ] ||
+      { rm -f "$verdict.tmp" "$skeleton"; echo "the review failed (codex exit $review_rc): no output" >&2; exit 1; }
     # Separate commands: set -e does not stop a failure on the left of &&.
     printf 'review-rule: %s\n' "$rule" > "$verdict.part"
     cat "$verdict.tmp" >> "$verdict.part"
     mv "$verdict.part" "$verdict.tmp"
     [ "$(head -n 1 "$verdict.tmp")" = "review-rule: $rule" ] ||
       { rm -f "$verdict.tmp" "$skeleton"; echo "cannot write the rule line of the verdict" >&2; exit 1; }
-    old_faults="$(python3 scripts/release-rules.py old-faults "$verdict.tmp" ${live_source:+"$live_source"})" ||
-      { cat "$verdict.tmp" >&2; rm -f "$verdict.tmp" "$skeleton"
-        echo "REFUSING: the findings of this review are not usable (printed above; not kept). Rerun." >&2; exit 1; }
+    old_faults=""
+    if [ "$review_rc" -ne 0 ]; then
+      keep_fail "the review failed (codex exit $review_rc)" "Codex ended with exit $review_rc."
+    elif ! old_faults="$(python3 scripts/release-rules.py old-faults "$verdict.tmp" ${live_source:+"$live_source"} 2> "$livedir/why")"; then
+      cat "$verdict.tmp" "$livedir/why" >&2
+      old_faults=""
+      keep_fail "the findings of this review are not usable (printed above)" "$(cat "$livedir/why")"
+    fi
   fi
   # The verdict and its report are committed to a public repo. A name from the
   # private denylist stops; a generic hit (for example a quoted URL) is shown.
   if ! names="$(scripts/scan-identifiers.sh "${scan_inputs[@]}" 2>&1)"; then
     printf '%s\n' "$names" >&2
     if printf '%s\n' "$names" | grep -q '^denylist' || ! printf '%s\n' "$names" | grep -q 'hit(s)'; then
-      rm -f "$verdict.tmp" "$skeleton"
-      echo "REFUSING: the review text has a private name, or the scan failed. It is not kept." >&2; exit 1
+      old_faults=""
+      keep_fail "the review text has a private name, or the scan failed. Its text is not kept" \
+        "The text has a private name, or the scan of it failed." --no-text
     fi
   fi
   if [ -n "$report_path" ]; then
@@ -555,7 +592,7 @@ with open(dest, "w") as f:
     json.dump(out, f, indent=2)
     f.write("\n")
 ' "$report_input" "$skeleton" "$report_path.part" "$fits" "$verdict" ||
-      { rm -f "$verdict.tmp" "$report_path.part" "$skeleton"; exit 1; }
+      { rm -f "$report_path.part"; keep_fail "the adversarial report is not usable" "The adversarial report is not usable."; }
   fi
   if [ "$fits" -eq 2 ]; then
     if [ "$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" != "$hash" ]; then
@@ -595,7 +632,8 @@ else
 fi
 [ "$review_only" -eq 1 ] && { echo "--review-only: stopping after the review."; exit 0; }
 
-scripts/public-checks.sh verdicts
+if [ "$factory" = 1 ]; then scripts/public-checks.sh verdicts --pending "$name" --kept
+else scripts/public-checks.sh verdicts; fi
 
 step "7/8 swamp extension push --dry-run (run 2, after the review)"
 dry_run adversarial-review-dimension-issue

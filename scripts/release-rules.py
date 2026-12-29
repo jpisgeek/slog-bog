@@ -25,6 +25,10 @@
   release-rules.py old-faults <verdict file> [<live source folder>]
       Check the findings table of a new review and print its old-fault rows.
       Without the folder the full rule applies, and one such row exits 1.
+  release-rules.py keep-fail <verdict file> <reason> [--no-text]
+      For an answer that the gate cannot use. If it says FAIL, write it as a FAIL
+      verdict with the reason, so the content is never reviewed again. --no-text
+      leaves the answer out. If the answer does not say FAIL, change nothing and exit 3.
   release-rules.py rule <verdict file>
       Print the rule of a stored verdict: "full" or "update <live version>".
       Exit 1 if its first line and its findings do not agree.
@@ -425,6 +429,24 @@ def set_aside(verdict):
     return ""
 
 
+def keep_fail(verdict, reason, *no_text):
+    """The answer is quoted line by line, so no line of it can count as the verdict line."""
+    with open(verdict, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    if not re.search(r"^[^\w\n]*verdict[^\w\n]*:[^\w\n]*FAIL", text, re.M | re.I):
+        sys.exit(3)
+    first, _, answer = text.partition("\n")
+    if not first.startswith("review-rule: "):
+        stop("the answer has no rule line")
+    lines = [first, "verdict: FAIL", "", "The answer says FAIL. The gate could not use its text:", ""]
+    lines += ["> " + line for line in reason.splitlines()]
+    if not no_text:
+        lines += ["", "The answer, word for word:", ""] + ["> " + line for line in answer.splitlines()]
+    with open(verdict + ".part", "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.rename(verdict + ".part", verdict)
+
+
 def rule(verdict):
     with open(verdict, encoding="utf-8") as f:
         text = f.read()
@@ -468,6 +490,8 @@ def main(args):
         evidence = single_evidence(args[2]) if len(args) == 3 else None
         for row in old_faults(*args[1:], evidence=evidence):
             print(row)
+    elif args[:1] == ["keep-fail"] and (len(args) == 3 or args[3:] == ["--no-text"]):
+        keep_fail(*args[1:])
     elif args[:1] == ["rule"] and len(args) == 2:
         print(rule(args[1]))
     else:

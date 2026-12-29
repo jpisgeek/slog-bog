@@ -2,7 +2,8 @@
 
 Run `scripts/public-checks.sh all` from the repository root. Omit `all` for the
 same result. To run one check, replace `all` with its name from the table.
-The script prints each name before it starts and stops at the first failure.
+With `all`, the checks run at the same time. Each one runs to its end, and the
+last lines name each failure as `FAILED <name>`.
 Use Deno 2.9.10, Bash, Git and Python 3. Tests can write files and run
 commands. Run them only in a trusted checkout.
 
@@ -12,7 +13,15 @@ the current hash of NAME can wait. An existing record must match and pass.
 Commit the review files before you run the publisher again. The checker
 compares files with HEAD and rejects uncommitted review output. A fresh
 review in a normal publish run therefore stops before the second dry run.
-CI and the final publish check always require the full set.
+CI and the final interactive publish check always require the full set.
+
+The extension factory keeps the review files outside Git until a release is
+done, and puts them into its own checkout. `--pending NAME --kept` accepts such
+new files, below `reviews/NAME/` only. A changed or deleted committed file still
+refuses. `publish.sh` uses `--kept` only with `--prepare` and `--approved`, and
+judges the kept verdict itself. After an approval it runs `identifiers`, `fmt`,
+`tests`, `coverage` and `readmes` again, not the tests of the release scripts:
+`--prepare` ran the full set on the same bytes.
 
 ## Coverage
 

@@ -19,15 +19,15 @@ esac
 export TMPDIR
 checks=(scanner identifiers apps fmt tests schema evidence publish coverage readmes verdicts)
 usage() {
-  echo "usage: $0 [all|${checks[*]}] [--pending extension]" >&2
+  echo "usage: $0 [all|${checks[*]}] [--pending extension [--kept]]" >&2
   exit 2
 }
 selected=${1-all}
-pending=""
+pending=""; kept=""
 if [ "$#" -gt 1 ]; then
-  [ "$#" = 3 ] && [ "$2" = --pending ] && [[ $3 =~ ^[a-zA-Z0-9_-]+$ ]] &&
+  { [ "$#" = 3 ] || { [ "$#" = 4 ] && [ "$4" = --kept ]; }; } && [ "$2" = --pending ] && [[ $3 =~ ^[a-zA-Z0-9_-]+$ ]] &&
     [ -f "$3/manifest.yaml" ] || usage
-  pending=$3
+  pending=$3; kept=${4-}
 fi
 lock=(--lock=deno.lock --frozen)
 [ -s deno.lock ] || { echo "missing deno.lock" >&2; exit 1; }
@@ -89,7 +89,7 @@ schema() (
 
 verdicts() {
   if [ -n "$pending" ]; then
-    scripts/check-review-verdicts.sh --pending "$pending"
+    scripts/check-review-verdicts.sh --pending "$pending" ${kept:+"$kept"}
   else
     scripts/check-review-verdicts.sh
   fi
@@ -121,7 +121,24 @@ run_check() {
 }
 
 if [ "$selected" = all ]; then
-  for check in "${checks[@]}"; do run_check "$check"; done
+  # All checks at the same time, each in its own process and with its own log. Every
+  # check runs to its end, so one run shows every failure. The helper's modules come first:
+  # some checks read them from the cache only.
+  deno cache -q "${lock[@]}" scripts/content-hash.ts
+  logs="$(mktemp -d)"
+  trap 'rm -rf "$logs"' EXIT
+  pids=()
+  for check in "${checks[@]}"; do
+    scripts/public-checks.sh "$check" ${pending:+--pending "$pending"} ${kept:+"$kept"} > "$logs/$check" 2>&1 & pids+=($!)
+  done
+  failed=()
+  for i in "${!checks[@]}"; do
+    rc=0; wait "${pids[$i]}" || rc=$?
+    cat "$logs/${checks[$i]}"
+    [ "$rc" = 0 ] || failed+=("${checks[$i]}")
+  done
+  for check in ${failed[@]+"${failed[@]}"}; do echo "FAILED $check"; done
+  [ "${#failed[@]}" = 0 ]
 else
   run_check "$selected"
 fi

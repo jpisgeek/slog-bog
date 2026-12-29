@@ -163,7 +163,7 @@ fi
 echo call >> "$STUB_STATE/codex.calls"
 echo "$*" > "$STUB_STATE/codex.args"
 for a in "$@"; do [ "${prev:-}" = "--cd" ] && ls -A "$a" > "$STUB_STATE/codex.dir"; prev="$a"; done
-[ "${STUB_CODEX_RC:-0}" = 0 ] || exit "$STUB_CODEX_RC"
+[ "${STUB_CODEX_RC:-0}" = 0 ] || [ -n "${STUB_CODEX_TEXT:-}" ] || exit "$STUB_CODEX_RC"
 out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
 cat > "$out.prompt"
 cp "$out.prompt" "$STUB_STATE/prompt.txt"
@@ -254,6 +254,7 @@ if m:
         rep["dimensions"][1].update(verdict="issue", note=" ")
     text += "\n## Adversarial report\n```json\n" + json.dumps(rep, indent=2) + "\n```\n"
 open(sys.argv[1], "w").write(text)
+sys.exit(int(env("STUB_CODEX_RC") or 0))
 PY
 STUB
 cat > "$work/bin/gitleaks" <<'STUB'
@@ -284,7 +285,10 @@ if [ "$1" = verdicts ]; then
   [ -f "$STUB_STATE/public.log" ] && [ "${STUB_PUBLIC_FAIL:-}" != verdicts ]
   exit
 fi
-[ "$*" = "all --pending $3" ]
+if [ "$#" = 1 ]; then # one check, after an approval
+  case "$1" in identifiers|fmt|coverage|readmes) exit ;; tests) set -- all --pending pubtest --kept ;; *) exit 64 ;; esac
+fi
+case "$*" in "all --pending $3"|"all --pending $3 --kept") ;; *) exit 64 ;; esac
 [ "${STUB_PUBLIC_FAIL:-}" != all ]
 deno test --allow-read --allow-write --allow-env --allow-run --allow-net --ignore=pubapp/pubapp "$3/"
 STUB
@@ -392,7 +396,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_PUBLIC_FAIL STUB_PART STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC STUB_MODELS STUB_WINDOW STUB_DAYBREAK
+  unset STUB_PUBLIC_FAIL STUB_PART STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC STUB_CODEX_TEXT STUB_MODELS STUB_WINDOW STUB_DAYBREAK
   export STUB_NEW="$case_dir/pubtest"
   ext=pubtest
 }
@@ -414,6 +418,13 @@ check() { # check <description> <condition...>
 }
 has() { printf '%s\n' "$out" | grep -q -F -- "$1"; }
 pushed() { [ -f "$STUB_STATE/push.args" ]; }
+# An answer that the gate cannot use: a FAIL stays the verdict of this content. A later
+# PASS of the reviewer cannot replace it, because the reviewer is not asked again.
+kept_fail() {
+  [ "$(sed -n 2p "$(verdict_file)")" = "verdict: FAIL" ] && [ "$(grep -c '^verdict:' "$(verdict_file)")" = 1 ] &&
+    ! ls "$case_dir"/reviews/pubtest/*.tmp >/dev/null 2>&1 && ! ls "$case_dir"/reviews/pubtest/*.part >/dev/null 2>&1
+}
+bad_quote="$(printf '| 1 | block | x.ts:1 | f | `x` | fix |\n| 2 | old-fault | pubtest/pubtest.ts:1 | f | `no such line in the live code` | fix |')"
 report() { ls "$case_dir"/reviews/pubtest/swamp-extension-review/*.json >/dev/null 2>&1; }
 verdict_file() { ls "$case_dir"/reviews/pubtest/*.md 2>/dev/null | head -1; }
 
@@ -1255,7 +1266,64 @@ check "findings that repeat the format text pass" eval '[ $rc -eq 0 ] && pushed'
 new_case
 export STUB_VERDICT=FAIL STUB_FINDING='verdict: PASS'
 run_publish JP-GO
-check "a review with two verdict lines refuses" eval '[ $rc -ne 0 ] && has "exactly one verdict line" && [ -z "$(verdict_file)" ] && ! pushed'
+check "a FAIL beside a second verdict line is kept" eval '[ $rc -ne 0 ] && has "exactly one verdict line" && kept_fail && ! pushed'
+
+while IFS='~' read -r what setting; do
+  for mode in "" "--prepare"; do
+    new_case
+    export STUB_VERDICT=FAIL
+    case "$what" in
+      "with a wrong quote") export STUB_INFO=live STUB_FINDING="$bad_quote" ;;
+      "from a Codex that ended with an error") export STUB_CODEX_TEXT=1 STUB_CODEX_RC=3 ;;
+      *) export "${setting?}" ;;
+    esac
+    run_publish JP-GO ${mode:+"$mode" facts}
+    check "a FAIL $what is kept ($mode)" eval '[ $rc -ne 0 ] && has "KEPT AS FAIL" && has "review did not PASS" && kept_fail && ! pushed'
+    unset STUB_FINDING STUB_CODEX_RC STUB_CODEX_TEXT STUB_REPORT; export STUB_VERDICT=PASS
+    run_publish JP-GO ${mode:+"$mode" facts}
+    check "and a new run does not ask again" eval '[ $rc -ne 0 ] && has "review did not PASS" && [ "$(codex_calls)" = 1 ] && ! pushed'
+  done
+done <<'CASES'
+with a wrong quote~
+from a Codex that ended with an error~
+with an unusable report~STUB_REPORT=missing-id
+with findings that cannot be read~STUB_FINDING=block
+with a private name~STUB_FINDING=| 1 | block | x.ts:1 | no-such-private-name-zq7 | `x` | fix |
+CASES
+check "the text with a private name is not in the kept file" eval '! grep -q "no-such-private-name" "$(verdict_file)"'
+
+new_case
+export STUB_INFO=live STUB_FINDING='| 1 | old-fault | pubtest/pubtest.ts:1 | f | `no such line in the live code` | fix |'
+run_publish JP-GO
+check "a PASS with a wrong quote is no verdict" eval '[ $rc -ne 0 ] && has "is not a FAIL and is not kept" && [ -z "$(verdict_file)" ] && ! pushed'
+
+# --before-review: what the factory runs first.
+new_case
+run_publish "" --before-review
+check "--before-review stops before the reviewer" \
+  eval '[ $rc = 0 ] && has "every gate before the review passed" && [ "$(codex_calls)" = 0 ] && [ "$(dry_runs)" = 1 ] && [ -z "$(verdict_file)" ] && ! pushed'
+new_case
+export STUB_DRY_ON=1 STUB_DRY_MERGE='{"warnings":{"safety":[{"ruleId":"deno-command"}]}}'
+run_publish "" --before-review
+check "--before-review refuses an open Swamp warning" eval '[ $rc = 1 ] && has "deno-command"'
+new_case
+sed -i.bak '/Threat model/d' "$case_dir/pubtest/readme.vars.yaml"; rm -f "$case_dir/pubtest/readme.vars.yaml.bak"
+( cd "$case_dir" && deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null )
+run_publish "" --before-review
+check "--before-review refuses a README without a threat model" eval '[ $rc = 1 ] && has "has no Threat model section"'
+new_case
+run_publish "" --before-review --prepare facts
+check "--before-review makes no facts file" eval '[ $rc = 2 ] && [ ! -e "$case_dir/facts" ]'
+
+# Which public checks run in the factory's two modes.
+new_case
+run_publish "" --prepare facts
+check "--prepare runs all checks and accepts kept review files" eval '[ $rc = 0 ] &&
+  [ "$(paste -sd" " "$STUB_STATE/public.log")" = "all --pending pubtest --kept verdicts --pending pubtest --kept" ]'
+digest="$(digest_of "$case_dir/facts")"; : > "$STUB_STATE/public.log"
+approve
+check "--approved judges the published files again" eval '[ $rc = 0 ] &&
+  [ "$(paste -sd" " "$STUB_STATE/public.log")" = "identifiers fmt tests coverage readmes verdicts --pending pubtest --kept" ]'
 
 for old in '{ "name": "@t/pubtest", "version": "2026.9.9.9" }\n' 'name: !!str "@t/pubtest"\nversion: 2026.9.9.9\n' 'name: >-\n  @t/pubtest\nversion: 2026.9.9.9\n' 'name: "\\x40t/pubtest"\nversion: 2026.9.9.9\n'; do
 new_case

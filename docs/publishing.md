@@ -16,7 +16,9 @@ The final security review stays as strict as before. Rehearsals are optional.
    the new code.
 4. Run new host code on the real system. Record the version, what you tested,
    what you did not test and which changes require another test.
-5. Run the same public scans and tests as GitHub. Include the test data.
+5. Run `scripts/publish.sh <name> --before-review`. It runs every gate before
+   the security review, with Swamp's dry run and the README threat model, and
+   calls no model. It has the same public scans and tests as GitHub. Include the test data.
    `scripts/public-checks.sh` holds these checks. CI and `publish.sh` both
    call it, and `publish.sh` calls it before the security review. See
    `docs/public-checks.md`. The `--allow-untested` option is removed: every
@@ -199,6 +201,21 @@ after you remove outer whitespace. In a moved file, SAME needs at least
 three consecutive lines. At least two must each have 12 or more characters
 after you remove outer whitespace. The reviewer still decides whether the
 fault got worse.
+
+## An answer that the gate cannot use
+
+The gate can refuse the text of a review: a quote that is no full live line, a
+row that it cannot read, a private name, a bad report, or an error of Codex.
+
+- If the answer says FAIL, it stays the verdict of this content. The kept file
+  says `verdict: FAIL`, gives the reason and quotes the answer. The content is
+  not reviewed again. Without this, a new try could turn a FAIL into a PASS.
+- If the answer says PASS, it is not kept, and the review must run again. The
+  gate cannot accept it: a wrong quote means that nobody showed that the fault
+  is old.
+- A private name is never kept. The file then has the FAIL and the reason only.
+
+This happened two times with `lima` on 2026-12-29.
 
 ## Approval by file
 

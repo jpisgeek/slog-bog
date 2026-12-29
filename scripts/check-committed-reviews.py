@@ -129,7 +129,7 @@ class Checker:
         return (base.endswith((".tmp", ".swp", ".swo", ".bak", "~")) or
                 base.startswith((".#", "#")) or base == ".DS_Store")
 
-    def review_snapshot(self, index):
+    def review_snapshot(self, index, kept=None):
         records, flags = index
         scope = lambda p: p == "reviews" or p.startswith("reviews/")
         expected = {p for p in self.tree if scope(p)}
@@ -157,9 +157,15 @@ class Checker:
                             require(stat.S_ISREG(mode), "nonregular review output: " + repr(name))
                             found.add(name)
             visit(start)
-        require(found == expected, "review disk paths differ from HEAD (untracked, ignored, deleted, or pending output)")
+        # The factory puts the review files that it keeps into its own checkout, not into a commit.
+        # Only new files of this one extension: a changed or deleted committed file still refuses.
+        new = {p for p in found - expected if kept and p.startswith("reviews/" + kept + "/")}
+        for name in new:
+            expected_dirs.update(str(p) for p in PurePosixPath(name).parents if str(p) != ".")
+        require(found - new == expected, "review disk paths differ from HEAD (untracked, ignored, deleted, or pending output)")
         require(directories <= expected_dirs, "untracked review directory or pending review output")
         values = {name: self.verify_file(name, index) for name in sorted(expected)}
+        values.update({name: self.disk_blob(name) for name in sorted(new)})
         return values, directories, {p: flags[p] for p in indexed}
 
     def helper(self, manifest, listing=False, groups=False, frozen=False):
@@ -174,9 +180,9 @@ class Checker:
         require(p.returncode == 0, "content-hash helper failed: " + p.stderr.decode(errors="replace").strip())
         return p.stdout.decode("utf-8")
 
-    def check(self, manifests, pending=None):
+    def check(self, manifests, pending=None, kept=False):
         before_index = self.index()
-        before_reviews = self.review_snapshot(before_index)
+        before_reviews = self.review_snapshot(before_index, pending if kept else None)
         helper = "scripts/content-hash.ts"
         before_files = {helper: self.verify_file(helper, before_index)}
         # Preserve the private branch's committed CI debt list, if present.
@@ -264,7 +270,7 @@ class Checker:
                     self.helper(manifest).strip() == content_hash,
                     "published file set or content changed during verification")
         after_index = self.index()
-        require(before_reviews == self.review_snapshot(after_index), "review output changed during verification")
+        require(before_reviews == self.review_snapshot(after_index, pending if kept else None), "review output changed during verification")
         for name, value in before_files.items():
             require(value == self.verify_file(name, after_index), "published inputs changed during verification")
         require(self.git("rev-parse", "--verify", "HEAD^{commit}").decode().strip() == self.head,
@@ -278,9 +284,9 @@ def main():
         root = Path(__file__).resolve().parent.parent
         args = sys.argv[1:]
         if args[:1] == ["--pending"]:
-            require(len(args) == 2 and re.fullmatch(r"[A-Za-z0-9_-]+", args[1]),
-                    "expected --pending extension")
-            Checker(root).check([], pending=args[1])
+            require(args[2:] in ([], ["--kept"]) and len(args) > 1 and re.fullmatch(r"[A-Za-z0-9_-]+", args[1]),
+                    "expected --pending extension [--kept]")
+            Checker(root).check([], pending=args[1], kept=len(args) == 3)
         else:
             Checker(root).check(args)
     except (Rejected, OSError, ValueError, UnicodeError, subprocess.SubprocessError) as e:

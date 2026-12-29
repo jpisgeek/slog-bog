@@ -22,6 +22,28 @@ pending
 if CHECK_RC=1 pending; then echo "ignored checker failure" >&2; exit 1; fi
 scripts/public-checks.sh verdicts
 [ ! -s checked ]
+scripts/public-checks.sh verdicts --pending new --kept
+[ "$(cat checked)" = "--pending new --kept" ]
+for wrong in "--pending new --other" "--kept" "--pending new --kept more"; do
+  if scripts/public-checks.sh verdicts $wrong 2>/dev/null; then echo "accepted $wrong" >&2; exit 1; fi
+done
+# "all" runs every check to its end, names each failure, and fails if one failed.
+mkdir -p "$tmp/bin" "$tmp/tests"
+for tool in deno python3; do printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/bin/$tool"; done
+for script in test-scan.sh scan-identifiers.sh public-checks_test.sh publish_test.sh; do
+  printf '#!/usr/bin/env bash\necho "ran %s"\ncase " ${BREAK:-} " in *" %s "*) exit 1 ;; esac\n' "$script" "$script" > "scripts/$script"
+done
+chmod +x "$tmp"/bin/* scripts/*.sh
+touch new/new_test.ts
+all() { PATH="$tmp/bin:$PATH" scripts/public-checks.sh all --pending new; }
+out="$(all)"
+for c in scanner identifiers apps fmt tests schema evidence publish coverage readmes verdicts; do
+  grep -qx "== public check: $c ==" <<< "$out" || { echo "all left out $c" >&2; exit 1; }
+done
+if grep -q '^FAILED' <<< "$out"; then echo "all named a failure" >&2; exit 1; fi
+if out="$(BREAK="test-scan.sh publish_test.sh" all)"; then echo "all ignored a failure" >&2; exit 1; fi
+[ "$(grep '^FAILED' <<< "$out" | paste -sd, -)" = "FAILED scanner,FAILED publish" ]
+grep -qx "== public check: verdicts ==" <<< "$out"
 # A symlinked TMPDIR reaches every check as its resolved path.
 mkdir -p "$tmp/real-tmp"
 ln -s "$tmp/real-tmp" "$tmp/link-tmp"

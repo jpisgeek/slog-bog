@@ -122,6 +122,32 @@ class CommittedReviewsTest(unittest.TestCase):
             if error:
                 self.assertIn(error, result.stderr)
 
+    def kept(self, allowed=False):
+        p = self.command(self.repo, ["scripts/check-review-verdicts.sh", "--pending", "feature", "--kept"], check=False)
+        self.assertEqual(p.returncode, 0 if allowed else 1, p.stdout + p.stderr)
+        return p.stderr
+
+    def test_kept_new_files_of_this_extension_only(self):
+        self.remove_verdict()
+        self.write(self.review, "verdict: PASS\n")
+        self.write("reviews/feature/swamp-extension-review/report.json", "{}")
+        self.assertIn("differ from HEAD", self.pending().stderr)
+        self.kept(True)
+        self.write("reviews/feature/half.tmp")
+        self.assertIn("pending temporary", self.kept())
+        (self.repo / "reviews/feature/half.tmp").unlink()
+        self.write("reviews/other/" + "a" * 64 + ".md")
+        self.assertIn("differ from HEAD", self.kept())
+
+    def test_kept_does_not_excuse_a_committed_file(self):
+        self.write(self.review, "content-hash: " + self.hash + "\nverdict: PASS\n")
+        self.git("commit", "-am", "Record review")
+        self.kept(True)
+        self.write(self.review, "content-hash: " + self.hash + "\nverdict: PASS\nmore\n")
+        self.assertIn("working file differs", self.kept())
+        (self.repo / self.review).unlink()
+        self.assertIn("differ from HEAD", self.kept())
+
     def test_committed_pass_and_hash_reuse(self):
         self.check(allowed=True)
         self.git("commit", "--allow-empty", "-m", "Unrelated commit preserves content identity")
