@@ -166,7 +166,7 @@ class FakeWebSocket {
   static connectedUrl: string | null = null;
   static constructorError: Error | null = null;
 
-  onopen: (() => void) | null = null;
+  #onopen: (() => void) | null = null;
   onerror: ((ev: unknown) => void) | null = null;
   onmessage: ((ev: { data: unknown }) => void) | null = null;
   onclose: (() => void) | null = null;
@@ -182,7 +182,23 @@ class FakeWebSocket {
     this.requestedUrl = url;
     this.url = FakeWebSocket.connectedUrl ?? url;
     FakeWebSocket.instances.push(this);
-    if (FakeWebSocket.autoOpen) queueMicrotask(() => this.onopen?.());
+  }
+
+  get onopen(): (() => void) | null {
+    return this.#onopen;
+  }
+
+  /**
+   * Opens only once a handler is there to hear it. A real socket opens later,
+   * from the network, but an open queued by this constructor could be lost: in
+   * a fresh `deno test` process the first setTimeout() runs waiting microtasks
+   * before it returns, and connect() starts its timer before it sets onopen.
+   */
+  set onopen(handler: (() => void) | null) {
+    this.#onopen = handler;
+    if (handler && FakeWebSocket.autoOpen) {
+      queueMicrotask(() => this.#onopen?.());
+    }
   }
 
   send(data: string) {
@@ -2432,41 +2448,39 @@ Deno.test("ASCII case-folded key forms are redacted before logs or fields", () =
 Deno.test("cancellation during planning aborts before the first datastore write", async () => {
   const ac = new AbortController();
   const rec = recorder();
-  let scheduled = false;
-  const responder: Responder = (method, params) => {
-    if (method === "certificate.query" && !scheduled) {
-      scheduled = true;
-      // All reply microtasks settle first. Planning then yields at SHA-256,
-      // letting this cancellation land after collection but before writes.
-      setTimeout(() => ac.abort(), 0);
-    }
-    if (method === "pool.query") {
-      return Array.from({ length: 32 }, (_, id) => ({
-        name: `pool-${id}`,
-        id,
-        status: "ONLINE",
-        healthy: true,
-        allocated: 50,
-        free: 50,
-        fragmentation: "3%",
-      }));
-    }
-    return healthyResponder(method, params);
-  };
-  const err = await withFakeWs(
-    () =>
-      model.methods.discover.execute(
-        {},
-        ctxFor(OK, {
-          signal: ac.signal,
-          recorder: rec,
-          existing: ["alert-stale"],
-        }),
-      ).then(() => null, (e: Error) => e),
-    { responder },
+  const twoPools = (healthyResponder("pool.query", []) as unknown[]).flatMap(
+    (pool) => [pool, { ...pool as object, name: "tank2", id: 2 }],
   );
-  assertEquals(err !== null, true);
-  assertEquals(err!.message.includes("aborted"), true);
+  // Planning hashes one name per resource, and nothing hashes before planning.
+  // Aborting inside the first hash therefore always lands during planning: no
+  // timer decides it.
+  const realDigest = crypto.subtle.digest;
+  let hashes = 0;
+  crypto.subtle.digest = (...args: Parameters<typeof realDigest>) => {
+    hashes++;
+    ac.abort();
+    return realDigest.apply(crypto.subtle, args);
+  };
+  let err: Error | null;
+  try {
+    err = await withFakeWs(
+      () =>
+        model.methods.discover.execute(
+          {},
+          ctxFor(OK, {
+            signal: ac.signal,
+            recorder: rec,
+            existing: ["alert-stale"],
+          }),
+        ).then(() => null, (e: Error) => e),
+      { responder: respondWith({ "pool.query": twoPools }) },
+    );
+  } finally {
+    crypto.subtle.digest = realDigest;
+  }
+  // The second pool is never hashed: the next check stops the run.
+  assertEquals(err?.message, "aborted while planning pools");
+  assertEquals(hashes, 1);
   assertEquals(rec.written, []);
   assertEquals(rec.deleted, []);
 });
