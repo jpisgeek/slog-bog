@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/signal-brief",
+  "version": "2026.12.28.1",
+  "reviewedAt": "2026-12-29T09:15:48Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "issue",
+      "note": "feed.ts:358 retains credential-like query parameters in entry links; see finding 1."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "na",
+      "note": "Tests are outside the supplied published file set."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "issue",
+      "note": "net.ts:171 permits cleartext HTTP entry links in output; see finding 3."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "data-access",
+      "verdict": "issue",
+      "note": "net.ts:197 permits opaque ETags to enter stored feed records; see finding 2."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "na",
+      "note": "This is a full review with no live-version comparison."
+    }
+  ]
+}
