@@ -242,15 +242,25 @@ escaped before it reaches a resource or a log line.
 
 ## Security
 
+**Threat model.** One operator runs this for a VM on their own Mac. The
+operator, `limactl` at the configured path, the pinned image and the reviewed
+provisioning scripts are trusted. The guest is not trusted after it has started:
+what it reports is checked and bounded, and it must not get a host directory,
+port, key or agent that the definition does not name. A VM that this model did
+not create must never be started, stopped or deleted by it. Out of scope: what
+the guest does on the network, a break-out of the guest through macOS or Lima,
+whoever can write to the Lima home or run programs as the operator, and other
+programs that create VMs in the same Lima home.
+
 Mutating by design, and narrow about it. The only binary this model runs is
 `limactl`: `limactlPath` may name a path, but its basename must be exactly
 `limactl`, and the subcommands are fixed (`info`, `list`, `validate`, `create`,
 `start`, `shell`, `stop`, `delete`). Every invocation is an argv array that
-never touches a shell, always starts with `--tty=false`, and runs under a
-scrubbed environment of `LIMA_HOME`, `HOME`, a fixed `PATH`, and `LANG`. Nothing
-from the calling process's environment reaches the child, and nothing from the
-child's is persisted. Output is capped at two megabytes per stream (16 for
-`limactl list`); facts that are stored or logged from it are escaped so a
+never touches a shell on the Mac, always starts with `--tty=false`, and runs
+under a scrubbed environment of `LIMA_HOME`, `HOME`, a fixed `PATH`, and `LANG`.
+Nothing from the calling process's environment reaches the child, and nothing
+from the child's is persisted. Output is capped at two megabytes per stream (16
+for `limactl list`); facts that are stored or logged from it are escaped so a
 terminal cannot act on them and bounded so a resource name stays readable.
 Lima's error texts are not passed on, because they can quote configuration
 values: this model names the causes that it knows, and otherwise asks you to run
