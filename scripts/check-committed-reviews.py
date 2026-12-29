@@ -14,6 +14,8 @@ import stat
 import subprocess
 import sys
 
+from verdict_line import says
+
 
 class Rejected(Exception):
     pass
@@ -240,8 +242,8 @@ class Checker:
                     require(not new, "a kept report without a verdict of this content")
                     reports.append("Awaiting first review of " + name + " at " + content_hash)
                     continue
-                if not re.search(rb"^verdict:\s*PASS\s*$", held[1], re.M):
-                    reports.append("KEPT     " + name + "  " + content_hash + "  not a PASS: publish.sh refuses it")
+                if says(held[1].decode(errors="replace")) == "FAIL":
+                    reports.append("KEPT     " + name + "  " + content_hash + "  a FAIL: publish.sh refuses it")
                     continue
                 require(held[1].startswith(b"review-rule: "), "a kept verdict must name its rule on line 1: " + verdict)
             elif name == pending:
@@ -255,10 +257,9 @@ class Checker:
                 if not any(line.startswith(b"review-parts:") for line in lines):
                     require([line for line in lines if line.startswith(b"content-hash:")] ==
                             [b"content-hash: " + content_hash.encode()], "wrong content hash in " + verdict)
-                require([line for line in lines if line.startswith(b"verdict:")] ==
-                        [b"verdict: PASS"], "review did not PASS: " + verdict)
+                require(says(verdict_bytes.decode(errors="replace")) == "PASS", "review did not PASS: " + verdict)
             # Keep the existing anchored PASS rule and content-hash reuse policy.
-            passed = any(re.fullmatch(rb"verdict:\s*PASS\s*", line) for line in verdict_bytes.splitlines())
+            passed = says(verdict_bytes.decode(errors="replace")) == "PASS"
             if b"review-parts:" in verdict_bytes or b'"partIndex":' in verdict_bytes:
                 for script in ("scripts/review_parts.py", "scripts/release-rules.py",
                                "review/secrets-security-pass.md", "scripts/classify.ts"):

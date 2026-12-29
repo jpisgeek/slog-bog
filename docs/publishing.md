@@ -211,6 +211,9 @@ row that it cannot read, a private name, a bad report, or an error of Codex.
 - If the answer says FAIL, it stays the verdict of this content. The kept file
   says `verdict: FAIL`, gives the reason and quotes the answer. The content is
   not reviewed again. Without this, a new try could turn a FAIL into a PASS.
+- One line that says FAIL is enough, also beside a PASS. A PASS needs exactly one
+  verdict line and the right content hash. `scripts/verdict_line.py` reads the
+  verdict for new, kept and committed reviews.
 - If the answer says PASS, it is not kept, and the review must run again. The
   gate cannot accept it: a wrong quote means that nobody showed that the fault
   is old.

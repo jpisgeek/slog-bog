@@ -25,6 +25,8 @@
   release-rules.py old-faults <verdict file> [<live source folder>]
       Check the findings table of a new review and print its old-fault rows.
       Without the folder the full rule applies, and one such row exits 1.
+  release-rules.py right-hash <verdict file> <content hash>
+      Exit 1 unless the answer names exactly this content hash, one time.
   release-rules.py keep-fail <verdict file> <reason> [--no-text]
       For an answer that the gate cannot use. If it says FAIL, write it as a FAIL
       verdict with the reason, so the content is never reviewed again. --no-text
@@ -42,6 +44,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from verdict_line import LINE, says  # noqa: E402
 
 
 def stop(message):
@@ -298,7 +303,7 @@ def findings(verdict):
 
 
 def parse_findings(text):
-    if len(re.findall(r"^\s*[*_]*verdict[*_]*\s*:", text, re.M | re.I)) != 1:
+    if len(LINE.findall(text)) != 1:
         stop("the review must have exactly one verdict line")
     part = re.search(r"^## Findings[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
     if not part or len(re.findall(r"^## Findings", text, re.M)) != 1:
@@ -334,7 +339,7 @@ def parse_findings(text):
     for line in text.replace(part.group(1), "", 1).splitlines():
         if "|" in line and OLD_FAULT.search(line):
             stop("an old-fault is outside the Findings section: " + line.strip())
-    if re.search(r"^verdict:\s*PASS\s*$", text, re.M) and any(row[1] == "block" for row in rows):
+    if says(text) == "PASS" and any(row[1] == "block" for row in rows):
         stop("the review says PASS but has a block")
     return rows
 
@@ -429,11 +434,19 @@ def set_aside(verdict):
     return ""
 
 
+def right_hash(verdict, digest):
+    """The check of a committed verdict asks for this line too, so ask before the answer is saved."""
+    with open(verdict, encoding="utf-8", errors="replace") as f:
+        lines = [line for line in f.read().split("\n") if line.startswith("content-hash:")]
+    if lines != ["content-hash: " + digest]:
+        stop("the review does not name the content hash of this release one time")
+
+
 def keep_fail(verdict, reason, *no_text):
     """The answer is quoted line by line, so no line of it can count as the verdict line."""
     with open(verdict, encoding="utf-8", errors="replace") as f:
         text = f.read()
-    if not re.search(r"^[^\w\n]*verdict[^\w\n]*:[^\w\n]*FAIL", text, re.M | re.I):
+    if says(text) != "FAIL":
         sys.exit(3)
     first, _, answer = text.partition("\n")
     if not first.startswith("review-rule: "):
@@ -490,6 +503,8 @@ def main(args):
         evidence = single_evidence(args[2]) if len(args) == 3 else None
         for row in old_faults(*args[1:], evidence=evidence):
             print(row)
+    elif args[:1] == ["right-hash"] and len(args) == 3:
+        right_hash(*args[1:])
     elif args[:1] == ["keep-fail"] and (len(args) == 3 or args[3:] == ["--no-text"]):
         keep_fail(*args[1:])
     elif args[:1] == ["rule"] and len(args) == 2:

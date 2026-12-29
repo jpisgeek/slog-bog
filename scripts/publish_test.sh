@@ -231,6 +231,9 @@ if part:
         if mode == "invalid":
             text = text.replace("none", "unreadable")
     text = "content-hash: " + digest + "\n" + text
+elif env("STUB_HASH") != "none":
+    digest = re.search(r"^content-hash: ([0-9a-f]{64})$", prompt, re.M)[1]
+    text = "content-hash: " + (env("STUB_HASH") or digest) + "\n" + text
 m = re.search(r"=== \w{32} ADVERSARIAL SKELETON ===\n(.*?)\n=== \w{32} END ADVERSARIAL SKELETON ===", prompt, re.S)
 if m:
     rep = json.loads(m.group(1))
@@ -282,6 +285,7 @@ cat > "$base/scripts/public-checks.sh" <<'STUB'
 set -eu
 echo "$*" >> "$STUB_STATE/public.log"
 if [ "$1" = verdicts ]; then
+  if [ -n "${STUB_REAL_VERDICTS:-}" ]; then shift; exec scripts/check-review-verdicts.sh "$@"; fi
   [ -f "$STUB_STATE/public.log" ] && [ "${STUB_PUBLIC_FAIL:-}" != verdicts ]
   exit
 fi
@@ -396,7 +400,7 @@ new_case() {
   case_dir="$work/case$((pass + fail))"
   rm -rf "$case_dir"; cp -R "$base" "$case_dir"
   export STUB_STATE="$case_dir/.stub"; mkdir -p "$STUB_STATE"
-  unset STUB_PUBLIC_FAIL STUB_PART STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC STUB_CODEX_TEXT STUB_MODELS STUB_WINDOW STUB_DAYBREAK
+  unset STUB_REAL_VERDICTS STUB_HASH STUB_PUBLIC_FAIL STUB_PART STUB_VERDICT STUB_REPORT STUB_LEAK STUB_DRY_ON STUB_DRY_MERGE STUB_EDIT_ON_DRY STUB_EDIT_ON_GITLEAKS STUB_EDIT_FILE STUB_EDIT_IN_TEST STUB_INFO STUB_INFO_LATE STUB_PULL STUB_FINDING STUB_CODEX_RC STUB_CODEX_TEXT STUB_MODELS STUB_WINDOW STUB_DAYBREAK
   export STUB_NEW="$case_dir/pubtest"
   ext=pubtest
 }
@@ -1300,6 +1304,48 @@ new_case
 export STUB_REPORT=missing-id
 run_publish JP-GO
 check "an unusable report of a PASS leaves no folder behind" eval '[ $rc -ne 0 ] && has "is not a FAIL and is not kept" && [ ! -e "$case_dir/reviews" ]'
+
+for wrong in none "$(printf 'a%.0s' $(seq 64))"; do
+  new_case
+  export STUB_HASH="$wrong"
+  run_publish "" --review-only
+  check "a PASS with content hash '${wrong:0:4}' is not saved" eval '[ $rc -ne 0 ] && has "does not name the content hash" && [ ! -e "$case_dir/reviews" ]'
+  unset STUB_HASH
+  run_publish "" --review-only
+  check "and another review can follow in the same checkout" eval '[ $rc = 0 ] && [ "$(codex_calls)" = 2 ] && report'
+  new_case
+  export STUB_HASH="$wrong" STUB_VERDICT=FAIL
+  run_publish "" --review-only
+  check "a FAIL with content hash '${wrong:0:4}' is kept" eval '[ $rc -ne 0 ] && has "KEPT AS FAIL" && kept_fail'
+done
+
+# A FAIL beside a PASS, on the whole way of the factory and with the real check of the verdicts.
+both_case() {
+  new_case
+  ( cd "$case_dir" && git rm -rq pubapp &&
+    deno run -q --allow-read --allow-write --allow-run --allow-env scripts/gen-readme.ts pubtest >/dev/null &&
+    cp "$root/deno.lock" . && git add README.md pubtest deno.lock &&
+    git -c user.name=t -c user.email=t@example.com commit -q -m "One extension" )
+  export STUB_REAL_VERDICTS=1
+}
+for line in '`verdict: FAIL`' '**Verdict: FAIL**' '> verdict: FAIL (one block)'; do
+  both_case
+  export STUB_VERDICT="$(printf 'PASS\n%s' "$line")"
+  run_publish "" --prepare facts
+  check "a new answer with PASS and $line is a FAIL" eval '[ $rc -ne 0 ] && kept_fail && [ ! -e "$case_dir/facts" ]'
+done
+both_case
+run_publish "" --prepare facts
+check "the real check of the verdicts accepts a kept PASS" eval '[ $rc = 0 ] && [ -s "$case_dir/facts" ]'
+digest="$(digest_of "$case_dir/facts")"; good_verdict="$(cat "$(verdict_file)")"
+printf '\n`verdict: FAIL`\n' >> "$(verdict_file)"
+approve
+check "an approval does not push a kept verdict with PASS and FAIL" eval '[ $rc = 1 ] && has "review did not PASS" && ! pushed && ! [ -e "$STUB_STATE/upload" ]'
+run_publish "" --prepare facts2
+check "and it cannot be prepared again" eval '[ $rc = 1 ] && has "verdict: FAIL" && [ ! -e "$case_dir/facts2" ]'
+printf '%s\n' "$good_verdict" > "$(verdict_file)"
+approve
+check "the unchanged verdict is pushed with the same approval" eval '[ $rc = 0 ] && [ -s "$STUB_STATE/upload" ]'
 
 # --before-review: what the factory runs first.
 new_case

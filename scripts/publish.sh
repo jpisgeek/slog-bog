@@ -395,6 +395,7 @@ step "6/8 secrets & security review ($model)"
 # a block (review/secrets-security-pass.md, "Update rule"). The live source comes
 # from the registry. If it is not available, the full rule applies. Line 1 of
 # each verdict names its rule; a verdict without that line used the full rule.
+says() { python3 -B scripts/verdict_line.py "$1"; } # PASS, FAIL or nothing
 # rule_holds <verdict>: the line and the findings agree, and a PASS under the
 # update rule is good only while that version is live.
 rule_holds() {
@@ -413,7 +414,7 @@ rule_holds() {
 # change: docs/publishing.md.
 if [ -f "$verdict" ]; then
   echo "verdict already on file for ${hash:0:12}…: $verdict"
-  if [ -n "$report_path" ] && grep -q -E '^verdict:[[:space:]]*PASS[[:space:]]*$' "$verdict"; then
+  if [ -n "$report_path" ] && [ "$(says "$verdict")" = PASS ]; then
     rm -f "$skeleton"
     echo "REFUSING: this PASS verdict has no adversarial report for the current code." >&2
     echo "Delete the verdict to review again: rm $verdict" >&2
@@ -532,6 +533,10 @@ else
       cat "$verdict.tmp" "$livedir/why" >&2
       old_faults=""
       keep_fail "the findings of this review are not usable (printed above)" "$(cat "$livedir/why")"
+    elif ! python3 -B scripts/release-rules.py right-hash "$verdict.tmp" "$hash" 2> "$livedir/why"; then
+      cat "$verdict.tmp" "$livedir/why" >&2
+      old_faults=""
+      keep_fail "this review does not name the content hash" "$(cat "$livedir/why")"
     fi
   fi
   # The verdict and its report are committed to a public repo. A name from the
@@ -624,12 +629,12 @@ hash_review="$(deno run --allow-read --allow-run scripts/content-hash.ts "$manif
   echo "REFUSING: content hash changed since ${hash:0:12}… (the verdict covers that hash). Rerun." >&2
   exit 1
 }
-if grep -q -E '^verdict:[[:space:]]*PASS[[:space:]]*$' "$verdict"; then
+if [ "$(says "$verdict")" = PASS ]; then
   rule_holds "$verdict" || exit 1
   echo "review: PASS ($(sed -n '1s/^review-rule: //p' "$verdict"))"
 else
   echo "review did not PASS — see $verdict" >&2
-  grep -E '^verdict:' "$verdict" >&2 || true
+  echo "verdict: $(says "$verdict")" >&2
   exit 1
 fi
 [ "$review_only" -eq 1 ] && { echo "--review-only: stopping after the review."; exit 0; }
@@ -642,7 +647,7 @@ dry_run adversarial-review-dimension-issue
 
 if [ "$factory" = 1 ]; then
   [ "$(deno run --allow-read --allow-run scripts/content-hash.ts "$manifest")" = "$hash" ] || refuse 1 "content hash changed after dry run 2"
-  grep -Eq '^verdict:[[:space:]]*PASS[[:space:]]*$' "$verdict" || refuse 1 "missing PASS after dry run 2"
+  [ "$(says "$verdict")" = PASS ] || refuse 1 "missing PASS after dry run 2"
   rule_holds "$verdict" || exit 1
   [ "${SLOG_BOG_PUBLISH_STOPPED:-}" != 1 ] || refuse 1 "publishing stopped"
   result=0

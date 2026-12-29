@@ -23,7 +23,7 @@ class CommittedReviewsTest(unittest.TestCase):
         cls.template = cls.base / "template"
         cls.template.mkdir()
         (cls.template / "scripts").mkdir()
-        for name in ("check-review-verdicts.sh", "check-committed-reviews.py", "content-hash.ts", "classify.ts"):
+        for name in ("check-review-verdicts.sh", "check-committed-reviews.py", "content-hash.ts", "classify.ts", "verdict_line.py"):
             shutil.copy2(ROOT / "scripts" / name, cls.template / "scripts" / name)
         (cls.template / "scripts/check-review-verdicts.sh").chmod(0o755)
         shutil.copy2(ROOT / "deno.lock", cls.template / "deno.lock")
@@ -155,8 +155,7 @@ class CommittedReviewsTest(unittest.TestCase):
     def test_kept_verdict_is_judged(self):
         self.remove_verdict()
         good = "review-rule: full\ncontent-hash: " + self.hash + "\nverdict: PASS\n"
-        for text, error in [(good + "verdict: FAIL\n", "did not PASS"),
-                            (good + "verdict: PASS\n", "did not PASS"),
+        for text, error in [(good + "verdict: PASS\n", "did not PASS"),
                             (good.replace(self.hash, "a" * 64), "wrong content hash"),
                             (good.split("\n", 1)[1], "name its rule"),
                             (good, None)]:
@@ -164,8 +163,16 @@ class CommittedReviewsTest(unittest.TestCase):
             got = self.kept(error is None)
             if error:
                 self.assertIn(error, got)
-        self.write(self.review, good.replace("PASS", "FAIL"))
-        self.assertIn("not a PASS", self.command(self.repo, ["scripts/check-review-verdicts.sh", "--pending", "feature", "--kept"]).stdout)
+        for fail in (good.replace("PASS", "FAIL"), good + "`verdict: FAIL`\n", "**Verdict: FAIL**\n" + good):
+            self.write(self.review, fail)
+            self.assertIn("a FAIL: publish.sh refuses it", self.command(
+                self.repo, ["scripts/check-review-verdicts.sh", "--pending", "feature", "--kept"]).stdout)
+
+    def test_a_committed_fail_beside_a_pass_refuses(self):
+        self.write(self.review, "content-hash: " + self.hash + "\n`verdict: FAIL`\nverdict: PASS\n")
+        self.git("commit", "-am", "Record both")
+        self.assertIn("NOT-PASS", self.check().stderr)
+        self.assertIn("did not PASS", self.pending().stderr)
 
     def test_kept_does_not_excuse_a_committed_file(self):
         self.write(self.review, "content-hash: " + self.hash + "\nverdict: PASS\n")

@@ -333,7 +333,7 @@ def passed(text, digest, rule):
     hashes = re.findall(r"^[ \t]*[*_`]*content[-_ ]hash[*_`]*[ \t]*:[^\n]*", text, re.M | re.I)
     if any(value.lower() != digest for value in re.findall(r"(?i)\b[0-9a-f]{64}\b", text)):
         return False
-    if hashes != ["content-hash: " + digest] or re.findall(r"^verdict:.*$", text, re.M) != ["verdict: PASS"]:
+    if hashes != ["content-hash: " + digest] or rules["says"](text) != "PASS":
         return False
     try:
         rows = rules["parse_findings"](text)
