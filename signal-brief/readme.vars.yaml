@@ -65,8 +65,9 @@ caveats: |
 
   **Cut lists:** each list that has a limit says when something is missing, in
   `truncated`. In a brief, `omitted` counts the good items that were left out. In
-  a feed, `truncated` stands for entries and categories, `historyTruncated` for
-  first dates and `repeated` for entries with the page or version of a newer one.
+  a feed, `truncated` stands for entries, categories and links,
+  `historyTruncated` for first dates, and `repeated` counts the entries that were
+  left out because another one has the same page or version.
   Text that was cut ends in `...`.
 
   **Text from this extension in other Swamp calls:** Swamp evaluates expressions
@@ -123,8 +124,8 @@ caveats: |
   time when it was first seen. If it was there on the first run, it is dropped.
   The first dates are remembered for all entries in the feed and for the last 500
   that left it, and a later
-  date does not make a known entry new. One that was forgotten counts as new when it
-  comes back.
+  date does not make a known entry new. One that was forgotten gets the date that the feed
+  gives when it comes back, so it can count as new.
   GitHub release feeds give the time of the last edit, so the first time that
   was seen is kept.
 
@@ -150,7 +151,7 @@ caveats: |
   lowest item in the list. The body must be uncompressed; a server that
   compresses it anyway counts as failed. XML whose tags or attributes do not
   fit together counts as failed. The reader accepts smaller faults, and an
-  unknown entity stays as text. An Atom entry needs a link to its page. The connection goes straight to the server, so an HTTP proxy
+  unknown entity stays as text. An HTML tag that never ends hides the text after it. An Atom entry needs a link to its page. The connection goes straight to the server, so an HTTP proxy
   from the environment is not used.
 
   Thanks to Sven Dowideit. His MIT-licensed `@svendowideit/news` was studied

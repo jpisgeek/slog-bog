@@ -125,11 +125,11 @@ export const FeedRecord = z.object({
   history: z.array(Known).describe("First dates of the entries seen lately"),
   historyTruncated: z.boolean().describe("Older first dates were forgotten"),
   truncated: z.boolean().describe(
-    "The feed had more entries, or an entry more categories, than are kept",
+    "The feed had more entries, or an entry more categories, than are kept, or an entry without a usable link had more links than are read",
   ),
   skipped: z.number().int().describe("Entries without a usable link"),
   repeated: z.number().int().describe(
-    "Entries with the page or version of a newer one in the feed",
+    "Entries left out, because another one in the feed has the same page or version",
   ),
 });
 /** What is stored for one feed. */

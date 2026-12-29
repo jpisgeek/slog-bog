@@ -454,8 +454,8 @@ Deno.test("Atom text keeps its characters, and scripts are left out", () => {
 });
 
 Deno.test("the cleaners read a fixed amount, and no deep tree", () => {
-  assertEquals(cleanText("\u200b".repeat(3000) + "x", 10), "");
-  assertEquals(cleanHtml("<b></b>".repeat(20_000) + "x", 10), "");
+  assertEquals(cleanText("\u200b".repeat(3000) + "x", 10), "...");
+  assertEquals(cleanHtml("<b></b>".repeat(20_000) + "x", 10), "...");
   const deep = (levels: number) => () =>
     parse(`<feed>${"<a>".repeat(levels)}${"</a>".repeat(levels)}</feed>`);
   assertEquals(deep(99)().entries, []);
@@ -555,6 +555,10 @@ Deno.test("a long base address does not use up the memory", () => {
     ).entries.length;
   const page = '<link href="ftp://a.example/"/>';
   assertEquals([at(page, 9), at(page, 10)], [1, 0]);
+  const cut = (count: number) =>
+    parse(`<feed><entry><title>a</title>${page.repeat(count)}</entry></feed>`)
+      .truncated;
+  assertEquals([cut(10), cut(11)], [false, true]);
   // A sound file is no link to a page, so it does not count.
   assertEquals(at('<link rel="enclosure" href="a.mp3"/>', 10), 1);
 });
@@ -3092,7 +3096,27 @@ Deno.test("text that was cut says so, also when little is left", () => {
   assertEquals(cleanText("a" + " ".repeat(9000) + "b", 10), "a...");
   assertEquals(cleanHtml(`Fix ${"<b>".repeat(40_000)} more`, 99), "Fix...");
   assertEquals(cleanHtml(`Fix ${"<b>".repeat(30_000)} more`, 99), "Fix more");
-  assertEquals(cleanText("\u200b".repeat(9000), 10), "");
+  // Nothing readable before the cut: there can be more, and it says so.
+  assertEquals(cleanText("\u200b".repeat(9000), 10), "...");
+  assertEquals(cleanText("\u200b".repeat(9), 10), "");
+  const spaces = " ".repeat(20_000);
+  const item = (second: string) =>
+    parse(rss(
+      rssItem(
+        `${spaces}Important update`,
+        "https://a.example/1",
+        undefined,
+        `${spaces}first`,
+      ).replace(
+        "</item>",
+        `<category>${spaces}c</category>${second}</item>`,
+      ),
+    )).entries[0];
+  const { title, text, categories } = item("");
+  assertEquals([title, text, categories], ["...", "...", ["..."]]);
+  const more = "<content:encoded>Second</content:encoded>";
+  assertEquals(item(more).text, "Second");
+  assertEquals(item("<content:encoded> </content:encoded>").text, "...");
 });
 
 Deno.test("a reason or a scorer without visible text is refused", () => {

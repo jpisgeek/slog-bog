@@ -188,9 +188,9 @@ wrong value refuses the whole call, and so does the `listId` of an older list.
 
 **Cut lists:** each list that has a limit says when something is missing, in
 `truncated`. In a brief, `omitted` counts the good items that were left out. In
-a feed, `truncated` stands for entries and categories, `historyTruncated` for
-first dates and `repeated` for entries with the page or version of a newer one.
-Text that was cut ends in `...`.
+a feed, `truncated` stands for entries, categories and links, `historyTruncated`
+for first dates, and `repeated` counts the entries that were left out because
+another one has the same page or version. Text that was cut ends in `...`.
 
 **Text from this extension in other Swamp calls:** Swamp evaluates expressions
 in `--input`, `--input-file` and `--stdin`. `score` takes its arguments as plain
@@ -246,8 +246,9 @@ without a date, or with one more than a day in the future, counts from the time
 when it was first seen. If it was there on the first run, it is dropped. The
 first dates are remembered for all entries in the feed and for the last 500 that
 left it, and a later date does not make a known entry new. One that was
-forgotten counts as new when it comes back. GitHub release feeds give the time
-of the last edit, so the first time that was seen is kept.
+forgotten gets the date that the feed gives when it comes back, so it can count
+as new. GitHub release feeds give the time of the last edit, so the first time
+that was seen is kept.
 
 **Marks** move the item's topics by 0.25 (at most 1 point) and its own feed or
 project by 0.1 (at most 0.5). For an item with several topics, the mean of their
@@ -271,8 +272,9 @@ its lowest ones first; of feeds with equal numbers, the one with the lowest item
 in the list. The body must be uncompressed; a server that compresses it anyway
 counts as failed. XML whose tags or attributes do not fit together counts as
 failed. The reader accepts smaller faults, and an unknown entity stays as text.
-An Atom entry needs a link to its page. The connection goes straight to the
-server, so an HTTP proxy from the environment is not used.
+An HTML tag that never ends hides the text after it. An Atom entry needs a link
+to its page. The connection goes straight to the server, so an HTTP proxy from
+the environment is not used.
 
 Thanks to Sven Dowideit. His MIT-licensed `@svendowideit/news` was studied
 first, and it is the better choice if you want a web page with your news. No

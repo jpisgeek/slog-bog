@@ -315,7 +315,7 @@ export function cleanText(text: string, maxChars: number, cut = false): string {
     .trim();
   const chars = [...plain];
   const whole = !cut && text.length <= most && chars.length <= maxChars;
-  return whole || !plain
+  return whole
     ? plain
     : chars.slice(0, maxChars - 3).join("").trimEnd() + "...";
 }
@@ -475,6 +475,7 @@ function atomText(node: Node, maxChars: number): string {
 
 const MAX_NODES = 2000;
 const MAX_CATEGORIES = 10;
+const MAX_LINKS = 10;
 
 /** What is read of every entry in a feed. */
 export type Head = Pick<FeedEntry, "title" | "link" | "published">;
@@ -493,7 +494,8 @@ function withoutCopies(heads: Head[]): Head[] {
  * have a usable link, the newest first, and gives back those to keep, in its
  * own order. Only then is the list cut, so copies and edited entries cannot use
  * up the limit. `skipped` counts the entries without a link that we can use, and
- * `truncated` says that entries, or categories of a kept entry, were left out.
+ * `truncated` says that entries, or categories of a kept entry, were left out, or
+ * that an entry had more links than we look at, and none of those was usable.
  */
 export function parseFeed(
   body: Uint8Array,
@@ -520,6 +522,7 @@ export function parseFeed(
     base = baseOf(base, channel);
   } else throw new ParseError("not_a_feed");
 
+  let truncated = false;
   // The first link that we can use, of the first ten.
   const linkOf = (node: Node): string | null => {
     const from = baseOf(base, node);
@@ -532,10 +535,11 @@ export function parseFeed(
     const links = elements(node, "link").filter((l) =>
       !atom || (l.attributes.rel ?? "alternate") === "alternate"
     );
-    for (const page of links.slice(0, 10)) {
+    for (const page of links.slice(0, MAX_LINKS)) {
       const link = own(page, atom ? page.attributes.href ?? "" : textOf(page));
       if (link) return link;
     }
+    truncated ||= links.length > MAX_LINKS;
     if (atom) return null;
     // A guid can be any text, so only a complete address is a link.
     const guid = elements(node, "guid")[0];
@@ -579,7 +583,7 @@ export function parseFeed(
       (b.published ?? "").localeCompare(a.published ?? "")
     ),
   );
-  let truncated = kept.length > limits.maxEntries;
+  truncated ||= kept.length > limits.maxEntries;
   const entries = kept.slice(0, limits.maxEntries).map((head): FeedEntry => {
     const node = heads.get(head)!;
     const categories = elements(node, "category");
@@ -591,9 +595,12 @@ export function parseFeed(
       ? atomText
       : (n: Node, max: number) => cleanHtml(textOf(n), max);
     // The first one with text. An image alone has none.
+    // One that was cut before its first word is only "...".
     let text = "";
     for (const summary of names.flatMap((name) => elements(node, name))) {
-      text ||= clean(summary, limits.maxTextChars);
+      if (!text || text === "...") {
+        text = clean(summary, limits.maxTextChars) || text;
+      }
     }
     // In the order of the stored entry, so that equal entries compare equal.
     return {
