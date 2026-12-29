@@ -169,6 +169,12 @@ Deno.test("records of the published version still parse; not-found is strict", (
   assertThrows(() => RankingsSchema.parse({ ...nf, rows: [row] }));
 });
 
+/** The one record of a run: a second write fails the test. */
+function only(written: unknown[]) {
+  assertEquals(written.length, 1);
+  return RankingsSchema.parse(written[0]);
+}
+
 const logs: string[] = [];
 async function runWith(
   fetchImpl: typeof fetch,
@@ -208,14 +214,14 @@ Deno.test("ranks asks for the configured user and records the result", async () 
     asked,
     "https://swamp-club.com/api/v1/leaderboard/locate?q=example-user",
   );
-  assertEquals(RankingsSchema.parse(written[0]).state, "observed");
+  assertEquals(only(written).state, "observed");
 });
 
 Deno.test("a failed lookup is recorded as unavailable, never as zero", async () => {
   const { written } = await runWith(() =>
     Promise.resolve(new Response("nope", { status: 503 }))
   );
-  const r = RankingsSchema.parse(written[0]);
+  const r = only(written);
   assertEquals([r.state, r.observedAt, r.rows], ["unavailable", null, []]);
 });
 
@@ -272,7 +278,7 @@ Deno.test("a non-OK reply cancels the body and logs only a failure class", async
   const { written } = await runWith(() =>
     Promise.resolve(new Response(body, { status: 503 }))
   );
-  assertEquals(RankingsSchema.parse(written[0]).state, "unavailable");
+  assertEquals(only(written).state, "unavailable");
   assertEquals(cancelled, true);
   assertEquals(logs.some((l) => l.includes('"reason":"http-503"')), true);
 });
@@ -380,7 +386,7 @@ Deno.test("ranks records an unknown name as not-found and logs no name", async (
   const { written } = await runWith(() =>
     Promise.resolve(new Response(JSON.stringify(unknown("example-user"))))
   );
-  const r = RankingsSchema.parse(written[0]);
+  const r = only(written);
   assertEquals([written.length, r.state, r.rows], [1, "not-found", []]);
   assertEquals(r.observedAt, r.checkedAt);
   assertEquals(logs.filter((l) => l.startsWith("warning")), [
@@ -397,7 +403,7 @@ Deno.test("only HTTP 200 can say not-found", async () => {
         new Response(JSON.stringify(unknown("example-user")), { status }),
       )
     );
-    assertEquals(RankingsSchema.parse(written[0]).state, "unavailable");
+    assertEquals(only(written).state, "unavailable");
     assertEquals(logs.some((l) => l.includes(`"http-${status}"`)), true);
   }
 });
@@ -410,7 +416,7 @@ Deno.test("the observed time is when the answer came, not when it was asked", as
       came = new Date().toISOString();
       return new Response(JSON.stringify(answer));
     });
-    const r = RankingsSchema.parse(written[0]);
+    const r = only(written);
     assertEquals(r.observedAt! >= came && r.checkedAt >= came, true);
   }
 });
@@ -432,7 +438,7 @@ Deno.test("a timeout is recorded as unavailable", async () => {
         )
       )
     );
-    assertEquals(RankingsSchema.parse(written[0]).state, "unavailable");
+    assertEquals(only(written).state, "unavailable");
   } finally {
     AbortSignal.timeout = orig;
   }
@@ -512,7 +518,7 @@ Deno.test("a partial match keeps nothing of the other user", async () => {
       ),
     )
   );
-  const r = RankingsSchema.parse(written[0]);
+  const r = only(written);
   assertEquals([r.state, r.username, r.rows], [
     "not-found",
     "example-user",
