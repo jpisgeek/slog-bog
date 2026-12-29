@@ -53,15 +53,17 @@ globalArguments:
 ## Caveats
 
 The username has no default; the model refuses to run without one. Use your own
-Swamp Club username, in its exact spelling and case. If the boards do not know
-the name, the run succeeds, logs "User not found" and writes a record with the
-state not-found and no rows. The name can be wrong, or the user can have no
-entry on any board yet; the answer does not say which. A name in the wrong case
-can be recorded as unavailable instead. When a board answers and you are not on
-it, the row says listed false, with no rank and no value: that is an
-observation. A lookup that fails, times out, answers for a different user, omits
-a board, or has a listed row without its value is recorded as unavailable with
-no rows, never as a zero or a null rank.
+Swamp Club username, in its exact spelling and case. The server also matches
+parts of names; this model does not take such a match for you. If your exact
+name is on no board, or the server only offers a longer name that contains it,
+the run succeeds, logs "User not found" and writes a record with the state
+not-found and no rows. The name can be wrong, or the user can have no entry on
+any board yet; the answer does not say which. A name in the wrong upper or lower
+case is recorded as unavailable when the server answers with the correct one.
+When a board answers and you are not on it, the row says listed false, with no
+rank and no value: that is an observation. A lookup that fails, times out,
+answers for an unrelated user, omits a board, or has a listed row without its
+value is recorded as unavailable with no rows, never as a zero or a null rank.
 
 ## Security
 

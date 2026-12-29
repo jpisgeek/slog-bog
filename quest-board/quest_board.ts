@@ -122,46 +122,62 @@ export function parseRanks(
   at: string,
 ): Rankings {
   const d = LocateResponse.parse(raw);
-  // Identity and consistency: the answer is for the query we sent, for the
-  // user we asked about, and each board's found flag agrees with its rows.
-  if (d.query !== username) throw new Error("Leaderboard query mismatch");
-  if (!d.found) {
-    return RankingsSchema.parse({
+  const notFound = () =>
+    RankingsSchema.parse({
       checkedAt: at,
       observedAt: at,
       username,
       state: "not-found",
       rows: [],
     });
+  // Identity and consistency: the answer is for the query we sent, and each
+  // board's found flag agrees with its rows.
+  if (d.query !== username) throw new Error("Leaderboard query mismatch");
+  if (!d.found) return notFound();
+  const { target } = d;
+  if (target !== username) {
+    // The server also matches parts of names: for a name on no board it can
+    // answer with a longer name that contains ours. Only that is "not found".
+    // Our name in another case, in the target or in a row, is a user that
+    // exists; an unrelated target is a wrong answer. Both fail.
+    const ours = username.toLowerCase(), theirs = target.toLowerCase();
+    if (
+      theirs === ours || !theirs.includes(ours) ||
+      BOARDS.some((board) =>
+        d.boards[board].rows.some((r) => r.username.toLowerCase() === ours)
+      )
+    ) throw new Error("Leaderboard identity mismatch");
   }
-  if (d.target !== username) throw new Error("Leaderboard identity mismatch");
   if (!BOARDS.some((board) => d.boards[board].found)) {
     throw new Error("Leaderboard found flag mismatch");
   }
+  const rows = BOARDS.map((board) => {
+    const b = d.boards[board];
+    const match = b.rows.filter((r) => r.username === target);
+    if (match.length > 1) throw new Error("Leaderboard duplicate match");
+    const row = match[0];
+    if (b.found !== !!row) throw new Error("Leaderboard found flag mismatch");
+    if (
+      row?.isMatch === false ||
+      b.rows.some((r) => r.isMatch && r.username !== target)
+    ) {
+      throw new Error("Leaderboard match flag mismatch");
+    }
+    if (!row) return { board, listed: false, rank: null, value: null };
+    // A found row must carry its value: a missing value is a failed
+    // observation (recorded as unavailable), never a null rank or score.
+    const value = board === "streaks" ? row.streak ?? row.score : row.score;
+    if (value === undefined) throw new Error("Leaderboard value missing");
+    return { board, listed: true, rank: row.rank, value };
+  });
+  // The rows of another user are checked above, and never kept.
+  if (target !== username) return notFound();
   return RankingsSchema.parse({
     checkedAt: at,
     observedAt: at,
     username,
     state: "observed",
-    rows: BOARDS.map((board) => {
-      const b = d.boards[board];
-      const mine = b.rows.filter((r) => r.username === username);
-      if (mine.length > 1) throw new Error("Leaderboard duplicate match");
-      const row = mine[0];
-      if (b.found !== !!row) throw new Error("Leaderboard found flag mismatch");
-      if (
-        row?.isMatch === false ||
-        b.rows.some((r) => r.isMatch && r.username !== username)
-      ) {
-        throw new Error("Leaderboard match flag mismatch");
-      }
-      if (!row) return { board, listed: false, rank: null, value: null };
-      // A found row must carry its value: a missing value is a failed
-      // observation (recorded as unavailable), never a null rank or score.
-      const value = board === "streaks" ? row.streak ?? row.score : row.score;
-      if (value === undefined) throw new Error("Leaderboard value missing");
-      return { board, listed: true, rank: row.rank, value };
-    }),
+    rows,
   });
 }
 

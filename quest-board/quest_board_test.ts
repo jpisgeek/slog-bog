@@ -439,3 +439,85 @@ Deno.test("a timeout is recorded as unavailable", async () => {
   assertEquals(asked, 10000);
   assertEquals(logs.some((l) => l.includes('"reason":"timeout"')), true);
 });
+
+// The server matches parts of names (2026-12-29): the query as sent, and the
+// longer name as the target with its rows.
+const partial = (query: string, target: string) => ({
+  ...reply(target),
+  query,
+});
+
+Deno.test("a match on a part of another user's name is not-found", () => {
+  const notFound = (query: string, target: string) =>
+    assertEquals(parseRanks(partial(query, target), query, AT), {
+      checkedAt: AT,
+      observedAt: AT,
+      username: query,
+      state: "not-found",
+      rows: [],
+    });
+  notFound("example-use", "example-user");
+  notFound("xample", "example-user");
+  notFound("EXAMPLE-USE", "example-user");
+  notFound("example-use", "My-Example-User");
+});
+
+Deno.test("another target is refused unless it is a clean partial match", () => {
+  const q = "example-use";
+  const refuse = (what: string, answer: unknown, query = q) =>
+    assertThrows(
+      () => parseRanks(answer, query, AT),
+      Error,
+      "Leaderboard ",
+      what,
+    );
+  refuse("an unrelated target", partial(q, "someone-else"));
+  refuse("a target that is a part of ours", partial(q, "example"));
+  refuse(
+    "our name in another case",
+    partial("EXAMPLE-USER", "example-user"),
+    "EXAMPLE-USER",
+  );
+  for (const username of [q, "Example-Use"]) {
+    const a = partial(q, "example-user");
+    a.boards.week.rows.push({ username, rank: 9, score: 1 });
+    refuse(`a row with ${username}`, a);
+  }
+  refuse("no board at all", {
+    ...partial(q, "example-user"),
+    boards: unknown(q).boards,
+  });
+  const flag = partial(q, "example-user");
+  flag.boards.today.found = true;
+  refuse("a found board without the target", flag);
+  const twice = partial(q, "example-user");
+  twice.boards.week.rows.push({ username: "example-user", rank: 9, score: 1 });
+  refuse("the target twice", twice);
+  const match = partial(q, "example-user");
+  match.boards.week.rows.push(
+    { username: "other", rank: 9, score: 1, isMatch: true } as never,
+  );
+  refuse("the match flag on another row", match);
+  const value = partial(q, "example-user");
+  value.boards.week.rows = [{ username: "example-user", rank: 1 }] as never;
+  refuse("the target without a value", value);
+});
+
+Deno.test("a partial match keeps nothing of the other user", async () => {
+  logs.length = 0;
+  const { written } = await runWith(() =>
+    Promise.resolve(
+      new Response(
+        JSON.stringify(partial("example-user", "my-example-user-2")),
+      ),
+    )
+  );
+  const r = RankingsSchema.parse(written[0]);
+  assertEquals([r.state, r.username, r.rows], [
+    "not-found",
+    "example-user",
+    [],
+  ]);
+  assertEquals(JSON.stringify([written, logs]).includes("my-example"), false);
+  assertEquals(logs.filter((l) => l.startsWith("warning")).length, 1);
+});
