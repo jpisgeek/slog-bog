@@ -258,7 +258,7 @@ Mutating by design, and narrow about it. The only binary this model runs is
 `start`, `shell`, `stop`, `delete`). Every invocation is an argv array that
 never touches a shell on the Mac, always starts with `--tty=false`, and runs
 under a scrubbed environment of `LIMA_HOME`, `HOME`, a fixed `PATH`, and `LANG`.
-Nothing from the calling process's environment reaches the child, and nothing
+Of the calling process's environment only `HOME` reaches the child, and nothing
 from the child's is persisted. Output is capped at two megabytes per stream (16
 for `limactl list`); facts that are stored or logged from it are escaped so a
 terminal cannot act on them and bounded so a resource name stays readable.
