@@ -251,6 +251,11 @@ export function safeText(value: string, max = MAX_DETAIL_CHARS): string {
   return escaped.length > max ? escaped.slice(0, max) + "…" : escaped;
 }
 
+/** Does safeText cut this value? */
+function isShortened(value: string, max = MAX_DETAIL_CHARS): boolean {
+  return safeText(value, Infinity).length > max;
+}
+
 // ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
@@ -869,6 +874,12 @@ function listed(paths: string[]): string[] {
   ];
 }
 
+/** Does a record of these findings leave some out? */
+function isCut(found: ConfigFindings): boolean {
+  return found.blocking.length > MAX_FINDINGS ||
+    found.unknown.length > MAX_FINDINGS;
+}
+
 // ---------------------------------------------------------------------------
 // Ownership and locking
 // ---------------------------------------------------------------------------
@@ -1198,6 +1209,8 @@ export const InstanceSchema = z.object({
   sshLocalPort: z.number().nullable(),
   limaVersion: z.string().nullable(),
   errors: z.array(z.string()),
+  /** True when a text of Lima was shortened, or when problems are given only as a number. */
+  truncated: z.boolean(),
   createdConfigHash: z.string().nullable(),
   lastAction: z.enum([
     "inspect",
@@ -1221,8 +1234,8 @@ export const PlanSchema = z.object({
     "blocked-unmanaged",
     "blocked-prerequisites",
   ]),
-  /** Empty when a provisioning script is not the reviewed one: nothing was rendered. */
-  configHash: z.string(),
+  /** Null when a provisioning script is not the reviewed one: nothing was rendered. */
+  configHash: z.string().regex(HEX64).nullable(),
   imageDigest: z.string(),
   limaVersion: z.string(),
   observedState: z.string(),
@@ -1230,6 +1243,8 @@ export const PlanSchema = z.object({
   validated: z.boolean(),
   diff: z.array(z.string()),
   unknownFields: z.array(z.string()),
+  /** True when diff or unknownFields had more entries than a record keeps. */
+  truncated: z.boolean(),
   prerequisites: z.array(z.string()),
 });
 
@@ -1240,6 +1255,8 @@ export const VerificationSchema = z.object({
   checks: z.array(
     z.object({ name: z.string(), pass: z.boolean(), detail: z.string() }),
   ),
+  /** True when a check found more fields than its detail names. */
+  truncated: z.boolean(),
 });
 
 /** A host observation. */
@@ -1296,6 +1313,7 @@ export async function observe(
     sshLocalPort: null,
     limaVersion: null,
     errors: [],
+    truncated: false,
     createdConfigHash: marker && marker !== "malformed"
       ? marker.configHash
       : null,
@@ -1311,7 +1329,9 @@ export async function observe(
     );
   }
   if (marker === "malformed") {
-    prerequisites.push("ownership marker is unreadable; inspect it by hand");
+    prerequisites.push(
+      "ownership marker is unreadable or from a version before 2026.12.28.1; see Caveats in the README",
+    );
   }
 
   const info = await runLimactl(g, ["info"], signal);
@@ -1379,6 +1399,10 @@ export async function observe(
     instance.errors = problems === 0
       ? []
       : [`Lima reports ${problems} problem(s); limactl list shows them`];
+    instance.truncated = problems > 0 || isShortened(raw.status, 40) ||
+      [raw.dir, raw.vmType, raw.arch, raw.limaVersion].some((text) =>
+        text !== undefined && isShortened(text)
+      );
   }
   return { host, instance, raw, marker };
 }
@@ -1713,9 +1737,13 @@ export const model = {
   }, {
     toVersion: "2026.12.28.1",
     description:
-      "Read real Lima output and correct the port rule; global arguments are unchanged",
+      "Read real Lima output and correct the port rule; global arguments are unchanged. A VM made by an older version is unmanaged: its marker does not prove which VM it belongs to. Look at it, then stop and delete it with limactl; see Caveats in the README",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
+  // Swamp keeps the records of each definition apart, so two definitions with
+  // the same VM name in different homes do not share a record. When limaHome
+  // changes inside one definition, the next record is a new version of the
+  // same name; host and instance records name their home.
   resources: {
     host: {
       description:
@@ -1864,7 +1892,7 @@ export const model = {
         const rendered = scripts && renderTemplate(g, scripts);
         const tooLarge = rendered && configTooLarge(rendered);
         if (tooLarge) prerequisites.push(tooLarge);
-        const configHash = rendered ? await sha256Hex(canonical(rendered)) : "";
+        const configHash = rendered && await sha256Hex(canonical(rendered));
         let validated = false;
         if (rendered && obs.host.limactl === "ok") {
           const tmp = await writeTemplate(g, rendered);
@@ -1883,6 +1911,7 @@ export const model = {
         let action: z.infer<typeof PlanSchema>["action"];
         let diff: string[] = [];
         let unknownFields: string[] = [];
+        let truncated = false;
         if (!scripts || prerequisites.length > 0) {
           action = "blocked-prerequisites";
         } else if (nothingThere(obs, g, id)) action = "create";
@@ -1895,6 +1924,7 @@ export const model = {
             found.unknown.map((p) => `${p} (unknown field, not checked)`),
           );
           diff = listed(found.blocking);
+          truncated = isCut(found);
           const change = await definitionChange(g, scripts, obs.marker);
           if (change) diff.push(`(${change})`);
           action = diff.length === 0 ? "noop" : "replacement-required";
@@ -1910,6 +1940,7 @@ export const model = {
           validated,
           diff,
           unknownFields,
+          truncated,
           prerequisites,
         };
         const handles = await persist(ctx, g, obs);
@@ -1917,12 +1948,12 @@ export const model = {
           await ctx.writeResource("plan", `plan-${g.name}`, plan, {
             tags: {
               action,
-              configHash: configHash.slice(0, 12) || "none",
+              configHash: configHash?.slice(0, 12) ?? "none",
               name: g.name,
             },
           }),
         );
-        if (rendered) {
+        if (rendered && configHash) {
           handles.push(
             await ctx.createFileWriter(
               "config",
@@ -1933,7 +1964,7 @@ export const model = {
         ctx.logger.info("plan for {name}: {action} ({hash})", {
           name: g.name,
           action,
-          hash: configHash.slice(0, 12) || "not rendered",
+          hash: configHash?.slice(0, 12) ?? "not rendered",
         });
         return { dataHandles: handles };
       },
@@ -2159,6 +2190,7 @@ export const model = {
           observedAt: new Date().toISOString(),
           pass: checks.every((c) => c.pass),
           checks,
+          truncated: isCut(compareConfig(g, scripts, obs.raw?.config)),
         };
         const handles = await persist(ctx, g, obs);
         handles.push(

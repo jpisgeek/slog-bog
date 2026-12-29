@@ -112,6 +112,24 @@ caveats: |-
   An unreadable marker does: look at `<limaHome>/.swamp-owned/<name>.json`
   and remove it.
 
+  A VM that a version before 2026.12.28.1 made is `unmanaged` after the
+  update, and there is no migration. Its marker holds no create ID and no
+  inode, so it does not prove that the VM of that name is still the one that
+  was made, and `destroy` could delete another VM. Look at it with
+  `LIMA_HOME=<limaHome> limactl list`. If it is the right one and you need
+  nothing from its disk, run `LIMA_HOME=<limaHome> limactl stop <name>` and
+  `LIMA_HOME=<limaHome> limactl delete <name>`, then remove
+  `<limaHome>/.swamp-owned/<name>.json`. After that, `plan` and `create` work.
+
+  Records: Swamp keeps the records of each definition apart, so two
+  definitions with the same VM name in different homes do not share a record.
+  If you change `limaHome` inside one definition, the next record becomes the
+  newest version under the same name. `host` and `instance` records name their
+  home, so read it before you compare two versions. `truncated` is true when a
+  record leaves something out: more than 50 fields in a `plan` or a
+  `verification`, or in an `instance` a shortened text or problems that are
+  given only as a number.
+
   `destroy` is its own method with its own
   arguments: the exact name typed back, a preservation decision, a fresh
   inspection, and a stopped instance. It is never a rollback step. `verify`
@@ -177,6 +195,8 @@ security: |-
   A Lima home inside the directory of another VM is refused, because Lima
   deletes that whole directory with the VM. For the same reason `destroy`
   refuses while the VM's directory holds a directory that Lima did not make.
+  It does not look for foreign files: a file that you put into the VM's
+  directory is deleted with the VM.
 
   Guest ports: the last forwarding rule ignores every port that is not
   listed, on any guest address. Versions before 2026.12.28.1 had a rule that

@@ -117,12 +117,12 @@ inspected. Never a rollback step.
 
 ### Data written
 
-| resource       | lifetime | fields                                                                                                                                                                                                  | description                                                                                                                                       |
-| -------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `host`         | infinite | `observedAt`, `limactl`, `limaVersion`, `expectedLimaVersion`, `vmTypeSupported`, `limaHome`, `hostOs`, `hostArch`, `instancesInHome`, `prerequisites`                                                  | What the Mac and its limactl offer: version, backend support, the dedicated home, and every unmet prerequisite.                                   |
-| `instance`     | infinite | `observedAt`, `name`, `limaHome`, `state`, `status`, `dir`, `vmType`, `arch`, `cpus`, `memoryBytes`, `diskBytes`, `sshLocalPort`, `limaVersion`, `errors`, `createdConfigHash`, `lastAction`, `changed` | Observed state of the one instance this model may own: missing, unmanaged, owned, an orphan marker, or unknown, with Lima's own status and sizes. |
-| `plan`         | infinite | `renderedAt`, `action`, `configHash`, `imageDigest`, `limaVersion`, `observedState`, `observedStatus`, `validated`, `diff`, `unknownFields`, `prerequisites`                                            | The rendered configuration's hash, the action it implies, the keys that drifted, and what still blocks it.                                        |
-| `verification` | infinite | `observedAt`, `pass`, `checks`                                                                                                                                                                          | Isolation and identity checks against the running guest, each named with its own pass/fail.                                                       |
+| resource       | lifetime | fields                                                                                                                                                                                                               | description                                                                                                                                       |
+| -------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`         | infinite | `observedAt`, `limactl`, `limaVersion`, `expectedLimaVersion`, `vmTypeSupported`, `limaHome`, `hostOs`, `hostArch`, `instancesInHome`, `prerequisites`                                                               | What the Mac and its limactl offer: version, backend support, the dedicated home, and every unmet prerequisite.                                   |
+| `instance`     | infinite | `observedAt`, `name`, `limaHome`, `state`, `status`, `dir`, `vmType`, `arch`, `cpus`, `memoryBytes`, `diskBytes`, `sshLocalPort`, `limaVersion`, `errors`, `truncated`, `createdConfigHash`, `lastAction`, `changed` | Observed state of the one instance this model may own: missing, unmanaged, owned, an orphan marker, or unknown, with Lima's own status and sizes. |
+| `plan`         | infinite | `renderedAt`, `action`, `configHash`, `imageDigest`, `limaVersion`, `observedState`, `observedStatus`, `validated`, `diff`, `unknownFields`, `truncated`, `prerequisites`                                            | The rendered configuration's hash, the action it implies, the keys that drifted, and what still blocks it.                                        |
+| `verification` | infinite | `observedAt`, `pass`, `checks`, `truncated`                                                                                                                                                                          | Isolation and identity checks against the running guest, each named with its own pass/fail.                                                       |
 
 ## Example
 
@@ -227,6 +227,23 @@ yourself. A marker of this model that is left without a VM does not block the
 next `create`. An unreadable marker does: look at
 `<limaHome>/.swamp-owned/<name>.json` and remove it.
 
+A VM that a version before 2026.12.28.1 made is `unmanaged` after the update,
+and there is no migration. Its marker holds no create ID and no inode, so it
+does not prove that the VM of that name is still the one that was made, and
+`destroy` could delete another VM. Look at it with
+`LIMA_HOME=<limaHome> limactl list`. If it is the right one and you need nothing
+from its disk, run `LIMA_HOME=<limaHome> limactl stop <name>` and
+`LIMA_HOME=<limaHome> limactl delete <name>`, then remove
+`<limaHome>/.swamp-owned/<name>.json`. After that, `plan` and `create` work.
+
+Records: Swamp keeps the records of each definition apart, so two definitions
+with the same VM name in different homes do not share a record. If you change
+`limaHome` inside one definition, the next record becomes the newest version
+under the same name. `host` and `instance` records name their home, so read it
+before you compare two versions. `truncated` is true when a record leaves
+something out: more than 50 fields in a `plan` or a `verification`, or in an
+`instance` a shortened text or problems that are given only as a number.
+
 `destroy` is its own method with its own arguments: the exact name typed back, a
 preservation decision, a fresh inspection, and a stopped instance. It is never a
 rollback step. `verify` reads the guest as well as Lima's config: actual mounts,
@@ -290,7 +307,9 @@ holds Lima's private SSH key and the ownership markers.
 
 A Lima home inside the directory of another VM is refused, because Lima deletes
 that whole directory with the VM. For the same reason `destroy` refuses while
-the VM's directory holds a directory that Lima did not make.
+the VM's directory holds a directory that Lima did not make. It does not look
+for foreign files: a file that you put into the VM's directory is deleted with
+the VM.
 
 Guest ports: the last forwarding rule ignores every port that is not listed, on
 any guest address. Versions before 2026.12.28.1 had a rule that Lima does not

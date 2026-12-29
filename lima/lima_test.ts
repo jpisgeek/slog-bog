@@ -33,6 +33,7 @@ import {
   configTooLarge,
   GlobalArgsSchema,
   guestMountsCheck,
+  InstanceSchema,
   limactlArgs,
   markerPath,
   model as behavior,
@@ -41,6 +42,7 @@ import {
   ownership,
   parseInfo,
   parseList,
+  PlanSchema,
   readDirIdentity,
   renderTemplate,
   requireNoForeignContent,
@@ -48,6 +50,7 @@ import {
   safeText,
   sha256Hex,
   validatePaths,
+  VerificationSchema,
 } from "./lima.ts";
 
 const DIGEST = "sha256:" + "7d".repeat(32);
@@ -1894,7 +1897,9 @@ Deno.test("plan: a script that is not the reviewed one is not rendered, hashed o
     await behavior.methods.plan.execute({}, r.ctx as any);
     const plan = r.written["plan-assistant-vm"] as any;
     assertEquals(plan.action, "blocked-prerequisites");
-    assertEquals(plan.configHash, "");
+    assertEquals(plan.configHash, null);
+    assertEquals(PlanSchema.parse(plan), plan);
+    assert(!PlanSchema.safeParse({ ...plan, configHash: "" }).success);
     assertEquals(plan.validated, false);
     assertStringIncludes(plan.prerequisites.join(), "hash mismatch");
     assert(!JSON.stringify(r).includes("config-assistant-vm"));
@@ -2384,6 +2389,105 @@ Deno.test("all persisted process strings are escaped and bounded; verification u
     ]);
     const checks = configChecks(g, [], { ...inst.config, vmType: attack });
     assert(!JSON.stringify(checks).includes(attack));
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("a record says when it leaves entries out: 50 fit, 51 do not", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const { inst } = await ownedFixture(f, "Running");
+    await f.set("out.shell", "aarch64\nubuntu 24.04\n/ ext4;\nrunning\n");
+    // Unknown fields: off ones are listed as not checked, set ones block.
+    for (const value of [false, true]) {
+      for (const count of [50, 51]) {
+        const extra = Object.fromEntries(
+          Array.from({ length: count }, (_, i) => [`extra${i}`, value]),
+        );
+        await f.set(
+          "out.list",
+          JSON.stringify({ ...inst, config: { ...inst.config, ...extra } }),
+        );
+        const r = fakeCtx(withFake(f));
+        await behavior.methods.plan.execute({}, r.ctx as any);
+        await behavior.methods.verify.execute({}, r.ctx as any);
+        const plan = PlanSchema.parse(r.written["plan-assistant-vm"]);
+        const seen = VerificationSchema.parse(
+          r.written["verification-assistant-vm"],
+        );
+        const list = value ? plan.diff : plan.unknownFields;
+        assertEquals(list.length, count);
+        assertEquals(list.at(-1) === "(1 more)", count === 51);
+        assertEquals(plan.truncated, count === 51);
+        assertEquals(seen.truncated, count === 51);
+        const named = seen.checks.filter((c) => c.detail.includes("(1 more)"));
+        assertEquals(named.length, count === 51 ? 1 : 0);
+      }
+    }
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("an instance record says when a text of Lima is not there in full", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const { inst } = await ownedFixture(f);
+    const long = "z".repeat(5000);
+    for (
+      const [over, truncated] of [
+        [{}, false],
+        [{ errors: [] }, false],
+        [{ errors: ["a problem"] }, true],
+        [{ arch: long }, true],
+        [{ vmType: long }, true],
+        [{ limaVersion: long }, true],
+        [{ dir: long }, true],
+        [{ status: "z".repeat(40) }, false],
+        [{ status: "z".repeat(41) }, true],
+      ] as const
+    ) {
+      await f.set("out.list", JSON.stringify({ ...inst, ...over }));
+      const r = fakeCtx(withFake(f));
+      await behavior.methods.inspect.execute({}, r.ctx as any);
+      const saved = InstanceSchema.parse(r.written["instance-assistant-vm"]);
+      assertEquals(saved.truncated, truncated, Object.keys(over).join());
+    }
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+Deno.test("a VM with the marker of an older version is unmanaged and never touched", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const { g } = await ownedFixture(f);
+    const marker = JSON.parse(await Deno.readTextFile(markerPath(g)));
+    delete marker.createId;
+    delete marker.instanceInode;
+    const old = JSON.stringify(marker);
+    await Deno.writeTextFile(markerPath(g), old);
+    const r = fakeCtx(withFake(f));
+    await behavior.methods.inspect.execute({}, r.ctx as any);
+    assertEquals(
+      (r.written["instance-assistant-vm"] as any).state,
+      "unmanaged",
+    );
+    const { start, stop, destroy } = behavior.methods;
+    const door = { confirmName: g.name, preservation: "no-unique-data" };
+    for (
+      const run of [
+        () => start.execute({}, r.ctx as any),
+        () => stop.execute({}, r.ctx as any),
+        () => destroy.execute(door, r.ctx as any),
+      ]
+    ) await assertRejects(run, Error, "from a version before 2026.12.28.1");
+    assert(!(await f.calls()).some((c) => / (start|stop|delete) /.test(c)));
+    assertEquals(await Deno.readTextFile(markerPath(g)), old);
   } finally {
     await Deno.remove(f.dir, { recursive: true });
   }
