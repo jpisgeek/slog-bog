@@ -212,8 +212,9 @@ means, and off can also mean that a protection is off. Look such a field up in
 the Lima release notes. `inspect`, `stop` and `destroy` do not depend on the
 configuration. A provisioning script with `{{` in it is refused, because Lima
 reads it as a template and could give the guest another script than the reviewed
-one. The rendered configuration, scripts included, can be 1 MiB at most; `plan`
-does not store a larger one.
+one. The rendered configuration, scripts included, can be 1 MiB at most,
+measured as the compact JSON that Lima prints. `plan` stores no configuration
+over that limit. The stored file is indented, so it can be a little larger.
 
 This model does not roll back a create that fails part-way, on purpose, because
 a half-made VM with its logs is worth more to the person fixing it than a clean

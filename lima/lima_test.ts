@@ -1127,6 +1127,7 @@ Deno.test("create: refuses a wrong hash and a name collision; on success writes 
         config: printed(g),
       }),
     );
+    const before = (await f.calls()).length;
     const r = fakeCtx(g);
     await behavior.methods.create.execute({ configHash: hash }, r.ctx as any);
     const inst = r.written["instance-assistant-vm"] as any;
@@ -1139,6 +1140,12 @@ Deno.test("create: refuses a wrong hash and a name collision; on success writes 
         /^--tty=false create --name assistant-vm \S+\.yaml$/.test(c)
       ),
       calls.join("|"),
+    );
+    // Two checks in this create: before the lock and again under it.
+    assertEquals(
+      calls.slice(before).map((c) => c.split(" ")[1])
+        .filter((c) => c === "validate" || c === "create"),
+      ["validate", "validate", "create"],
     );
     const marker = JSON.parse(
       await Deno.readTextFile(markerPath(GlobalArgsSchema.parse(g))),
