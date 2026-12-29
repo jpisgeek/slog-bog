@@ -486,6 +486,7 @@ export async function runLimactl(
     () => deadline.abort(new Error("deadline")),
     timeoutSec * 1000,
   );
+  // swamp-quality-ignore deno-command: limactl is the only interface to Lima; the program must be named limactl, it gets an argument list without a host shell, and time and output are bounded
   const cmd = new Deno.Command(g.limactlPath, {
     args: limactlArgs(sub),
     env: childEnv(g),
