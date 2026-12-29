@@ -2444,7 +2444,7 @@ Deno.test("the user's home and Lima's default home are refused in any case", () 
 
 Deno.test("Lima's default home behind a linked user home is refused in any case", async () => {
   const dir = await Deno.realPath(await Deno.makeTempDir());
-  const home = Deno.env.get("HOME")!;
+  const home = Deno.env.get("HOME");
   try {
     await Deno.mkdir(`${dir}/real`);
     await Deno.symlink(`${dir}/real`, `${dir}/link`);
@@ -2461,7 +2461,8 @@ Deno.test("Lima's default home behind a linked user home is refused in any case"
     }
     await validateHome(g("own"));
   } finally {
-    Deno.env.set("HOME", home);
+    if (home === undefined) Deno.env.delete("HOME");
+    else Deno.env.set("HOME", home);
     await Deno.remove(dir, { recursive: true });
   }
 });
