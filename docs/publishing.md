@@ -211,12 +211,20 @@ row that it cannot read, a private name, a bad report, or an error of Codex.
 - If the answer says FAIL, it stays the verdict of this content. The kept file
   says `verdict: FAIL`, gives the reason and quotes the answer. The content is
   not reviewed again. Without this, a new try could turn a FAIL into a PASS.
-- One line that says FAIL is enough, also beside a PASS. A PASS needs exactly one
-  verdict line and the right content hash. `scripts/verdict_line.py` reads the
+- One verdict line that says FAIL is enough, in any quotes, case or line end,
+  also beside a PASS.
+- A PASS needs exactly one verdict line, exactly `verdict: PASS`, and exactly one
+  line with the right content hash. No other line may have "verdict" and "FAIL"
+  together. Two texts do not count: the JSON report, and the sentence of our own
+  form that says when a verdict is FAIL. `scripts/verdict_line.py` reads the
   verdict for new, kept and committed reviews.
-- If the answer says PASS, it is not kept, and the review must run again. The
-  gate cannot accept it: a wrong quote means that nobody showed that the fault
-  is old.
+- Any other answer is no verdict. It is not kept, and the review must run again.
+  The same is true for a PASS that the gate cannot use: a wrong quote means that
+  nobody showed that the fault is old.
+- An answer that is not kept leaves a trace. `publish.sh` prints all of it, so it
+  is in the log of the factory, and saves it in the Git folder of the checkout,
+  under `refused-reviews/<name>/`. The next review of this content says how many
+  answers were refused before.
 - A review in parts is stricter, as before: a part without a usable PASS makes
   the whole review a permanent FAIL.
 - A private name is never kept. The file then has the FAIL and the reason only.

@@ -43,7 +43,7 @@ class CommittedReviewsTest(unittest.TestCase):
                                  "scripts/content-hash.ts", "feature/manifest.yaml"]).stdout.strip()
         cls.review = "reviews/feature/" + cls.hash + ".md"
         (cls.template / cls.review).parent.mkdir(parents=True)
-        (cls.template / cls.review).write_text("verdict: PASS\n\nSynthetic existing verdict.\n")
+        (cls.template / cls.review).write_text("content-hash: " + cls.hash + "\nverdict: PASS\n\nSynthetic existing verdict.\n")
         cls.command(cls.template, ["git", "add", "."])
         cls.command(cls.template, ["git", "commit", "-m", "Synthetic reviewed baseline"])
 
@@ -174,6 +174,13 @@ class CommittedReviewsTest(unittest.TestCase):
         self.assertIn("NOT-PASS", self.check().stderr)
         self.assertIn("did not PASS", self.pending().stderr)
 
+    def test_a_committed_pass_needs_the_exact_hash_line(self):
+        for line in ("content-hash: " + "a" * 64, "", "content-hash: " + self.hash + "\r"):
+            self.write(self.review, line + "\nverdict: PASS\n")
+            self.git("commit", "-am", "Record " + repr(line))
+            self.assertIn("NOT-PASS", self.check().stderr)
+            self.assertIn("wrong content hash", self.pending().stderr)
+
     def test_kept_does_not_excuse_a_committed_file(self):
         self.write(self.review, "content-hash: " + self.hash + "\nverdict: PASS\n")
         self.git("commit", "-am", "Record review")
@@ -301,7 +308,7 @@ class CommittedReviewsTest(unittest.TestCase):
         digest = self.command(self.repo, command).stdout.strip()
         self.git("rm", self.review)
         review = "reviews/feature/" + digest + ".md"
-        self.write(review, "verdict: PASS\n\nSynthetic reviewed release inputs.\n")
+        self.write(review, "content-hash: " + digest + "\nverdict: PASS\n\nSynthetic reviewed release inputs.\n")
         self.git("add", ".")
         self.git("commit", "-m", "Synthetic reviewed package with imports and assets")
         self.check(allowed=True)

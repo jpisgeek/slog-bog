@@ -14,7 +14,7 @@ import stat
 import subprocess
 import sys
 
-from verdict_line import says
+from verdict_line import names_hash, says
 
 
 class Rejected(Exception):
@@ -252,15 +252,15 @@ class Checker:
                 reports.append("DEBT     " + name + "  missing exact-hash verdict  HEAD=" + self.head + "  [CI baseline; no release authority]")
                 continue
             verdict_bytes = (held or self.verify_file(verdict, before_index))[1]
+            verdict_text = verdict_bytes.decode(errors="replace")
+            # A review in parts names the hash in its receipt, which validate() checks below.
+            in_parts = b"review-parts:" in verdict_bytes or b'"partIndex":' in verdict_bytes
+            right = in_parts or names_hash(verdict_text, content_hash)
             if name == pending:
-                lines = verdict_bytes.split(b"\n")
-                if not any(line.startswith(b"review-parts:") for line in lines):
-                    require([line for line in lines if line.startswith(b"content-hash:")] ==
-                            [b"content-hash: " + content_hash.encode()], "wrong content hash in " + verdict)
-                require(says(verdict_bytes.decode(errors="replace")) == "PASS", "review did not PASS: " + verdict)
-            # Keep the existing anchored PASS rule and content-hash reuse policy.
-            passed = says(verdict_bytes.decode(errors="replace")) == "PASS"
-            if b"review-parts:" in verdict_bytes or b'"partIndex":' in verdict_bytes:
+                require(right, "wrong content hash in " + verdict)
+                require(says(verdict_text) == "PASS", "review did not PASS: " + verdict)
+            passed = right and says(verdict_text) == "PASS"
+            if in_parts:
                 for script in ("scripts/review_parts.py", "scripts/release-rules.py",
                                "review/secrets-security-pass.md", "scripts/classify.ts"):
                     before_files[script] = self.verify_file(script, before_index)
@@ -280,7 +280,7 @@ class Checker:
                 reports.append("DEBT     " + name + "  committed non-PASS  HEAD=" + self.head + "  blob=" + self.tree[verdict][2] + "  [CI baseline; no release authority]")
                 continue
             require(passed,
-                    "NOT-PASS " + name + " (committed verdict does not contain the required PASS line)")
+                    "NOT-PASS " + name + " (the committed verdict has no clear PASS for exactly this content)")
             source = "kept, not committed" if held else "blob=" + self.tree[verdict][2]
             reports.append("PASS     " + name + "  " + content_hash + "  HEAD=" + self.head + "  " + source)
         for manifest, (files, content_hash) in resolved.items():

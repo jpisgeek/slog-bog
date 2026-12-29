@@ -105,6 +105,7 @@ run_check() {
     schema) schema ;;
     evidence)
       deno cache "${lock[@]}" scripts/content-hash.ts
+      python3 -B -m unittest discover -s tests -p verdict_line_test.py
       python3 -B -m unittest discover -s tests -p committed_reviews_test.py ;;
     publish)
       scripts/public-checks_test.sh

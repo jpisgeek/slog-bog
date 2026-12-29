@@ -233,7 +233,7 @@ if part:
     text = "content-hash: " + digest + "\n" + text
 elif env("STUB_HASH") != "none":
     digest = re.search(r"^content-hash: ([0-9a-f]{64})$", prompt, re.M)[1]
-    text = "content-hash: " + (env("STUB_HASH") or digest) + "\n" + text
+    text = "content-hash: " + {None: digest, "CRLF": digest + "\r"}.get(env("STUB_HASH"), env("STUB_HASH")) + "\n" + text
 m = re.search(r"=== \w{32} ADVERSARIAL SKELETON ===\n(.*?)\n=== \w{32} END ADVERSARIAL SKELETON ===", prompt, re.S)
 if m:
     rep = json.loads(m.group(1))
@@ -256,7 +256,7 @@ if m:
     elif mode == "no-note":
         rep["dimensions"][1].update(verdict="issue", note=" ")
     text += "\n## Adversarial report\n```json\n" + json.dumps(rep, indent=2) + "\n```\n"
-open(sys.argv[1], "w").write(text)
+open(sys.argv[1], "w", newline="").write(text)
 sys.exit(int(env("STUB_CODEX_RC") or 0))
 PY
 STUB
@@ -1305,7 +1305,9 @@ export STUB_REPORT=missing-id
 run_publish JP-GO
 check "an unusable report of a PASS leaves no folder behind" eval '[ $rc -ne 0 ] && has "is not a FAIL and is not kept" && [ ! -e "$case_dir/reviews" ]'
 
-for wrong in none "$(printf 'a%.0s' $(seq 64))"; do
+# The answers that were refused, in the Git folder of the case.
+refused() { find "$(git -C "$case_dir" rev-parse --path-format=absolute --git-common-dir)/refused-reviews/pubtest" -type f 2>/dev/null; }
+for wrong in none "$(printf 'a%.0s' $(seq 64))" CRLF; do
   new_case
   export STUB_HASH="$wrong"
   run_publish "" --review-only
@@ -1313,6 +1315,7 @@ for wrong in none "$(printf 'a%.0s' $(seq 64))"; do
   unset STUB_HASH
   run_publish "" --review-only
   check "and another review can follow in the same checkout" eval '[ $rc = 0 ] && [ "$(codex_calls)" = 2 ] && report'
+  check "and says that an answer was refused before" eval 'has "NOTE: 1 earlier answer(s) for this content were refused" && [ "$(refused | wc -l)" -eq 1 ]'
   new_case
   export STUB_HASH="$wrong" STUB_VERDICT=FAIL
   run_publish "" --review-only
@@ -1328,7 +1331,15 @@ both_case() {
     git -c user.name=t -c user.email=t@example.com commit -q -m "One extension" )
   export STUB_REAL_VERDICTS=1
 }
-for line in '`verdict: FAIL`' '**Verdict: FAIL**' '> verdict: FAIL (one block)'; do
+new_case
+export STUB_FINDING="$(printf 'none\n\n## Checked and clean\nThe previous FAIL verdict is repaired.')"
+run_publish "" --review-only
+check "a PASS beside text with verdict and FAIL is no verdict" eval '[ $rc -ne 0 ] && has "neither PASS nor FAIL clearly" && [ ! -e "$case_dir/reviews" ]'
+check "and its whole answer is in the output and in a file" eval 'has "The previous FAIL verdict is repaired." && has "== REFUSED ANSWER" && grep -q "The previous FAIL verdict" "$(refused)" && grep -qx "verdict: PASS" "$(refused)"'
+run_publish "" --review-only
+check "a second one leaves a second trace" eval '[ $rc -ne 0 ] && [ "$(codex_calls)" = 2 ] && [ "$(refused | wc -l)" -eq 2 ]'
+
+for line in '"verdict": FAIL' '`verdict: FAIL`' '**Verdict: FAIL**' '> verdict: FAIL (one block)'; do
   both_case
   export STUB_VERDICT="$(printf 'PASS\n%s' "$line")"
   run_publish "" --prepare facts

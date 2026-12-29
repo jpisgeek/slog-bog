@@ -439,6 +439,9 @@ else
     fi
   fi
   echo "review rule: $rule"
+  refused="$(git rev-parse --path-format=absolute --git-common-dir)/refused-reviews/$name"
+  earlier="$({ find "$refused" -type f -name "$hash.*" 2>/dev/null || true; } | wc -l | tr -d ' ')"
+  [ "$earlier" = 0 ] || echo "NOTE: $earlier earlier answer(s) for this content were refused: $refused/$hash.*"
   # A random key in each border line, so no file can end its own block or add a
   # false one.
   key="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
@@ -472,14 +475,23 @@ else
   python3 scripts/release-rules.py whole-fits "$model" "$prompt" || fits=$?
   # keep_fail <what is wrong> <reason> [--no-text]: the gate cannot use this answer.
   # A FAIL stays the verdict of this content, or a new try could turn it into a PASS.
-  # Any other answer is no verdict, and the review can run again.
+  # Any other answer is no verdict, and the review can run again. It leaves a trace: the
+  # whole answer goes to the output (the factory's log) and to a file in the Git folder.
   keep_fail() {
     local rc=0 what="$1"; shift
     python3 -B scripts/release-rules.py keep-fail "$verdict.tmp" "$@" || rc=$?
     report_path=""
     case "$rc" in
       0) echo "KEPT AS FAIL: $what. The answer says FAIL, so this content is not reviewed again." >&2 ;;
-      3) rm -f "$verdict.tmp" "$skeleton"; echo "REFUSING: $what. The answer is not a FAIL and is not kept. Rerun." >&2; exit 1 ;;
+      3)
+        rm -f "$skeleton"
+        mkdir -p "$refused" && trace="$(mktemp "$refused/$hash.$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")" &&
+          { printf 'refused: %s\n' "$what"; cat "$verdict.tmp"; } > "$trace" ||
+          { echo "REFUSING: $what, and the answer could not be put in the log. Read $verdict.tmp first." >&2; exit 1; }
+        { echo "== REFUSED ANSWER, word for word =="; cat "$verdict.tmp"; printf '\n== END OF THE REFUSED ANSWER ==\n'; } >&2
+        rm -f "$verdict.tmp"
+        echo "Trace: $trace" >&2
+        echo "REFUSING: $what. The answer is not a FAIL and is not kept. Rerun." >&2; exit 1 ;;
       *) rm -f "$skeleton"; echo "REFUSING: $what, and the answer could not be kept. Read $verdict.tmp first." >&2; exit 1 ;;
     esac
   }
@@ -493,7 +505,7 @@ else
     old_faults="$(cat "$livedir/old")"
     report_input="$livedir/cross"
     scan_inputs+=("$livedir/answers")
-    if ! grep -qx 'verdict: PASS' "$verdict.tmp"; then report_path=""; fi
+    if [ "$(says "$verdict.tmp")" != PASS ]; then report_path=""; fi
   elif [ "$fits" -ne 0 ]; then
     rm -f "$prompt" "$skeleton"; echo "REFUSING: the reviewer cannot take this prompt. Nothing was sent." >&2; exit 1
   else
@@ -533,10 +545,10 @@ else
       cat "$verdict.tmp" "$livedir/why" >&2
       old_faults=""
       keep_fail "the findings of this review are not usable (printed above)" "$(cat "$livedir/why")"
-    elif ! python3 -B scripts/release-rules.py right-hash "$verdict.tmp" "$hash" 2> "$livedir/why"; then
+    elif ! python3 -B scripts/release-rules.py clear "$verdict.tmp" "$hash" 2> "$livedir/why"; then
       cat "$verdict.tmp" "$livedir/why" >&2
       old_faults=""
-      keep_fail "this review does not name the content hash" "$(cat "$livedir/why")"
+      keep_fail "this review has no clear verdict for this content hash" "$(cat "$livedir/why")"
     fi
   fi
   # The verdict and its report are committed to a public repo. A name from the
