@@ -81,6 +81,20 @@ export function deniedMountRoots(home: string | undefined): string[] {
   return roots;
 }
 
+/**
+ * Is the path this root, or below it? Without regard to case, because the disk
+ * of a Mac normally ignores it. Every comparison of two places goes here.
+ */
+function isWithin(path: string, root: string): boolean {
+  return `${path}/`.toLowerCase().startsWith(`${root}/`.toLowerCase());
+}
+
+/** The user's home itself, or Lima's default home or a place in it. */
+function isDefaultHome(path: string, home: string, limaDefault: string) {
+  return (isWithin(path, home) && isWithin(home, path)) ||
+    isWithin(path, limaDefault);
+}
+
 /** True when a mount location sits at or under a denied host root, or names a credential directory. */
 export function mountIsDenied(
   location: string,
@@ -91,12 +105,9 @@ export function mountIsDenied(
       if (location === "/") return true;
       continue;
     }
-    if (
-      location === root || location.startsWith(root + "/") ||
-      root.startsWith(location + "/")
-    ) return true;
+    if (isWithin(location, root) || isWithin(root, location)) return true;
   }
-  return /\/\.(ssh|swamp|gnupg|aws|config)(\/|$)/.test(location);
+  return /\/\.(ssh|swamp|gnupg|aws|config)(\/|$)/i.test(location);
 }
 
 function canonicalPath(p: string): boolean {
@@ -210,8 +221,7 @@ const GlobalArgsObjectSchema = z.object({
 export const GlobalArgsSchema = GlobalArgsObjectSchema
   .refine((g) => {
     const home = Deno.env.get("HOME");
-    return !home || (g.limaHome !== home && g.limaHome !== `${home}/.lima` &&
-      !g.limaHome.startsWith(`${home}/.lima/`));
+    return !home || !isDefaultHome(g.limaHome, home, `${home}/.lima`);
   }, {
     message: "limaHome must be dedicated, not HOME or the default Lima home",
   })
@@ -1477,13 +1487,27 @@ function identity(ctx: Ctx): Identity {
   };
 }
 
+/**
+ * A record belongs to one VM name in one Lima home. The name ends with a hash
+ * of the home, so a definition that moves to another home gets new records.
+ */
+async function recordName(
+  spec: "host" | "instance" | "plan" | "verification",
+  g: GlobalArgs,
+): Promise<string> {
+  return `${spec}-${g.name}-${(await sha256Hex(g.limaHome)).slice(0, 32)}`;
+}
+
 async function persist(ctx: Ctx, g: GlobalArgs, obs: Observation) {
-  const host = await ctx.writeResource("host", `host-${g.name}`, obs.host, {
-    tags: { limactl: obs.host.limactl, name: g.name },
-  });
+  const host = await ctx.writeResource(
+    "host",
+    await recordName("host", g),
+    obs.host,
+    { tags: { limactl: obs.host.limactl, name: g.name } },
+  );
   const instance = await ctx.writeResource(
     "instance",
-    `instance-${g.name}`,
+    await recordName("instance", g),
     obs.instance,
     {
       tags: {
@@ -1564,8 +1588,7 @@ export async function validateHome(g: GlobalArgs): Promise<string[]> {
   const realDefault = await resolvedPath(`${home}/.lima`);
   const real = await resolvedPath(g.limaHome);
   if (
-    real !== g.limaHome || real === realHome || real === realDefault ||
-    real.startsWith(realDefault + "/")
+    real !== g.limaHome || isDefaultHome(real, realHome, realDefault)
   ) {
     throw new Error(
       "limaHome must be canonical and dedicated, not a default-home alias",
@@ -1602,9 +1625,7 @@ export async function validatePaths(g: GlobalArgs): Promise<void> {
       target !== mount.location || homes.some((h) => mountIsDenied(target, h))
     ) throw new Error("mount target is denied or aliased");
     // The home holds Lima's private SSH key, the VM's files and our markers.
-    const under = (a: string, b: string) =>
-      `${a}/`.toLowerCase().startsWith(`${b}/`.toLowerCase());
-    if (under(target, real) || under(real, target)) {
+    if (isWithin(target, real) || isWithin(real, target)) {
       throw new Error("mount target overlaps the Lima home");
     }
   }
@@ -1919,13 +1940,12 @@ export const model = {
   }, {
     toVersion: "2026.12.28.1",
     description:
-      "Read real Lima output and correct the port rule; global arguments are unchanged. A VM made by an older version is unmanaged: its marker does not prove which VM it belongs to. Read Caveats in the README before you do anything with it: only if it is the right VM and you need nothing from its disk, stop and delete it with limactl",
+      "Read real Lima output and correct the port rule; global arguments are unchanged. A VM made by an older version is unmanaged: its marker does not prove which VM it belongs to. Read Caveats in the README before you do anything with it: only if it is the right VM and you need nothing from its disk, stop and delete it with limactl. Record names changed: host, instance, plan and verification end with a hash of limaHome, config files with the full config hash",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
-  // Swamp keeps the records of each definition apart, so two definitions with
-  // the same VM name in different homes do not share a record. When limaHome
-  // changes inside one definition, the next record is a new version of the
-  // same name; host and instance records name their home.
+  // Swamp keeps the records of each definition apart. Inside one definition a
+  // record name holds the VM name and a hash of limaHome; a config file name
+  // holds the VM name and the full config hash.
   resources: {
     host: {
       description:
@@ -1975,7 +1995,7 @@ export const model = {
         await validateHome(g);
         const home = Deno.env.get("HOME");
         const errors: string[] = [];
-        if (home && (g.limaHome === home || g.limaHome === `${home}/.lima`)) {
+        if (home && isDefaultHome(g.limaHome, home, `${home}/.lima`)) {
           errors.push(
             "limaHome is the default Lima home or the user home; choose a dedicated directory",
           );
@@ -2101,7 +2121,7 @@ export const model = {
         };
         const handles = await persist(ctx, g, obs);
         handles.push(
-          await ctx.writeResource("plan", `plan-${g.name}`, plan, {
+          await ctx.writeResource("plan", await recordName("plan", g), plan, {
             tags: {
               action,
               configHash: configHash?.slice(0, 12) ?? "none",
@@ -2113,7 +2133,7 @@ export const model = {
           handles.push(
             await ctx.createFileWriter(
               "config",
-              `config-${g.name}-${configHash.slice(0, 12)}`,
+              `config-${g.name}-${configHash}`,
             ).writeText(JSON.stringify(rendered, null, 2) + "\n"),
           );
         }
@@ -2220,7 +2240,7 @@ export const model = {
           handles.push(
             await ctx.createFileWriter(
               "config",
-              `config-${g.name}-${configHash.slice(0, 12)}`,
+              `config-${g.name}-${configHash}`,
             ).writeText(JSON.stringify(rendered, null, 2) + "\n"),
           );
           ctx.logger.info("created {name} ({hash})", {
@@ -2344,7 +2364,7 @@ export const model = {
         handles.push(
           await ctx.writeResource(
             "verification",
-            `verification-${g.name}`,
+            await recordName("verification", g),
             verification,
             { tags: { pass: String(verification.pass), name: g.name } },
           ),

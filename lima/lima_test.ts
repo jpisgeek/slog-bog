@@ -481,6 +481,7 @@ exit 0
 function fakeCtx(g: Record<string, unknown>) {
   const written: Record<string, unknown> = {};
   const files: Record<string, string> = {};
+  const names: string[] = [];
   return {
     ctx: {
       globalArgs: g,
@@ -494,7 +495,9 @@ function fakeCtx(g: Record<string, unknown>) {
         name: string,
         data: Record<string, unknown>,
       ) => {
-        written[name] = data;
+        names.push(name);
+        // Without the hash of the home, so that the tests can name a record.
+        written[name.replace(/-[0-9a-f]{32}$/, "")] = data;
         return Promise.resolve({ name });
       },
       createFileWriter: (_spec: string, name: string) => ({
@@ -506,6 +509,7 @@ function fakeCtx(g: Record<string, unknown>) {
     },
     written,
     files,
+    names,
   };
 }
 
@@ -1134,6 +1138,7 @@ Deno.test("create: refuses a wrong hash and a name collision; on success writes 
     assertEquals(inst.state, "owned");
     assertEquals(inst.changed, true);
     assertEquals(inst.createdConfigHash, hash);
+    assertEquals(Object.keys(r.files), [`config-assistant-vm-${hash}`]);
     const calls = await f.calls();
     assert(
       calls.some((c) =>
@@ -2401,6 +2406,80 @@ Deno.test("the README example holds placeholders that nobody can use by accident
 Deno.test("backupRef is marked as sensitive", () => {
   const shape = behavior.methods.destroy.arguments.shape;
   assertEquals(shape.backupRef.meta()?.sensitive, true);
+});
+
+Deno.test("a denied place is denied in any upper or lower case", () => {
+  const home = "/Users/example";
+  for (
+    const place of [
+      "/users/example",
+      "/USERS/EXAMPLE/work",
+      "/users",
+      "/system/x",
+      "/VOLUMES/x",
+      "/Private/tmp",
+      "/srv/.SSH",
+      "/srv/.Aws/x",
+      "/srv/.Config",
+    ]
+  ) assert(mountIsDenied(place, home), place);
+  for (const place of ["/srv/share", "/srv/ssh", "/Users2/x", "/srv/.sshx"]) {
+    assert(!mountIsDenied(place, home), place);
+  }
+});
+
+Deno.test("the user's home and Lima's default home are refused in any case", () => {
+  const home = Deno.env.get("HOME")!;
+  const ok = (limaHome: string) =>
+    GlobalArgsSchema.safeParse(args({ limaHome })).success;
+  for (const bad of [home, `${home}/.lima`, `${home}/.lima/x`]) {
+    for (const spelled of [bad, bad.toUpperCase(), bad.toLowerCase()]) {
+      assert(!ok(spelled), spelled);
+    }
+  }
+  assert(ok(`${home}/.lima2`));
+  assert(ok(`${home}/lima`));
+});
+
+Deno.test("records are named by VM and home, a config file by its full hash", async () => {
+  using _host = fakeHost("darwin", "aarch64");
+  const f = await fakeLimactl();
+  try {
+    const run = async (limaHome: string) => {
+      await f.set(
+        "out.info",
+        JSON.stringify({ version: "2.2.0", limaHome, vmTypes: ["vz"] }),
+      );
+      const r = fakeCtx(withFake(f, { limaHome }));
+      await behavior.methods.plan.execute({}, r.ctx as any);
+      const { configHash } = r.written["plan-assistant-vm"] as any;
+      assertEquals(Object.keys(r.files), [`config-assistant-vm-${configHash}`]);
+      return r.names;
+    };
+    const other = `${f.dir}/other`;
+    await Deno.mkdir(other);
+    for (const home of [f.home, other]) {
+      const hash = (await sha256Hex(home)).slice(0, 32);
+      assertEquals(
+        await run(home),
+        ["host", "instance", "plan"].map((k) => `${k}-assistant-vm-${hash}`),
+      );
+    }
+    await ownedFixture(f, "Running");
+    await f.set("out.shell", "aarch64\nubuntu 24.04\n/ ext4\t\nrunning\n");
+    await f.set(
+      "out.info",
+      JSON.stringify({ version: "2.2.0", limaHome: f.home, vmTypes: ["vz"] }),
+    );
+    const v = fakeCtx(withFake(f));
+    await behavior.methods.verify.execute({}, v.ctx as any);
+    assertEquals(
+      v.names.at(-1),
+      `verification-assistant-vm-${(await sha256Hex(f.home)).slice(0, 32)}`,
+    );
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
 });
 
 Deno.test("a loopback address has four real parts", () => {

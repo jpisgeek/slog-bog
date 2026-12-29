@@ -125,11 +125,13 @@ caveats: |-
   `LIMA_HOME=<limaHome> limactl delete <name>`, then remove
   `<limaHome>/.swamp-owned/<name>.json`. After that, `plan` and `create` work.
 
-  Records: Swamp keeps the records of each definition apart, so two
-  definitions with the same VM name in different homes do not share a record.
-  If you change `limaHome` inside one definition, the next record becomes the
-  newest version under the same name. `host` and `instance` records name their
-  home, so read it before you compare two versions. `truncated` is true when a
+  Records: Swamp keeps the records of each definition apart. The names of
+  `host`, `instance`, `plan` and `verification` records are
+  `<kind>-<name>-<hash>`: the hash is the first 32 characters of the SHA-256 of
+  `limaHome`, so a definition that moves to another home gets new records. A
+  config file is `config-<name>-<configHash>`, with the full hash. These names
+  changed in 2026.12.28.1: records of older versions stay under their old names
+  and get no new versions. `truncated` is true when a
   record leaves something out. A `plan` and a `verification` keep up to 50
   fields that differ and up to 50 that are not checked, and shorten a very long
   field name. A `host` can have a shortened Lima version. An `instance` can have
