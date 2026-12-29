@@ -3,7 +3,8 @@
 //
 // The username is the adopter's own setting and has no default. The lookup
 // is one public, unauthenticated request; no credentials or cookies are sent.
-// A failed lookup is recorded as "unavailable", never as a zero.
+// A failed lookup is recorded as "unavailable", never as a zero. A name that
+// is on no board is recorded as "not-found", which is not a failed lookup.
 import { z } from "npm:zod@4";
 
 /** The four public boards, in display order. */
@@ -32,16 +33,20 @@ export const RankingsSchema = z.strictObject({
   checkedAt: z.iso.datetime(),
   observedAt: z.iso.datetime().nullable(),
   username: Username,
-  state: z.enum(["observed", "unavailable"]),
+  state: z.enum(["observed", "unavailable", "not-found"]),
   rows: z.array(Row).max(4),
-});
+}).refine(
+  (r) =>
+    r.state !== "not-found" || (r.observedAt !== null && r.rows.length === 0),
+  { message: "not-found has an observed time and no rows" },
+);
 /** A parsed rankings record. */
 export type Rankings = z.infer<typeof RankingsSchema>;
 
 /** The adopter's settings: the username (required). */
 export const GlobalArgsSchema = z.strictObject({
   username: Username.describe(
-    "Your Swamp Club username. Required; there is no default.",
+    "Your own Swamp Club username, in its exact spelling and case. Required; there is no default.",
   ),
 });
 
@@ -77,18 +82,38 @@ const ApiBoard = z.strictObject({
   found: z.boolean(),
   rows: z.array(ApiRow).max(200),
 });
-/** The public locate response, strict at every level: unknown fields fail. */
-export const LocateResponse = z.strictObject({
-  query: z.string(),
-  found: z.boolean(),
-  target: z.string().nullable(),
-  boards: z.strictObject({
-    alltime: ApiBoard,
-    week: ApiBoard,
-    today: ApiBoard,
-    streaks: ApiBoard,
-  }),
+const EmptyBoard = z.strictObject({
+  found: z.literal(false),
+  rows: z.array(z.never()).max(0),
 });
+/**
+ * The public locate response, strict at every level: unknown fields fail. For
+ * a name on no board the server sends no target and four empty boards; a
+ * "not found" answer with anything else contradicts itself and fails.
+ */
+export const LocateResponse = z.discriminatedUnion("found", [
+  z.strictObject({
+    query: z.string(),
+    found: z.literal(true),
+    target: z.string(),
+    boards: z.strictObject({
+      alltime: ApiBoard,
+      week: ApiBoard,
+      today: ApiBoard,
+      streaks: ApiBoard,
+    }),
+  }),
+  z.strictObject({
+    query: z.string(),
+    found: z.literal(false),
+    boards: z.strictObject({
+      alltime: EmptyBoard,
+      week: EmptyBoard,
+      today: EmptyBoard,
+      streaks: EmptyBoard,
+    }),
+  }),
+]);
 
 /** Parse a locate response for `username`; throws on any mismatch or gap. */
 export function parseRanks(
@@ -100,9 +125,16 @@ export function parseRanks(
   // Identity and consistency: the answer is for the query we sent, for the
   // user we asked about, and each board's found flag agrees with its rows.
   if (d.query !== username) throw new Error("Leaderboard query mismatch");
-  if (!d.found || d.target !== username) {
-    throw new Error("Leaderboard identity mismatch");
+  if (!d.found) {
+    return RankingsSchema.parse({
+      checkedAt: at,
+      observedAt: at,
+      username,
+      state: "not-found",
+      rows: [],
+    });
   }
+  if (d.target !== username) throw new Error("Leaderboard identity mismatch");
   return RankingsSchema.parse({
     checkedAt: at,
     observedAt: at,
@@ -155,13 +187,14 @@ async function readCapped(
 /** The @jpisgeek/quest-board model type. */
 export const model = {
   type: "@jpisgeek/quest-board",
-  version: "2026.12.12.1",
+  version: "2026.12.29.1",
   description:
-    "Where one Swamp Club user stands on the four public leaderboards. One unauthenticated lookup; a failure is recorded as unavailable.",
+    "Where one Swamp Club user stands on the four public leaderboards. One unauthenticated lookup; a name on no board is recorded as not-found, a failure as unavailable.",
   globalArguments: GlobalArgsSchema,
   /**
-   * 2026.12.12.1 changes only the method-argument schemas. Stored global
-   * arguments stay valid, so this upgrade returns them unchanged.
+   * 2026.12.12.1 changes only the method-argument schemas, 2026.12.29.1 only
+   * the result. Stored global arguments stay valid, so both return them
+   * unchanged.
    */
   upgrades: [
     {
@@ -171,11 +204,18 @@ export const model = {
         old: Record<string, unknown>,
       ): Record<string, unknown> => old,
     },
+    {
+      toVersion: "2026.12.29.1",
+      description: "No-op: a name on no board is recorded as not-found",
+      upgradeAttributes: (
+        old: Record<string, unknown>,
+      ): Record<string, unknown> => old,
+    },
   ],
   resources: {
     rankings: {
       description:
-        "The configured user's rank and value on each board, or an explicit unavailable result.",
+        "The configured user's rank and value on each board, or an explicit not-found or unavailable result.",
       schema: RankingsSchema,
       lifetime: "30d" as const,
       garbageCollection: 48,
@@ -206,7 +246,8 @@ export const model = {
               credentials: "omit",
             },
           );
-          if (!res.ok) {
+          // Exactly 200: a partial or pending answer (202, 206) is no answer.
+          if (res.status !== 200) {
             await res.body?.cancel().catch(() => {});
             throw new Failure(`http-${res.status}`);
           }
@@ -242,6 +283,10 @@ export const model = {
           ctx.logger?.info("Recorded: listed on {listed} of 4 boards", {
             listed: value.rows.filter((r) => r.listed).length,
           });
+        } else if (value.state === "not-found") {
+          ctx.logger?.warning(
+            "User not found: the configured username is on no board. Check its spelling and case",
+          );
         }
         return {
           dataHandles: [await ctx.writeResource("rankings", "rankings", value)],

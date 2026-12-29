@@ -81,6 +81,94 @@ Deno.test("a found row without its value is a failure, not a null", () => {
   assertThrows(() => parseRanks(r, "example-user", AT));
 });
 
+// The server's real answer for a name on no board (2026-12-29): HTTP 200, no
+// target, four empty boards.
+const unknown = (user: string) => ({
+  query: user,
+  found: false,
+  boards: {
+    alltime: { found: false, rows: [] as unknown[] },
+    week: { found: false, rows: [] as unknown[] },
+    today: { found: false, rows: [] as unknown[] },
+    streaks: { found: false, rows: [] as unknown[] },
+  },
+});
+
+Deno.test("a name on no board is not-found, with no rows", () => {
+  assertEquals(parseRanks(unknown("example-user"), "example-user", AT), {
+    checkedAt: AT,
+    observedAt: AT,
+    username: "example-user",
+    state: "not-found",
+    rows: [],
+  });
+});
+
+Deno.test("a not-found answer that contradicts itself is refused", () => {
+  const u = unknown("example-user");
+  const row = { username: "example-user", rank: 1, score: 4 };
+  const { streaks: _s, ...three } = u.boards;
+  const bad: Record<string, unknown> = {
+    "a target": { ...u, target: "example-user" },
+    "a null target": { ...u, target: null },
+    "another query": { ...u, query: "someone-else" },
+    "a found board": {
+      ...u,
+      boards: { ...u.boards, week: { found: true, rows: [] } },
+    },
+    "a row": {
+      ...u,
+      boards: { ...u.boards, week: { found: false, rows: [row] } },
+    },
+    "a found board with its row": {
+      ...u,
+      boards: { ...u.boards, week: { found: true, rows: [row] } },
+    },
+    "a missing board": { ...u, boards: three },
+    "an unknown field": { ...u, surprise: 1 },
+    "an unknown board field": {
+      ...u,
+      boards: { ...u.boards, week: { found: false, rows: [], extra: 1 } },
+    },
+    "no found flag": { query: u.query, boards: u.boards },
+  };
+  for (const [what, answer] of Object.entries(bad)) {
+    assertThrows(
+      () => parseRanks(answer, "example-user", AT),
+      Error,
+      undefined,
+      what,
+    );
+  }
+});
+
+Deno.test("a found answer needs the target", () => {
+  const { target: _t, ...none } = reply("example-user");
+  assertThrows(() => parseRanks(none, "example-user", AT));
+  assertThrows(() => parseRanks({ ...none, target: null }, "example-user", AT));
+});
+
+Deno.test("records of the published version still parse; not-found is strict", () => {
+  const base = { checkedAt: AT, username: "example-user" };
+  const row = { board: "week", listed: false, rank: null, value: null };
+  RankingsSchema.parse({
+    ...base,
+    observedAt: AT,
+    state: "observed",
+    rows: [row],
+  });
+  RankingsSchema.parse({
+    ...base,
+    observedAt: null,
+    state: "unavailable",
+    rows: [],
+  });
+  const nf = { ...base, observedAt: AT, state: "not-found", rows: [] };
+  RankingsSchema.parse(nf);
+  assertThrows(() => RankingsSchema.parse({ ...nf, observedAt: null }));
+  assertThrows(() => RankingsSchema.parse({ ...nf, rows: [row] }));
+});
+
 const logs: string[] = [];
 async function runWith(fetchImpl: typeof fetch, signal?: AbortSignal) {
   const orig = globalThis.fetch;
@@ -249,4 +337,29 @@ Deno.test("the last upgrade targets the model version and changes nothing", () =
   assertEquals(last.toVersion, model.version);
   const old = { username: "example-user" };
   assertEquals(last.upgradeAttributes({ ...old }), old);
+});
+
+Deno.test("ranks records an unknown name as not-found and logs no name", async () => {
+  logs.length = 0;
+  const { written } = await runWith(() =>
+    Promise.resolve(new Response(JSON.stringify(unknown("example-user"))))
+  );
+  const r = RankingsSchema.parse(written[0]);
+  assertEquals([written.length, r.state, r.rows], [1, "not-found", []]);
+  assertEquals(r.observedAt, r.checkedAt);
+  assertEquals(logs.some((l) => l.startsWith("warning User not found")), true);
+  assertEquals(logs.some((l) => l.includes("example-user")), false);
+});
+
+Deno.test("only HTTP 200 can say not-found", async () => {
+  for (const status of [202, 206, 404]) {
+    logs.length = 0;
+    const { written } = await runWith(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(unknown("example-user")), { status }),
+      )
+    );
+    assertEquals(RankingsSchema.parse(written[0]).state, "unavailable");
+    assertEquals(logs.some((l) => l.includes(`"http-${status}"`)), true);
+  }
 });

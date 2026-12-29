@@ -4,11 +4,11 @@
 
 Your standing on the Swamp Club leaderboards, as data. Each run looks up the
 username you configure on the four public boards and writes one rankings record:
-rank and score (or streak) per board, or an explicit "unavailable" when the
-lookup fails. Fleet Command (`@jpisgeek/fleet-command`) shows the newest record
-in its Quest module.
+rank and score (or streak) per board, "not-found" when the name is on no board,
+or "unavailable" when the lookup fails. Fleet Command
+(`@jpisgeek/fleet-command`) shows the newest record in its Quest module.
 
-**Version** `2026.12.12.1` · **License** MIT · **Source**
+**Version** `2026.12.29.1` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/quest-board
 
 ## Install
@@ -21,9 +21,9 @@ swamp extension pull @jpisgeek/quest-board
 
 ### Arguments
 
-| argument   | type   | required | default | description                                              |
-| ---------- | ------ | -------- | ------- | -------------------------------------------------------- |
-| `username` | string | yes      |         | Your Swamp Club username. Required; there is no default. |
+| argument   | type   | required | default | description                                                                                  |
+| ---------- | ------ | -------- | ------- | -------------------------------------------------------------------------------------------- |
+| `username` | string | yes      |         | Your own Swamp Club username, in its exact spelling and case. Required; there is no default. |
 
 ### Methods
 
@@ -36,26 +36,32 @@ No arguments.
 
 ### Data written
 
-| resource   | lifetime | fields                                                 | description                                                                            |
-| ---------- | -------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------- |
-| `rankings` | 30d      | `checkedAt`, `observedAt`, `username`, `state`, `rows` | The configured user's rank and value on each board, or an explicit unavailable result. |
+| resource   | lifetime | fields                                                 | description                                                                                         |
+| ---------- | -------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `rankings` | 30d      | `checkedAt`, `observedAt`, `username`, `state`, `rows` | The configured user's rank and value on each board, or an explicit not-found or unavailable result. |
 
 ## Example
 
 ```yaml
+# Put your own Swamp Club username in place of example-user.
 # swamp model create @jpisgeek/quest-board quest --global-arg username=example-user --json
 globalArguments:
-  username: example-user # required; your Swamp Club username
+  username: example-user # required; your own Swamp Club username
 # swamp model method run quest ranks
 ```
 
 ## Caveats
 
-The username has no default; the model refuses to run without one. When a board
-answers and you are not on it, the row says listed false, with no rank and no
-value: that is an observation. A lookup that fails, times out, answers for a
-different user, omits a board, or has a listed row without its value is recorded
-as unavailable with no rows, never as a zero or a null rank.
+The username has no default; the model refuses to run without one. Use your own
+Swamp Club username, in its exact spelling and case. If the boards do not know
+the name, the run succeeds, logs "User not found" and writes a record with the
+state not-found and no rows. The name can be wrong, or the user can have no
+entry on any board yet; the answer does not say which. A name in the wrong case
+can be recorded as unavailable instead. When a board answers and you are not on
+it, the row says listed false, with no rank and no value: that is an
+observation. A lookup that fails, times out, answers for a different user, omits
+a board, or has a listed row without its value is recorded as unavailable with
+no rows, never as a zero or a null rank.
 
 ## Security
 
