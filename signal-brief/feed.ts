@@ -491,7 +491,6 @@ function atomText(node: Node, maxChars: number): string {
 
 const MAX_NODES = 2000;
 const MAX_CATEGORIES = 10;
-const MAX_LINKS = 10;
 
 /** What is read of every entry in a feed. */
 export type Head = Pick<FeedEntry, "title" | "link" | "published">;
@@ -510,8 +509,7 @@ function withoutCopies(heads: Head[]): Head[] {
  * have a usable link, the newest first, and gives back those to keep, in its
  * own order. Only then is the list cut, so copies and edited entries cannot use
  * up the limit. `skipped` counts the entries without a link that we can use, and
- * `truncated` says that entries, or categories of a kept entry, were left out, or
- * that an entry had more links than we look at, and none of those was usable.
+ * `truncated` says that entries, or categories of a kept entry, were left out.
  */
 export function parseFeed(
   body: Uint8Array,
@@ -538,8 +536,7 @@ export function parseFeed(
     base = baseOf(base, channel);
   } else throw new ParseError("not_a_feed");
 
-  let truncated = false;
-  // The first link that we can use, of the first ten.
+  // The first link that we can use.
   const linkOf = (node: Node): string | null => {
     const from = baseOf(base, node);
     const own = (page: Node, href: string) => {
@@ -552,11 +549,10 @@ export function parseFeed(
     const links = elements(node, "link").filter((l) =>
       !atom || (l.attributes.rel ?? "alternate") === "alternate"
     );
-    for (const page of links.slice(0, MAX_LINKS)) {
+    for (const page of links) {
       const link = own(page, atom ? page.attributes.href ?? "" : textOf(page));
       if (link) return link;
     }
-    truncated ||= links.length > MAX_LINKS;
     if (atom) return null;
     // A guid can be any text, so only a complete address is a link.
     const guid = elements(node, "guid")[0];
@@ -600,7 +596,7 @@ export function parseFeed(
       (b.published ?? "").localeCompare(a.published ?? "")
     ),
   );
-  truncated ||= kept.length > limits.maxEntries;
+  let truncated = kept.length > limits.maxEntries;
   const entries = kept.slice(0, limits.maxEntries).map((head): FeedEntry => {
     const node = heads.get(head)!;
     const categories = elements(node, "category");

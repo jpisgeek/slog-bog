@@ -129,7 +129,7 @@ export const FeedRecord = z.object({
   history: z.array(Known).describe("First dates of the entries seen lately"),
   historyTruncated: z.boolean().describe("Older first dates were forgotten"),
   truncated: z.boolean().describe(
-    "The feed had more entries, or an entry more categories, than are kept, or an entry without a usable link had more links than are read",
+    "The feed had more entries, or an entry more categories, than are kept",
   ),
   skipped: z.number().int().describe("Entries without a usable link"),
   repeated: z.number().int().describe(

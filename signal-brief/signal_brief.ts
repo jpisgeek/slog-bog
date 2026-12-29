@@ -701,7 +701,7 @@ export const model = {
     },
     status: {
       description:
-        "Show the last good run, dead feeds and counts, so that a missing brief is noticed. It fetches nothing and writes the result to health",
+        "Show the last good run, dead feeds and counts, and if the last collect has a brief that was sent. Call it at the end of a round. It fetches nothing and writes the result to health",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, context: Context) => {
         const settings = context.globalArgs;
@@ -755,6 +755,16 @@ export const model = {
         late("Good collect", collection?.lastGoodAt);
         late("Brief written", brief?.createdAt);
         late("Brief sent", sent?.lastSentAt);
+        // A brief of an earlier round does not count for this one.
+        if (brief) {
+          if (
+            list?.collectedAt !== collection?.lastGoodAt ||
+            brief.listId !== list?.listId
+          ) problems.push("The last collect has no brief yet");
+          else if (sent?.briefAt !== brief.createdAt) {
+            problems.push("The last brief is not recorded as sent");
+          }
+        }
         const count = (value: string) =>
           marks?.marks.filter((m) => m.value === value).length ?? 0;
         const handle = await context.writeResource("health", "health", {

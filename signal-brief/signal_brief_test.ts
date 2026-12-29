@@ -581,11 +581,7 @@ Deno.test("a long base address does not use up the memory", () => {
       }<link href="https://a.example/"/></entry></feed>`,
     ).entries.length;
   const page = '<link href="ftp://a.example/"/>';
-  assertEquals([at(page, 9), at(page, 10)], [1, 0]);
-  const cut = (count: number) =>
-    parse(`<feed><entry><title>a</title>${page.repeat(count)}</entry></feed>`)
-      .truncated;
-  assertEquals([cut(10), cut(11)], [false, true]);
+  assertEquals([at(page, 9), at(page, 5000)], [1, 1]);
   // A sound file is no link to a page, so it does not count.
   assertEquals(at('<link rel="enclosure" href="a.mp3"/>', 10), 1);
 });
@@ -2998,6 +2994,58 @@ Deno.test("low scores and 'ignore' give one line, with the dead feeds", async ()
   await model.methods.sent.execute({ ids: [] }, context);
   await run("status", context);
   assert(read("health").lastSentAt);
+});
+
+Deno.test("status sees that the last collect has no brief, or an unsent one", async () => {
+  const { context, read } = memory(SETTINGS);
+  const feeds = (n: number, tool = rssItem("Tool", "https://x.example/t")) => ({
+    l: rss(rssItem(`Story ${n}`, `https://x.example/${n}`)),
+    b: rss(rssItem(`Post ${n}`, `https://y.example/${n}`)),
+    t: rss(tool),
+  });
+  const problems = async () => {
+    await new Promise((done) => setTimeout(done, 5));
+    await run("status", context);
+    return read("health").problems;
+  };
+  const none = ["The last collect has no brief yet"];
+  const unsent = ["The last brief is not recorded as sent"];
+  const judge = async (value: number) => {
+    const { listId, items } = read("candidates");
+    await model.methods.score.execute({
+      listId,
+      scorer: "m",
+      // deno-lint-ignore no-explicit-any
+      scores: items.map((i: any) => score(i.id, value)),
+    }, context);
+    await run("brief", context);
+  };
+  const [item] = await listOf(context, read, feeds(1));
+  await send(context, read, [item.id]);
+  assertEquals(await problems(), []);
+  // Each open step of the next round.
+  await collectFrom(context, feeds(2));
+  assertEquals(await problems(), none);
+  await run("candidates", context);
+  assertEquals(await problems(), none);
+  await judge(5);
+  assertEquals(await problems(), unsent);
+  const ids = [read("brief").items[0].id];
+  await model.methods.sent.execute({ ids }, context);
+  assertEquals(await problems(), []);
+  // The same call again changes nothing. A second brief has the rest.
+  await model.methods.sent.execute({ ids }, context);
+  assertEquals(await problems(), []);
+  await run("brief", context);
+  await model.methods.sent.execute({ ids }, context);
+  assertEquals(await problems(), unsent);
+  // An empty brief has to go out too.
+  await collectFrom(context, feeds(3));
+  await run("candidates", context);
+  await judge(1);
+  assertEquals(await problems(), unsent);
+  await model.methods.sent.execute({ ids: [] }, context);
+  assertEquals(await problems(), []);
 });
 
 Deno.test("a mark does not touch other items of the same site", async () => {

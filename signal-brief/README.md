@@ -105,8 +105,9 @@ one
 
 #### `status`
 
-Show the last good run, dead feeds and counts, so that a missing brief is
-noticed. It fetches nothing and writes the result to health
+Show the last good run, dead feeds and counts, and if the last collect has a
+brief that was sent. Call it at the end of a round. It fetches nothing and
+writes the result to health
 
 No arguments.
 
@@ -167,7 +168,9 @@ globalArguments:
    it before you make the next brief. A repeat changes nothing.
 
 `mark` takes the reader's opinion of a sent item. `status` shows what is late or
-dead. It reports problems in the data and does not fail.
+dead, and if the last collect has no brief yet or its brief is not recorded as
+sent. Call it at the end of a round, because in the middle of one it reports the
+open step. It reports problems in the data and does not fail.
 
 **Scores:** any model or router can be the scorer if it gives this format:
 
@@ -193,14 +196,16 @@ record keeps a SHA-256 hash of the address, not the address. Relative links use
 the final feed address unless `xml:base` changes the base. Entry links never
 inherit the query of the final feed address. If a link such as `#one` would
 inherit that query, the extension rejects the link. An entry without another
-usable link counts in `skipped`. Known limit: a secret in the path, after a `#`
-or under another query name is not recognized, and Swamp keeps the settings as
-you write them. So do not use the private address of a feed.
+usable link counts in `skipped`. The link of an entry keeps its query, except
+tracking parts, also when a name in it is `token`: everybody can read that link
+in the public feed. Known limit: a secret in the path of a feed address, after a
+`#` or under another query name is not recognized, and Swamp keeps the settings
+as you write them. So do not use the private address of a feed.
 
 **Cut lists:** each list that has a limit says when something is missing, in
 `truncated`. In a brief, `omitted` counts the good items that were left out. In
-a feed, `truncated` stands for entries, categories and links, `historyTruncated`
-for first dates, and `repeated` counts the entries that were left out because
+a feed, `truncated` stands for entries and categories, `historyTruncated` for
+first dates, and `repeated` counts the entries that were left out because
 another one has the same page or version. Text that was cut ends in `...`.
 
 **Text from this extension in other Swamp calls:** Swamp evaluates expressions
@@ -275,17 +280,16 @@ edit the definition or the stored data is trusted. The bot, its Discord account
 and the pages that it opens are outside this extension.
 
 **Limits:** the newest 50 entries of a feed, the first ten categories of an
-entry, 400 characters of text for each entry, the first ten links of an entry
-(in Atom, the first ten to a page), 2,000 entries in a feed (more are refused),
-100,000 elements, attributes and texts in a feed, 5 redirects, 4 feeds at a
-time. When the candidate list is too long, the feed with the most items loses
-its lowest ones first; of feeds with equal numbers, the one with the lowest item
-in the list. The body must be uncompressed; a server that compresses it anyway
-counts as failed. XML whose tags or attributes do not fit together counts as
-failed. The reader accepts smaller faults, and an unknown entity stays as text.
-An HTML tag that never ends hides the text after it. An Atom entry needs a link
-to its page. The connection goes straight to the server, so an HTTP proxy from
-the environment is not used.
+entry, 400 characters of text for each entry, 2,000 entries in a feed (more are
+refused), 100,000 elements, attributes and texts in a feed, 5 redirects, 4 feeds
+at a time. When the candidate list is too long, the feed with the most items
+loses its lowest ones first; of feeds with equal numbers, the one with the
+lowest item in the list. The body must be uncompressed; a server that compresses
+it anyway counts as failed. XML whose tags or attributes do not fit together
+counts as failed. The reader accepts smaller faults, and an unknown entity stays
+as text. An HTML tag that never ends hides the text after it. An Atom entry
+needs a link to its page. The connection goes straight to the server, so an HTTP
+proxy from the environment is not used.
 
 Thanks to Sven Dowideit. His MIT-licensed `@svendowideit/news` was studied
 first, and it is the better choice if you want a web page with your news. No
