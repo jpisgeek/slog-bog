@@ -191,10 +191,11 @@ password, or with a query name that ends in a word such as `token`, `key`,
 `auth`, `secret`, `password` or `signature`. A feed record keeps a SHA-256 hash
 of the address, not the address. A relative link in the feed still gets the
 server and the path of the feed. A link such as `#one` also gets the query,
-without tracking parts. It gets none when a redirect changed the query. An
-`xml:base` in the feed can replace all of this. Known limit: a secret in the
-path, after a `#` or under another query name is not recognized, and Swamp keeps
-the settings as you write them. So do not use the private address of a feed.
+without tracking parts. It gets none when the final query differs from the
+configured query. An `xml:base` in the feed can replace all of this. Known
+limit: a secret in the path, after a `#` or under another query name is not
+recognized, and Swamp keeps the settings as you write them. So do not use the
+private address of a feed.
 
 **Cut lists:** each list that has a limit says when something is missing, in
 `truncated`. In a brief, `omitted` counts the good items that were left out. In
