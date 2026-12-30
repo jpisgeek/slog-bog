@@ -98,7 +98,6 @@ file lists. Pin them with their extension or with the repository tooling.
 | Directory | Test files for Zod 4.6.7 | Test files for assert 1.0.19 |
 | --- | --- | --- |
 | caddy | — | `caddy_test.ts` |
-| dashboard-contract | — | `dashboard_bundle_test.ts` |
 | firewalla | — | `firewalla_test.ts` |
 | host-health | `history_report_test.ts` | — |
 | hyperv | `hyperv_provision_acceptance_test.ts` `hyperv_test.ts` | `host_test.ts` `hyperv_delete_states_test.ts` `hyperv_delete_test.ts` `hyperv_gpu_test.ts` `hyperv_host_work_test.ts` `hyperv_install_states_test.ts` `hyperv_iso_test.ts` `hyperv_linux_test.ts` `hyperv_literals_test.ts` `hyperv_provision_acceptance_test.ts` `hyperv_provision_windows_test.ts` `hyperv_ps_rules_test.ts` `hyperv_publish_gate_test.ts` `hyperv_refusals_test.ts` `hyperv_reply_combinations_test.ts` `hyperv_resize_test.ts` `hyperv_runps_test.ts` `hyperv_test.ts` `hyperv_types_test.ts` `hyperv_updates_test.ts` `hyperv_upload_test.ts` `image_test.ts` `updates_test.ts` `vm_test.ts` `windows_updates_report_test.ts` |
