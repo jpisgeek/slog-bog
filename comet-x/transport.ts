@@ -290,7 +290,7 @@ export async function readCertificate(
     return {
       fingerprint,
       subject: name(cert.subject?.CN),
-      names: alt.map(name).filter((n): n is string => n !== null).slice(0, 20),
+      names: alt.map((n) => name(n) ?? "(not shown)").slice(0, 20),
       validFrom: date(cert.valid_from),
       validTo: date(cert.valid_to),
     };

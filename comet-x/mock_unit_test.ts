@@ -175,6 +175,12 @@ export function goodRoutes(): Record<string, Reply> {
       online: true,
       busy: false,
       drive: { ...drive, image: { name: "rescue.iso", size: 700 } },
+      drive_partition: {
+        image: null,
+        connected: false,
+        cdrom: false,
+        rw: true,
+      },
       storage: {
         images: {
           "rescue.iso": { complete: true, size: 700 },
@@ -248,10 +254,19 @@ export class MockUnit {
     });
   }
 
-  static async start(pair: Pair, port = 0): Promise<MockUnit> {
+  /** The connections that are still open. */
+  get open(): number {
+    return this.#sockets.size;
+  }
+
+  static async start(
+    pair: Pair,
+    port = 0,
+    host = "127.0.0.1",
+  ): Promise<MockUnit> {
     const unit = new MockUnit(pair);
     await new Promise<void>((resolve) =>
-      unit.#server.listen(port, "127.0.0.1", () => resolve())
+      unit.#server.listen(port, host, () => resolve())
     );
     unit.port = (unit.#server.address() as { port: number }).port;
     return unit;

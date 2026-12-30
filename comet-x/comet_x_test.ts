@@ -96,7 +96,16 @@ class Bench {
   }
   async run(kind: Kind): Promise<Any> {
     this.lookups = 0;
-    await readUnit(kind, this.ctx, this.tools);
+    let complete = true;
+    try {
+      await readUnit(kind, this.ctx, this.tools);
+    } catch (e) {
+      // An incomplete read stores its record and then fails the run.
+      if (!/^Read incomplete: /.test((e as Error).message)) throw e;
+      this.errors.push((e as Error).message);
+      complete = false;
+    }
+    assertEquals(this.store[kind].verdict, complete ? "ok" : "incomplete");
     return this.store[kind];
   }
   async tls(): Promise<Any> {
@@ -105,7 +114,11 @@ class Bench {
     return this.store.tls;
   }
   async fails(kind: Kind): Promise<string> {
-    const e = await assertRejects(() => this.run(kind), Error);
+    this.lookups = 0;
+    const e = await assertRejects(
+      () => readUnit(kind, this.ctx, this.tools),
+      Error,
+    );
     this.errors.push(e.message);
     return e.message;
   }
@@ -133,7 +146,7 @@ Deno.test("status: each part is read, and private fields are dropped", () =>
     assertEquals(r.twoFactorEnabled, false);
     assert(Math.abs(r.parts.time.value.offsetSeconds + 5) <= 2);
     assertEquals(r.parts.atx.value.power, "unknown");
-    assertEquals(r.parts.video.value, { stream: "asleep", sourceOnline: null });
+    assertEquals(r.parts.video.value, { stream: "none", sourceOnline: null });
     assertEquals(r.parts.cloud.value, {
       enabled: false,
       deviceReportsBound: true,
@@ -149,7 +162,7 @@ Deno.test("ports: numbers 1 to 4, own names, links", () =>
   Bench.with(async (b) => {
     b.args.portNames = { "2": "storage appliance" };
     const r = await b.run("ports");
-    assertEquals([r.verdict, r.activePort, r.synced], ["ok", 2, true]);
+    assertEquals([r.verdict, r.activePort], ["ok", 2]);
     assertEquals(r.ports[1], {
       port: 2,
       name: "storage appliance",
@@ -176,6 +189,7 @@ Deno.test("media: images, mounted image, space", () =>
       writable: false,
     });
     assertEquals(r.images[1], { name: "half.iso", bytes: 9, complete: false });
+    assertEquals(r.storageDrive, { connected: false, writable: true });
     assertEquals([r.freeBytes, r.totalBytes, r.transferring], [
       1000,
       2000,
@@ -498,18 +512,18 @@ Deno.test("each used field: a missing one and one of another type are refused", 
       network: ["config.is_dhcp", "config.ip_address", "config.state"],
       // deno-fmt-ignore
       otg: ["start_cdrom", "start_flash", "enable_mic", "enable_camera", "enable_mtp", "applying"],
-      hid: ["online", "keyboard.online", "mouse.online"],
+      hid: ["keyboard.online", "mouse.online"],
       streamer: ["streamer"],
       atx: ["enabled", "busy", "power"],
       fingerbot: ["battery"],
       cloud: ["enabled", "result"],
       tailscale: ["running"],
       zerotier: ["enabled", "process_running"],
-      netbird: ["running", "connected"],
+      netbird: ["running", "connected", "success"],
       // deno-fmt-ignore
-      switch: ["model.ports", "summary.active_port", "summary.synced", "video.links", "usb_otg.links"],
+      switch: ["model.ports", "summary.active_port", "video.links", "usb_otg.links"],
       // deno-fmt-ignore
-      msd: ["enabled", "online", "busy", "drive.image", "drive.connected", "drive.cdrom", "drive.rw", "storage.images", "storage.parts"],
+      msd: ["enabled", "online", "busy", "drive.image", "drive.connected", "drive.cdrom", "drive.rw", "drive", "drive_partition", "drive_partition.connected", "drive_partition.rw", "storage", "storage.images", "storage.parts", "storage.downloading", "storage.uploading"],
     };
     // One run tests one path of each status route at the same time.
     const change = (route: string, path: string, wrong: boolean) => {
@@ -519,7 +533,8 @@ Deno.test("each used field: a missing one and one of another type are refused", 
       const last = keys.pop()!;
       let at = copy.result;
       for (const k of keys) at = at[k];
-      if (wrong) at[last] = { planted: PASSWORD };
+      // A transfer that runs is an object, so another type is wrong there.
+      if (wrong) at[last] = /loading$/.test(last) ? 5 : { planted: PASSWORD };
       else delete at[last];
       b.unit.routes[`${m} ${p}`] = { json: copy };
     };
@@ -554,8 +569,8 @@ Deno.test("values out of range are refused", () =>
     const sw = (goodRoutes()["GET /api/switch"] as Any).json.result;
     for (
       const change of [
-        { summary: { active_port: 4, synced: true } },
-        { summary: { active_port: 0.5, synced: true } },
+        { summary: { active_port: 4 } },
+        { summary: { active_port: 0.5 } },
         { video: { links: [true, true, true] } },
         { model: { ports: [{}] } },
       ]
@@ -570,7 +585,7 @@ Deno.test("values out of range are refused", () =>
     }
     b.unit.routes["GET /api/switch"] = ok({
       ...sw,
-      summary: { active_port: -1, synced: false },
+      summary: { active_port: -1 },
     });
     assertEquals((await b.run("ports")).activePort, null);
     const msd = (goodRoutes()["GET /api/msd"] as Any).json.result;
@@ -585,6 +600,153 @@ Deno.test("values out of range are refused", () =>
       assertEquals((await b.run("media")).verdict, "incomplete");
     }
   }));
+
+Deno.test("an incomplete read stores its record and fails the run", () =>
+  Bench.with(async (b) => {
+    b.unit.routes["GET /api/hid"] = { status: 500, raw: PASSWORD };
+    b.unit.routes["GET /api/system/time"] = ok({});
+    assertEquals(
+      await b.fails("status"),
+      "Read incomplete: time (shape), activePortInput (http-500). The record is stored",
+    );
+    assertEquals(b.store.status.parts.load.state, "read");
+    b.unit.routes["GET /api/switch"] = refused;
+    assertMatch(await b.fails("ports"), /^Read incomplete: http-403\. /);
+    b.unit.routes["GET /api/msd"] = refused;
+    assertMatch(await b.fails("media"), /^Read incomplete: http-403\. /);
+    assertEquals(b.store.signin.state, "ok");
+  }));
+
+Deno.test("answers with status 200 that mean: could not read", () =>
+  Bench.with(async (b) => {
+    // The published source sends these when its own look failed.
+    const cases: [string, string, unknown][] = [
+      ["GET /api/netbird/get_info", "netbird", {
+        running: true,
+        netbird_ip: "",
+        connected: false,
+        success: false,
+        err_msg: "planted-net",
+      }],
+      ["GET /api/system/get_network_config", "network", {
+        success: true,
+        config: { is_dhcp: false, ip_address: "", state: "online" },
+      }],
+      ["GET /api/system/get_network_config", "network", {
+        success: true,
+        config: { is_dhcp: false, ip_address: "192.0.2.20", state: "" },
+      }],
+      ["GET /api/system/get_hostname", "hostname", { hostname: "" }],
+    ];
+    const info = (goodRoutes()["GET /api/info"] as Any).json.result;
+    const health = info.health;
+    for (
+      const bad of [
+        { ...health, cpu: { percent: null } },
+        { ...health, mem: { percent: null, total: null, available: null } },
+        { ...health, temp: { cpu: null } },
+      ]
+    ) cases.push(["GET /api/info", "load", { ...info, health: bad }]);
+    for (const [route, part, result] of cases) {
+      b.unit.routes = goodRoutes();
+      b.unit.routes[route] = ok(result);
+      const r = await b.run("status");
+      assertEquals([r.verdict, r.parts[part].reason], ["incomplete", "shape"]);
+    }
+  }));
+
+Deno.test("media: off is complete, the storage drive is apart, transfers", () =>
+  Bench.with(async (b) => {
+    const route = "GET /api/msd";
+    const good = (goodRoutes()[route] as Any).json.result;
+    const off = {
+      enabled: false,
+      online: false,
+      busy: false,
+      drive: null,
+      storage: null,
+    };
+    for (const more of [{}, { drive_partition: null, available_devices: {} }]) {
+      b.unit.routes[route] = ok({ ...off, ...more });
+      const r = await b.run("media");
+      assertEquals([r.verdict, r.enabled, r.drive, r.storageDrive], [
+        "ok",
+        false,
+        null,
+        null,
+      ]);
+    }
+    b.unit.routes[route] = ok({ ...off, enabled: true });
+    assertEquals((await b.run("media")).verdict, "incomplete");
+    b.unit.routes[route] = ok({ ...good, enabled: false });
+    assertEquals((await b.run("media")).verdict, "incomplete");
+    b.unit.routes[route] = ok({
+      ...good,
+      drive: { ...good.drive, image: null, connected: false },
+      drive_partition: { image: null, connected: true, cdrom: false, rw: true },
+    });
+    let r = await b.run("media");
+    assertEquals(r.drive.mounted, false);
+    assertEquals(r.storageDrive, { connected: true, writable: true });
+    b.unit.routes[route] = ok({ ...good, drive_partition: null });
+    r = await b.run("media");
+    assertEquals([r.verdict, r.storageDrive, r.drive.mounted], [
+      "incomplete",
+      null,
+      true,
+    ]);
+    assertMatch(r.reason, /storage drive is unknown/);
+    for (const key of ["downloading", "uploading"]) {
+      b.unit.routes[route] = ok({
+        ...good,
+        storage: { ...good.storage, [key]: { size: 5, written: 1 } },
+      });
+      assertEquals((await b.run("media")).transferring, true);
+    }
+  }));
+
+Deno.test("after each kind of end, no connection and no timer is left", {
+  sanitizeOps: true,
+  sanitizeResources: true,
+}, () =>
+  Bench.with(async (b) => {
+    b.limits = { ...LIMITS, requestMs: 200, signOutMs: 200 };
+    await b.run("status");
+    b.unit.routes["GET /api/hid"] = () => {};
+    b.unit.routes["GET /api/atx"] = (s) => void s.destroy();
+    b.unit.routes["POST /api/auth/logout"] = () => {};
+    await b.run("status");
+    b.unit.routes[LOGIN] = () => {};
+    await b.fails("status");
+    // Last with the real limits: a timer that is left would still run here.
+    await b.clear();
+    b.limits = LIMITS;
+    b.unit.routes = goodRoutes();
+    await b.run("status");
+    for (let i = 0; b.unit.open > 0 && i < 50; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assertEquals(b.unit.open, 0);
+  }));
+
+Deno.test("the connection goes to the checked address after the DNS answer changed", async () => {
+  const first = await MockUnit.start(certs.factory);
+  const second = await MockUnit.start(certs.factory, first.port, "::1");
+  try {
+    const b = new Bench(first);
+    const answers = [["127.0.0.1"], ["::1"]];
+    let n = 0;
+    const lookup = () => Promise.resolve(answers[Math.min(n++, 1)]);
+    await readUnit("ports", b.ctx, { limits: LIMITS, lookup });
+    // Both servers have the right certificate, so only the address decides.
+    assertEquals([first.requests.length, second.bytes, n], [5, 0, 1]);
+    await readUnit("ports", b.ctx, { limits: LIMITS, lookup });
+    assertEquals([first.requests.length, second.requests.length], [5, 5]);
+  } finally {
+    await first.stop();
+    await second.stop();
+  }
+});
 
 Deno.test("Fingerbot: expected and read, expected and failed", () =>
   Bench.with(async (b) => {
@@ -616,7 +778,8 @@ Deno.test("ATX and video with other states", () =>
 Deno.test("sign-out: a refused or silent one gives a warning and ends in time", () =>
   Bench.with(async (b) => {
     b.limits = { ...LIMITS, signOutMs: 300 };
-    for (const reply of [refused, (() => {}) as Reply]) {
+    const no: Reply = { json: { ok: false, result: {} } };
+    for (const reply of [refused, no, { raw: "" }, (() => {}) as Reply]) {
       b.unit.routes["POST /api/auth/logout"] = reply;
       b.logs = [];
       const t = performance.now();

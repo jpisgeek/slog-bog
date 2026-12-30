@@ -144,6 +144,53 @@ Deno.test("limits: slow, endless, large, cut and redirected answers", async () =
   assertEquals(moved.status, 302);
 });
 
+Deno.test("headers: endless, dripped, informational first, two answers", async () => {
+  const trust = pin(certs.good);
+  const run = (reply: Reply, more = {}) =>
+    once(certs.good, NAME, trust, { reply, ...more });
+  let sent = 0;
+  const endless: Reply = (s) => {
+    s.write("HTTP/1.1 200 X\r\n");
+    const more = () => {
+      let go = true;
+      while (go && !s.destroyed && sent < 64 * 1048576) {
+        const line = `x-a${sent}: ${"y".repeat(60000)}\r\n`;
+        sent += line.length;
+        go = s.write(line);
+      }
+      if (!s.destroyed) s.once("drain", more);
+    };
+    more();
+  };
+  const r = await run(endless, { ms: 2000 });
+  assert(["network", "too-large"].includes(r.problem ?? ""), r.problem);
+  assert(sent < 16 * 1048576, `the server could send ${sent} bytes`);
+  const drip: Reply = (s) => {
+    s.write("HTTP/1.1 200 X\r\n");
+    let i = 0;
+    const t = setInterval(() => s.write(`x-${i++}: 1\r\n`), 10);
+    s.on("close", () => clearInterval(t));
+  };
+  const started = performance.now();
+  assertEquals((await run(drip, { ms: 300 })).problem, "timeout");
+  assert(performance.now() - started < 1500);
+  const one = (body: string) =>
+    `HTTP/1.1 200 X\r\ncontent-length: ${body.length}\r\n\r\n${body}`;
+  const early = await run((s) => {
+    s.end(`HTTP/1.1 103 Early\r\nlink: x\r\n\r\n${one("real")}`);
+  });
+  assertEquals([early.status, early.text], [200, "real"]);
+  const only = await run((s) => {
+    s.write("HTTP/1.1 103 Early\r\n\r\n");
+  }, { ms: 300 });
+  assertEquals(only.problem, "timeout");
+  const two = await run((s) => {
+    s.end(one("first") + one("second"));
+  });
+  // Refused, or the first one if it was whole before the second came.
+  assert(two.problem === "network" || two.text === "first", two.problem);
+});
+
 Deno.test("a cancel ends the request and is not called a timeout", async () => {
   const stop = new AbortController();
   setTimeout(() => stop.abort(), 100);

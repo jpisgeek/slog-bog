@@ -100,7 +100,7 @@ type Settings = z.infer<typeof GlobalArgsSchema>;
 
 const Verdict = z.enum(["ok", "incomplete", "other-model", "model-unknown"])
   .describe(
-    "ok: each part was read. incomplete: a part is unavailable. other-model and model-unknown: nothing more was read",
+    "ok: each part was read. incomplete: a part is unavailable. other-model and model-unknown: nothing more was read. The run ends with an error unless it is ok",
   );
 
 /** One part of a read: a value, or the reason why there is none. */
@@ -126,19 +126,21 @@ const PARTS = {
     kvmdVersion: z.string(),
     cpuPercent: z.number(),
     memoryPercent: z.number(),
-    cpuCelsius: z.number().nullable(),
+    cpuCelsius: z.number(),
     webTerminalServiceEnabled: z.boolean(),
     webTerminalServiceStarted: z.boolean(),
-  }).describe("Load, and the reported state of the web terminal service"),
+  }).describe(
+    "Load, and the reported state of the web terminal service. Some firmware reports true there without a look",
+  ),
   hostname: part({ hostname: z.string() }),
   time: part({ offsetSeconds: z.number(), timezone: z.string() }).describe(
-    "Clock of the unit minus clock of the Swamp host",
+    "Clock of the unit minus clock of the Swamp host. Etc/GMT can also mean that the unit does not know its zone",
   ),
   network: part({
     dhcp: z.boolean(),
     address: z.string(),
     state: z.string(),
-  }),
+  }).describe("dhcp false: a fixed address, or the unit did not say"),
   otg: part({
     cdrom: z.boolean(),
     flash: z.boolean(),
@@ -148,24 +150,33 @@ const PARTS = {
     applying: z.boolean(),
   }).describe("Reported OTG function flags, not a proof that they work"),
   activePortInput: part({
-    online: z.boolean(),
     keyboardOnline: z.boolean(),
     mouseOnline: z.boolean(),
   }).describe("Keyboard and mouse of the active port only"),
   video: part({
-    stream: z.enum(["asleep", "running"]),
+    stream: z.enum(["none", "running"]),
     sourceOnline: z.boolean().nullable(),
-  }),
+  }).describe(
+    "none: the stream sleeps, or the unit could not ask it. sourceOnline is null then",
+  ),
   atx: part({
     enabled: z.boolean(),
     busy: z.boolean(),
     power: z.enum(["on", "off", "unknown"]),
-  }).describe("The one ATX board. Power is unknown while it is not enabled"),
+  }).describe(
+    "The one ATX board. enabled false: there is none, or the unit could not read it. Power is unknown then",
+  ),
   fingerbot: part({ batteryPercent: z.number() }),
   cloud: part({ enabled: z.boolean(), deviceReportsBound: z.boolean() })
-    .describe("Vendor cloud, as a file on the unit says it"),
-  tailscale: part({ running: z.boolean() }),
-  zerotier: part({ enabled: z.boolean(), running: z.boolean() }),
+    .describe(
+      "Vendor cloud, as files on the unit say it. deviceReportsBound false: not bound, or the unit could not read the file",
+    ),
+  tailscale: part({ running: z.boolean() }).describe(
+    "false: not running, or the unit did not find out",
+  ),
+  zerotier: part({ enabled: z.boolean(), running: z.boolean() }).describe(
+    "false: no, or the unit did not find out",
+  ),
   netbird: part({ running: z.boolean(), connected: z.boolean() }),
 } as const;
 
@@ -198,14 +209,13 @@ const PortsSchema = z.object({
   activePort: z.number().int().min(1).max(4).nullable().describe(
     "null: none, or not read",
   ),
-  synced: z.boolean().nullable(),
   ports: z.array(z.object({
     port: z.number().int().min(1).max(4),
     name: z.string().nullable(),
     active: z.boolean(),
     hdmiLink: z.boolean(),
     usbLink: z.boolean(),
-  })),
+  })).describe("A link that the unit does not list counts as false"),
 });
 
 const Drive = z.object({
@@ -221,7 +231,11 @@ const MediaSchema = z.object({
   online: z.boolean().nullable(),
   busy: z.boolean().nullable(),
   transferring: z.boolean().nullable(),
-  drive: Drive.nullable(),
+  drive: Drive.nullable().describe("The virtual drive with one image"),
+  storageDrive: z.object({ connected: z.boolean(), writable: z.boolean() })
+    .nullable().describe(
+      "The whole storage of the unit as a second drive on the active computer. null: unknown, or virtual media is off",
+    ),
   images: z.array(z.object({
     name: z.string(),
     bytes: z.number(),
@@ -458,7 +472,8 @@ class Unit {
     const ask: Ask = { method, path, where: "logout", token: this.#token };
     try {
       const a = await send(this.target, this.trust, ask, this.#buffer, clock);
-      return a.status === 200 ? "done" : "failed";
+      resultOf(a, "logout", z.unknown());
+      return "done";
     } catch {
       return "failed";
     } finally {
@@ -574,9 +589,21 @@ async function withUnit(
   if (body.verdict === "model-unknown") {
     throw new Error("The unit gave no clear model. Nothing more was read");
   }
-  if (body.verdict === "ok") ctx.logger?.info("Read complete");
-  else ctx.logger?.warning("Read incomplete: a part is unavailable");
+  if (body.verdict !== "ok") {
+    throw new Error(
+      `Read incomplete: ${missing(body)}. The record is stored`,
+    );
+  }
+  ctx.logger?.info("Read complete");
   return { dataHandles: [handle] };
+}
+
+/** Names what is unavailable. The names and reasons are our own words. */
+function missing(body: Record<string, unknown>): string {
+  if (typeof body.reason === "string") return body.reason;
+  return Object.entries(body.parts as Record<string, Part>)
+    .filter(([, p]) => p.state === "unavailable")
+    .map(([name, p]) => `${name} (${p.reason})`).join(", ");
 }
 
 async function identify(
@@ -638,7 +665,7 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
         health: z.object({
           cpu: z.object({ percent: Percent }),
           mem: z.object({ percent: Percent }),
-          temp: z.object({ cpu: z.number().min(-60).max(200).nullable() }),
+          temp: z.object({ cpu: z.number().min(-60).max(200) }),
         }),
         extras: z.object({
           webterm: z.object({ enabled: flag, started: flag }),
@@ -672,7 +699,11 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
       unit,
       "network",
       z.object({
-        config: z.object({ is_dhcp: flag, ip_address: Text, state: Text }),
+        config: z.object({
+          is_dhcp: flag,
+          ip_address: Text.min(1),
+          state: Text.min(1),
+        }),
       }),
       ({ config: c }) => ({
         dhcp: c.is_dhcp,
@@ -703,9 +734,8 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
     activePortInput: await readPart(
       unit,
       "hid",
-      z.object({ online: flag, keyboard: online, mouse: online }),
+      z.object({ keyboard: online, mouse: online }),
       (r) => ({
-        online: r.online,
         keyboardOnline: r.keyboard.online,
         mouseOnline: r.mouse.online,
       }),
@@ -715,7 +745,7 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
       "streamer",
       z.object({ streamer: z.object({ source: online }).nullable() }),
       (r) => ({
-        stream: r.streamer === null ? "asleep" : "running",
+        stream: r.streamer === null ? "none" : "running",
         sourceOnline: r.streamer?.source.online ?? null,
       }),
     ),
@@ -761,7 +791,12 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
     netbird: await readPart(
       unit,
       "netbird",
-      z.object({ running: flag, connected: flag }),
+      z.object({
+        // false means that the unit could not ask its own service.
+        success: z.literal(true),
+        running: flag,
+        connected: flag,
+      }),
       (r) => ({ running: r.running, connected: r.connected }),
     ),
   };
@@ -775,7 +810,7 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
 }
 
 const four = z.array(flag).length(4);
-const NO_PORTS = { reason: null, activePort: null, synced: null, ports: [] };
+const NO_PORTS = { reason: null, activePort: null, ports: [] };
 
 async function readPorts(unit: Unit, s: Settings) {
   try {
@@ -785,7 +820,6 @@ async function readPorts(unit: Unit, s: Settings) {
         model: z.object({ ports: z.array(z.unknown()).length(4) }),
         summary: z.object({
           active_port: z.number().int().min(-1).max(3),
-          synced: flag,
         }),
         video: z.object({ links: four }),
         usb_otg: z.object({ links: four }),
@@ -796,7 +830,6 @@ async function readPorts(unit: Unit, s: Settings) {
       verdict: "ok",
       reason: null,
       activePort: active < 0 ? null : active + 1,
-      synced: r.summary.synced,
       ports: ([1, 2, 3, 4] as const).map((port) => ({
         port,
         name: s.portNames[`${port}`] ?? null,
@@ -818,50 +851,70 @@ const NO_MEDIA = {
   busy: null,
   transferring: null,
   drive: null,
+  storageDrive: null,
   images: [],
   freeBytes: null,
   totalBytes: null,
 };
 
+const drive = z.object({
+  image: z.object({ name: FileName }).nullable(),
+  connected: flag,
+  cdrom: flag,
+  rw: flag,
+});
+/** A transfer: an object while one runs, else null. A missing field is refused. */
+const transfer = z.record(z.string(), z.unknown()).nullable();
+const Msd = z.discriminatedUnion("enabled", [
+  // Switched off: the unit says null for all of it, and that is complete.
+  z.object({
+    enabled: z.literal(false),
+    online: z.literal(false),
+    busy: flag,
+    drive: z.null(),
+    storage: z.null(),
+    drive_partition: z.null().optional(),
+  }),
+  z.object({
+    enabled: z.literal(true),
+    online: flag,
+    busy: flag,
+    drive,
+    drive_partition: z.object({ connected: flag, rw: flag }).nullable(),
+    storage: z.object({
+      images: z.record(FileName, z.object({ complete: flag, size: Bytes }))
+        .refine((v) => Object.keys(v).length <= 1000),
+      parts: z.object({ "": z.object({ free: Bytes, size: Bytes }) }),
+      downloading: transfer,
+      uploading: transfer,
+    }),
+  }),
+]);
+
 async function readMedia(unit: Unit) {
   try {
-    const r = await unit.read(
-      "msd",
-      z.object({
-        enabled: flag,
-        online: flag,
-        busy: flag,
-        drive: z.object({
-          image: z.object({ name: FileName }).nullable(),
-          connected: flag,
-          cdrom: flag,
-          rw: flag,
-        }),
-        storage: z.object({
-          images: z.record(
-            FileName,
-            z.object({ complete: flag, size: Bytes }),
-          ).refine((v) => Object.keys(v).length <= 1000),
-          parts: z.object({ "": z.object({ free: Bytes, size: Bytes }) }),
-          downloading: z.unknown(),
-          uploading: z.unknown(),
-        }),
-      }),
-    );
-    const { drive, storage } = r;
+    const r = await unit.read("msd", Msd);
+    const { enabled, online, busy } = r;
+    if (!r.enabled) {
+      return { ...NO_MEDIA, verdict: "ok", enabled, online, busy };
+    }
+    const { drive, drive_partition: whole, storage } = r;
     return {
-      verdict: "ok",
-      reason: null,
-      enabled: r.enabled,
-      online: r.online,
-      busy: r.busy,
-      transferring: (storage.downloading ?? storage.uploading ?? null) !== null,
+      verdict: whole === null ? "incomplete" : "ok",
+      reason: whole === null
+        ? "the state of the storage drive is unknown"
+        : null,
+      enabled,
+      online,
+      busy,
+      transferring: storage.downloading !== null || storage.uploading !== null,
       drive: {
         image: drive.image?.name ?? null,
         mounted: drive.connected,
         cdrom: drive.cdrom,
         writable: drive.rw,
       },
+      storageDrive: whole && { connected: whole.connected, writable: whole.rw },
       images: Object.entries(storage.images).map(([name, i]) => ({
         name,
         bytes: i.size,

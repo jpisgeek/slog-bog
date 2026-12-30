@@ -119,13 +119,13 @@ unit first. Contacts nothing.
 
 ### Data written
 
-| resource | lifetime | fields                                                                                                                                          | description                                                                   |
-| -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `tls`    | 30d      | `checkedAt`, `host`, `port`, `candidateFingerprint`, `statement`, `matchesSetting`, `subject`, `names`, `validFrom`, `validTo`, `expired`       | The certificate that the unit serves.                                         |
-| `status` | 30d      | `checkedAt`, `verdict`, `model`, `signOut`, `firmware`, `twoFactorEnabled`, `parts`                                                             | Health and security facts of the unit.                                        |
-| `ports`  | 30d      | `checkedAt`, `verdict`, `model`, `signOut`, `reason`, `activePort`, `synced`, `ports`                                                           | Ports 1 to 4: active, HDMI link, USB link.                                    |
-| `media`  | 30d      | `checkedAt`, `verdict`, `model`, `signOut`, `reason`, `enabled`, `online`, `busy`, `transferring`, `drive`, `images`, `freeBytes`, `totalBytes` | Images, the mounted image and free space.                                     |
-| `signin` | infinite | `state`, `reason`, `at`, `retryFrom`, `step`                                                                                                    | State of the last sign-in. After one that was not good it stops the next one. |
+| resource | lifetime | fields                                                                                                                                                          | description                                                                   |
+| -------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `tls`    | 30d      | `checkedAt`, `host`, `port`, `candidateFingerprint`, `statement`, `matchesSetting`, `subject`, `names`, `validFrom`, `validTo`, `expired`                       | The certificate that the unit serves.                                         |
+| `status` | 30d      | `checkedAt`, `verdict`, `model`, `signOut`, `firmware`, `twoFactorEnabled`, `parts`                                                                             | Health and security facts of the unit.                                        |
+| `ports`  | 30d      | `checkedAt`, `verdict`, `model`, `signOut`, `reason`, `activePort`, `ports`                                                                                     | Ports 1 to 4: active, HDMI link, USB link.                                    |
+| `media`  | 30d      | `checkedAt`, `verdict`, `model`, `signOut`, `reason`, `enabled`, `online`, `busy`, `transferring`, `drive`, `storageDrive`, `images`, `freeBytes`, `totalBytes` | Images, the mounted image and free space.                                     |
+| `signin` | infinite | `state`, `reason`, `at`, `retryFrom`, `step`                                                                                                                    | State of the last sign-in. After one that was not good it stops the next one. |
 
 ## Example
 
@@ -155,6 +155,17 @@ source 1.10.0 and on published captures of firmware 1.10.1. An answer of another
 shape makes that part `unavailable` with a reason, and the verdict `incomplete`.
 It is never shown as healthy.
 
+**The run fails if the read is not complete.** If a part is unavailable, the
+record is stored and the run then ends with an error, so a scheduled job shows
+it. Read the record with
+`swamp data query 'model("kvm") && name == "status"' --select content`.
+
+**A `false` that can mean "not found out".** The unit itself sometimes says
+`false` when it could not look. This holds for `deviceReportsBound`, for the
+Tailscale and ZeroTier values, for `atx.enabled`, for `dhcp`, and for a port
+link. Video `none` means that the stream sleeps or that the unit could not ask
+it. The extension cannot tell these apart.
+
 **A sign-in that is not good blocks the next one.** This holds for a wrong
 password, an answer 429, an approval on the touchscreen, a timeout, an answer
 that is not clear, and a crash during the sign-in. The unit locks an address
@@ -170,11 +181,20 @@ the block.
 six-digit code to the password. Password and secret in one vault are one factor.
 Approval on the touchscreen needs a person: this extension cannot sign in then.
 
+**Two drives.** `drive` is the virtual drive with one image. `storageDrive` is
+the whole storage of the unit, which the unit can also connect to the active
+computer, and then it is writable. With virtual media switched off, both are
+`null`, and the read is complete.
+
+**Known limit:** a cancel that lands while a record is saved can come too late.
+The record is then stored, and it is complete.
+
 **Names.** Web terminal and OTG values are what the unit reports, not a proof
-that these functions work. `deviceReportsBound` comes from a file on the unit,
-not from the vendor. Power is `unknown` while the ATX board is not enabled. The
-unit has one ATX board, and nothing says which port it is wired to. Keyboard and
-mouse are those of the active port.
+that these functions work. The published source says `true` for the web terminal
+without a look. `deviceReportsBound` comes from a file on the unit, not from the
+vendor. Power is `unknown` while the ATX board is not enabled. The unit has one
+ATX board, and nothing says which port it is wired to. Keyboard and mouse are
+those of the active port.
 
 **Local names.** Give the unit a DHCP reservation, and a name in your local DNS
 if you want one. From outside, use your own VPN with the private address. Do not
