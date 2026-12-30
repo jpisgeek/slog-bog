@@ -4,6 +4,7 @@ import {
   Clock,
   isPrivateAddress,
   LIMITS,
+  namesOf,
   readCertificate,
   resolveTarget,
   send,
@@ -234,6 +235,23 @@ Deno.test("names: public, mixed, empty and failed lookups are refused", async ()
     "timeout",
   );
   short.stop();
+});
+
+Deno.test("certificate names: none without a list, and a refused one is not shown", () => {
+  for (const none of ["", undefined, null, 7]) assertEquals(namesOf(none), []);
+  assertEquals(namesOf("DNS:a.example.com, DNS:b\u202e.example.com"), [
+    "DNS:a.example.com",
+    "(not shown)",
+  ]);
+});
+
+Deno.test("a certificate without a name list has no names", async () => {
+  const unit = await MockUnit.start(certs.factory);
+  const clock = new Clock(5000);
+  const target = { host: NAME, address: "127.0.0.1", port: unit.port };
+  assertEquals((await readCertificate(target, clock)).names, []);
+  clock.stop();
+  await unit.stop();
 });
 
 Deno.test("the certificate is read without a request", async () => {

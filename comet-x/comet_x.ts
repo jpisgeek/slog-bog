@@ -155,9 +155,9 @@ const PARTS = {
   }).describe("Keyboard and mouse of the active port only"),
   video: part({
     stream: z.enum(["none", "running"]),
-    sourceOnline: z.boolean().nullable(),
+    streamerSaysOnline: z.boolean().nullable(),
   }).describe(
-    "none: the stream sleeps, or the unit could not ask it. sourceOnline is null then",
+    "none: the stream sleeps, or the unit could not ask it. streamerSaysOnline is null then. It is the word of the unit's stream program about itself, and no proof of a picture: it was true on a unit without any HDMI cable",
   ),
   atx: part({
     enabled: z.boolean(),
@@ -748,7 +748,7 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
       z.object({ streamer: z.object({ source: online }).nullable() }),
       (r) => ({
         stream: r.streamer === null ? "none" : "running",
-        sourceOnline: r.streamer?.source.online ?? null,
+        streamerSaysOnline: r.streamer?.source.online ?? null,
       }),
     ),
     atx: await readPart(

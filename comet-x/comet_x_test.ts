@@ -146,7 +146,10 @@ Deno.test("status: each part is read, and private fields are dropped", () =>
     assertEquals(r.twoFactorEnabled, false);
     assert(Math.abs(r.parts.time.value.offsetSeconds + 5) <= 2);
     assertEquals(r.parts.atx.value.power, "unknown");
-    assertEquals(r.parts.video.value, { stream: "none", sourceOnline: null });
+    assertEquals(r.parts.video.value, {
+      stream: "none",
+      streamerSaysOnline: null,
+    });
     assertEquals(r.parts.cloud.value, {
       enabled: false,
       deviceReportsBound: true,
@@ -780,7 +783,10 @@ Deno.test("ATX and video with other states", () =>
     });
     const { parts } = await b.run("status");
     assertEquals(parts.atx.value.power, "on");
-    assertEquals(parts.video.value, { stream: "running", sourceOnline: true });
+    assertEquals(parts.video.value, {
+      stream: "running",
+      streamerSaysOnline: true,
+    });
   }));
 
 Deno.test("sign-out: a refused or silent one gives a warning and ends in time", () =>
@@ -865,6 +871,8 @@ Deno.test("the README says how to prove the first fingerprint, and the limits", 
       "signInClear --input approved=clear",
       "Password and secret in one vault are one factor",
       "The unit has no read-only user",
+      "`streamerSaysOnline` is no proof of a picture",
+      "also has a public address, IPv6 too",
     ]
   ) assert(text.includes(words), words);
 });

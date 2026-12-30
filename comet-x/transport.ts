@@ -268,6 +268,15 @@ export interface ServedCertificate {
   validTo: string | null;
 }
 
+const shown = (v: unknown): string | null =>
+  typeof v === "string" && /^[A-Za-z0-9 .:*_-]{1,253}$/.test(v) ? v : null;
+
+/** The names of a certificate. Without a name list, "" or missing, there are none. */
+export function namesOf(alt: unknown): string[] {
+  if (typeof alt !== "string" || alt === "") return [];
+  return alt.split(", ").map((n) => shown(n) ?? "(not shown)").slice(0, 20);
+}
+
 /** Reads the served certificate. No HTTP request is sent. */
 export async function readCertificate(
   target: Target,
@@ -278,19 +287,14 @@ export async function readCertificate(
     const cert = socket.getPeerCertificate();
     const fingerprint = normalFingerprint(cert?.fingerprint256);
     if (fingerprint === null) throw new UnitError("shape", "certificate");
-    const name = (v: unknown) =>
-      typeof v === "string" && /^[A-Za-z0-9 .:*_-]{1,253}$/.test(v) ? v : null;
     const date = (v: unknown) => {
       const ms = typeof v === "string" ? Date.parse(v) : NaN;
       return Number.isNaN(ms) ? null : new Date(ms).toISOString();
     };
-    const alt = typeof cert.subjectaltname === "string"
-      ? cert.subjectaltname.split(", ")
-      : [];
     return {
       fingerprint,
-      subject: name(cert.subject?.CN),
-      names: alt.map((n) => name(n) ?? "(not shown)").slice(0, 20),
+      subject: shown(cert.subject?.CN),
+      names: namesOf(cert.subjectaltname),
       validFrom: date(cert.valid_from),
       validTo: date(cert.valid_to),
     };
