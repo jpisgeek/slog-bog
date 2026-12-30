@@ -68,8 +68,8 @@ caveats: >-
 
   **No proof of "off".** The unit itself sometimes says `false` when it could not
   look. So these fields are `true` or `null`, never `false`: `dhcp`,
-  `atx.enabled`, `deviceReportsBound`, the Tailscale and ZeroTier values, and
-  the web terminal values. `null` means not confirmed: off, or the unit could
+  `atx.enabled`, `deviceReportsBound`, `netbird.running`, the Tailscale and
+  ZeroTier values, and the web terminal values. `null` means not confirmed: off, or the unit could
   not find out. `hdmiLink` and `usbLink` are `true` or `false`, and there too a
   `false` can mean "not found out". Video `none` means that the stream sleeps or
   that the unit could not ask it. The extension cannot tell these apart.
@@ -78,7 +78,9 @@ caveats: >-
   **A `true` that proves little.** `streamerSaysOnline` is no proof of a picture.
   It is what the unit's stream program says about itself, and that program is
   not in the published source. On a unit without any HDMI cable it was `true`.
-  Use `hdmiLink` of the method `ports` for the cable.
+  Use `hdmiLink` of the method `ports` for the cable. In the published
+  source, `keyboardOnline` and `mouseOnline` start as `true`, before the unit
+  knows.
 
 
   **A sign-in that is not good blocks the next one.** This holds for a wrong
@@ -86,7 +88,7 @@ caveats: >-
   that is not clear, and a crash during the sign-in. The unit locks an address
   after ten failures. Find the cause first. Then lift the block:
   `swamp model method run kvm signInClear --input approved=clear`. After a 429
-  the record says from when a new try makes sense. You must run `signInClear`
+  the record says from when a new try makes sense, if the unit says it. You must run `signInClear`
   also when that time is over.
 
 

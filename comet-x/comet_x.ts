@@ -197,7 +197,10 @@ const PARTS = {
   zerotier: part({ enabled: Confirmed, running: Confirmed }).describe(
     "null, for each: not confirmed: off, or the unit could not find out",
   ),
-  netbird: part({ running: z.boolean(), connected: z.boolean() }),
+  netbird: part({ running: Confirmed, connected: z.boolean().nullable() })
+    .describe(
+      "running null: not confirmed: off, or the unit could not find out. connected is null then",
+    ),
 } as const;
 
 const TlsSchema = z.object({
@@ -209,7 +212,9 @@ const TlsSchema = z.object({
   matchesSetting: z.boolean().nullable().describe(
     "null: no fingerprint is set",
   ),
-  subject: z.string().nullable(),
+  subject: z.string().nullable().describe(
+    "null: none, or not shown because of its length or its characters",
+  ),
   names: z.array(z.string()),
   namesTruncated: z.boolean().describe(
     "true: the certificate has more than 20 names, and names has the first 20",
@@ -313,7 +318,7 @@ const SignInSchema = z.object({
   reason: z.string().nullable(),
   at: z.string(),
   retryFrom: z.string().nullable().describe(
-    "After an answer 429: from when a new try makes sense",
+    "After an answer 429: from when a new try makes sense. null: the unit gave no clear time",
   ),
   step: z.string().nullable().describe("The one step that lifts the block"),
 });
@@ -505,6 +510,11 @@ class Unit {
     }
     if (answer.status === 429) {
       const seconds = waitSeconds(answer);
+      if (seconds === null) {
+        throw await block(
+          "too many tries, the unit answered 429 and gave no clear time",
+        );
+      }
       throw await block(
         "too many tries, the unit answered 429",
         new Date(Date.now() + seconds * 1000).toISOString(),
@@ -548,16 +558,16 @@ class Unit {
   }
 }
 
-/** The wait of an answer 429: 1 to 600 seconds, and 600 if it is not clear. */
-function waitSeconds(answer: Answer): number {
+/** The wait of an answer 429, 1 second to one day. null: the unit gave no clear time. */
+function waitSeconds(answer: Answer): number | null {
   try {
     const body = jsonOf(answer, "login") as {
       result?: { remaining_time?: unknown };
     } | null;
     const n = body?.result?.remaining_time;
-    if (typeof n === "number" && n >= 1 && n <= 600) return Math.ceil(n);
-  } catch { /* the longest wait */ }
-  return 600;
+    if (typeof n === "number" && n >= 1 && n <= 86400) return Math.ceil(n);
+  } catch { /* no clear time */ }
+  return null;
 }
 
 /** The identity and the shared fields of each signed-in record. */
@@ -879,7 +889,10 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
         running: flag,
         connected: flag,
       }),
-      (r) => ({ running: r.running, connected: r.connected }),
+      (r) => ({
+        running: confirmed(r.running),
+        connected: r.running ? r.connected : null,
+      }),
     ),
   };
   const whole = Object.values(parts).every((p) => p.state !== "unavailable");

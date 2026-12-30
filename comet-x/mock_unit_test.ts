@@ -14,6 +14,8 @@ export interface Certs {
   other: Pair;
   expired: Pair;
   factory: Pair;
+  /** Has 21 names. */
+  many: Pair;
 }
 
 export async function makeCerts(): Promise<Certs> {
@@ -64,6 +66,11 @@ export async function makeCerts(): Promise<Certs> {
         ...dates);
     }
     await self("other", "localhost", ["-days", "30"]);
+    const names = Array.from({ length: 21 }, (_, i) => `DNS:n${i}.example.com`);
+    await self("many", "localhost", [
+      "-addext",
+      `subjectAltName=${names.join(",")}`,
+    ]);
     await self("factory", "localhost", [
       "-not_before",
       "19700101000000Z",
@@ -76,6 +83,7 @@ export async function makeCerts(): Promise<Certs> {
       other: await pair("other"),
       expired: await pair("expired"),
       factory: await pair("factory"),
+      many: await pair("many"),
     };
   } finally {
     await Deno.remove(dir, { recursive: true });

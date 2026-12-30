@@ -206,18 +206,20 @@ Deno.test("each sign-in that is not good blocks until signInClear", () =>
 
 Deno.test("429: before and after the password check, the time in the record, a person each time", () =>
   Bench.with(async (b) => {
-    const cases: [unknown, number][] = [
+    const cases: [unknown, number | null][] = [
       [120, 120],
       [1, 1],
       [600, 600],
       [59.2, 60],
-      [undefined, 600],
-      ["120", 600],
-      [null, 600],
-      [0, 600],
-      [-5, 600],
-      [601, 600],
-      [1e99, 600],
+      [601, 601],
+      [86400, 86400],
+      [86401, null],
+      [undefined, null],
+      ["120", null],
+      [null, null],
+      [0, null],
+      [-5, null],
+      [1e99, null],
     ];
     for (const [given, seconds] of cases) {
       b.unit.routes[LOGIN] = {
@@ -231,9 +233,15 @@ Deno.test("429: before and after the password check, the time in the record, a p
       const text = await b.fails("status");
       const { state, retryFrom, step } = b.store.signin;
       assertEquals(state, "blocked");
-      const wait = (Date.parse(retryFrom) - before) / 1000;
-      assert(wait >= seconds && wait < seconds + 5, `${given}: ${wait}`);
-      assert(text.includes(retryFrom));
+      if (seconds === null) {
+        assertEquals(retryFrom, null, `${given}`);
+        assertMatch(text, /gave no clear time/);
+        assertMatch(b.store.signin.reason, /gave no clear time/);
+      } else {
+        const wait = (Date.parse(retryFrom) - before) / 1000;
+        assert(wait >= seconds && wait < seconds + 5, `${given}: ${wait}`);
+        assert(text.includes(retryFrom));
+      }
       assertMatch(text, /signInClear with approved=clear/);
       assertMatch(step, /signInClear with approved=clear/);
       await b.clear();
@@ -489,6 +497,7 @@ Deno.test("status: a no that can mean could not look is null, never false", () =
         enabled: on,
         process_running: on,
       });
+      change("GET /api/netbird/get_info", (r) => r.running = on);
       const { verdict, parts: p2 } = await b.run("status");
       const v = (k: string) => p2[k].value;
       return [
@@ -503,12 +512,16 @@ Deno.test("status: a no that can mean could not look is null, never false", () =
         v("atx").enabled,
         v("atx").busy,
         v("atx").power,
+        v("netbird").running,
+        v("netbird").connected,
       ];
     };
     const t = true, n = null;
-    assertEquals(await all(true), ["ok", t, t, t, t, t, t, t, t, false, "off"]);
+    assertEquals(await all(true), [
+      ...["ok", t, t, t, t, t, t, t, t, false, "off", t, false],
+    ]);
     assertEquals(await all(false), [
-      ...["ok", n, n, n, n, n, n, n, n, n, "unknown"],
+      ...["ok", n, n, n, n, n, n, n, n, n, "unknown", n, n],
     ]);
   }));
 
@@ -625,9 +638,10 @@ Deno.test("media: off is incomplete, the storage drive is apart, transfers", () 
     for (const more of [{}, { drive_partition: null, available_devices: {} }]) {
       b.unit.routes[route] = ok({ ...off, ...more });
       const r = await b.run("media");
-      assertEquals([r.verdict, r.enabled, r.drive, r.storageDrive], [
+      assertEquals([r.verdict, r.enabled, r.drive, r.storageDrive, r.images], [
         "incomplete",
         false,
+        null,
         null,
         null,
       ]);
@@ -803,7 +817,15 @@ Deno.test("tls: a candidate, without a password and without a request", () =>
     b.args.fingerprint = certs.other.fingerprint;
     assertEquals((await b.tls()).matchesSetting, false);
     assertEquals([b.unit.bytes, b.store.signin], [0, undefined]);
-  }));
+    assertEquals([r.names, r.namesTruncated], [[], false]);
+  }, certs.factory));
+
+Deno.test("tls: the record says that the names were cut", () =>
+  Bench.with(async (b) => {
+    b.args = { host: "kvm.example.com", port: b.unit.port };
+    const r = await b.tls();
+    assertEquals([r.names.length, r.namesTruncated], [20, true]);
+  }, certs.many));
 
 Deno.test("the README says how to prove the first fingerprint, and the limits", async () => {
   const url = new URL("./README.md", import.meta.url);
