@@ -92,12 +92,13 @@ caveats: >-
 
   **Two drives.** `drive` is the virtual drive with one image. `storageDrive` is
   the whole storage of the unit, which the unit can also connect to the active
-  computer, and then it is writable. With virtual media switched off, both are
-  `null`, and the read is complete.
+  computer, and then it is writable. With virtual media switched off, the unit
+  does not say if a drive is still connected. Both are `null` then, and the read
+  is incomplete.
 
 
   **Known limit:** a cancel that lands while a record is saved can come too late.
-  The record is then stored, and it is complete.
+  The record is then stored.
 
 
   **Names.** Web terminal and OTG values are what the unit reports, not a proof

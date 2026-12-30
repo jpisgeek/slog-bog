@@ -655,7 +655,7 @@ Deno.test("answers with status 200 that mean: could not read", () =>
     }
   }));
 
-Deno.test("media: off is complete, the storage drive is apart, transfers", () =>
+Deno.test("media: off is incomplete, the storage drive is apart, transfers", () =>
   Bench.with(async (b) => {
     const route = "GET /api/msd";
     const good = (goodRoutes()[route] as Any).json.result;
@@ -666,15 +666,23 @@ Deno.test("media: off is complete, the storage drive is apart, transfers", () =>
       drive: null,
       storage: null,
     };
+    // A writable drive is connected, and then virtual media is switched off:
+    // the unit hides the drive and does not take it away.
+    b.unit.routes[route] = ok({
+      ...good,
+      drive_partition: { image: null, connected: true, cdrom: false, rw: true },
+    });
+    assertEquals((await b.run("media")).storageDrive.connected, true);
     for (const more of [{}, { drive_partition: null, available_devices: {} }]) {
       b.unit.routes[route] = ok({ ...off, ...more });
       const r = await b.run("media");
       assertEquals([r.verdict, r.enabled, r.drive, r.storageDrive], [
-        "ok",
+        "incomplete",
         false,
         null,
         null,
       ]);
+      assertMatch(r.reason, /does not say if a drive is still connected/);
     }
     b.unit.routes[route] = ok({ ...off, enabled: true });
     assertEquals((await b.run("media")).verdict, "incomplete");

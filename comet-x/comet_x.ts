@@ -231,10 +231,12 @@ const MediaSchema = z.object({
   online: z.boolean().nullable(),
   busy: z.boolean().nullable(),
   transferring: z.boolean().nullable(),
-  drive: Drive.nullable().describe("The virtual drive with one image"),
+  drive: Drive.nullable().describe(
+    "The virtual drive with one image. null: unknown, also while virtual media is off",
+  ),
   storageDrive: z.object({ connected: z.boolean(), writable: z.boolean() })
     .nullable().describe(
-      "The whole storage of the unit as a second drive on the active computer. null: unknown, or virtual media is off",
+      "The whole storage of the unit as a second drive on the active computer. null: unknown, also while virtual media is off",
     ),
   images: z.array(z.object({
     name: z.string(),
@@ -866,7 +868,7 @@ const drive = z.object({
 /** A transfer: an object while one runs, else null. A missing field is refused. */
 const transfer = z.record(z.string(), z.unknown()).nullable();
 const Msd = z.discriminatedUnion("enabled", [
-  // Switched off: the unit says null for all of it, and that is complete.
+  // Switched off: the unit only hides its drives. One can still be connected.
   z.object({
     enabled: z.literal(false),
     online: z.literal(false),
@@ -896,7 +898,16 @@ async function readMedia(unit: Unit) {
     const r = await unit.read("msd", Msd);
     const { enabled, online, busy } = r;
     if (!r.enabled) {
-      return { ...NO_MEDIA, verdict: "ok", enabled, online, busy };
+      const reason =
+        "virtual media is off, so the unit does not say if a drive is still connected";
+      return {
+        ...NO_MEDIA,
+        verdict: "incomplete",
+        reason,
+        enabled,
+        online,
+        busy,
+      };
     }
     const { drive, drive_partition: whole, storage } = r;
     return {
