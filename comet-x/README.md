@@ -193,8 +193,9 @@ look. So these fields are `true` or `null`, never `false`: `dhcp`,
 and the web terminal values. `null` means not confirmed: off, or the unit could
 not find out. `hdmiLink` and `usbLink` are `true` or `false`, and there too a
 `false` can mean "not found out". Video `none` means that the stream sleeps or
-that the unit could not ask it. The extension cannot tell these apart. Every
-other `false` is the word of the unit too, not a proof.
+that the unit could not ask it. The extension cannot tell these apart. In
+`status`, `ports` and `media`, every other `false` is what the unit reports or
+follows from its report. It is no proof.
 
 **A `true` that proves little.** `streamerSaysOnline` is no proof of a picture.
 It is what the unit's stream program says about itself, and that program is not
