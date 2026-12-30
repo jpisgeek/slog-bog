@@ -252,11 +252,12 @@ done for you.
 **An unclear end blocks the next switch.** `switched` means that the unit
 answered ok and reports the new port. `not-switched` means that it answered and
 reports another port. `unclear` means that no complete answer came, or an error
-while the new port is reported: the unit can still switch later, and the picture
-can be on the new computer while keyboard and mouse are still on the old one.
-`sent` means that the run stopped in between, or that the ports could not be
-read. After `unclear` and `sent`, look at the unit's own page before you use the
-console: which port is active, and is no switch still running. Then run
+while the new port is reported, or the unit reports no active port: it can still
+switch later, and the picture can be on the new computer while keyboard and
+mouse are still on the old one. `sent` means that the run stopped in between, or
+that the ports could not be read. After `unclear` and `sent`, look at the unit's
+own page before you use the console: which port is active, and is no switch
+still running. Then run
 `swamp model method run kvm switchClear --input approved=clear`.
 
 **Limits of the port switch.** The unit has no lock. A person at the web page,
@@ -291,10 +292,11 @@ that switches has 45 seconds, and its run 90.
 the console of each connected host. Per the published source it is also the
 password of root for SSH. Give it a vault of its own.
 
-**Session.** Each run signs in one time and asks for a session of five minutes;
-the published default is 12 hours. At the end it tries to sign out, for at most
-5 seconds. If that fails, the record says `signOut: failed`, and the session
-ends by itself, if the firmware obeys the five minutes. The log of the unit
+**Session.** Each read, and `switchPort`, signs in one time and asks for a
+session of five minutes; the published default is 12 hours. At the end it tries
+to sign out, for at most 5 seconds. If that fails, the record of a read says
+`signOut: failed`, and `switchPort` writes a warning to the log. The session
+then ends by itself, if the firmware obeys the five minutes. The log of the unit
 shows each sign-in.
 
 **What is stored.** Named fields only, for example host names, the address of

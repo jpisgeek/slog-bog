@@ -123,6 +123,9 @@ Deno.test("switch: off by default, and wrong arguments send nothing", () =>
         { ...good, to: 1.5 },
         { ...good, to: "3" },
         { ...good, from: 0 },
+        { ...good, from: 5 },
+        { ...good, from: 1.5 },
+        { ...good, from: "1" },
       ]
     ) assertMatch(await refused(b, bad), /switchPort needs/);
     assertMatch(await refused(b, { ...good, to: 1 }), /same port/);
@@ -294,6 +297,21 @@ Deno.test("switch: each answer, with and without a real change", () =>
     }
   }));
 
+Deno.test("switch: no active port after it is unclear, and blocks", () =>
+  Bench.with(async (b) => {
+    for (const [body, kind] of [["true", "ok"], ["false", "error"]]) {
+      ready(b);
+      b.unit.routes[post(3)] = (s) => {
+        b.unit.routes[STATE] = state(0);
+        write(s, 200, `{"ok":${body},"result":{}}`);
+      };
+      assertMatch(await refused(b), /unclear.*reports port none/);
+      const { answer, after } = b.store.switch;
+      assertEquals([answer, after, posts(b)], [kind, null, 1]);
+      await blocksUntilClear(b, "unclear");
+    }
+  }));
+
 Deno.test("switch: at most five looks, and the unit may need some of them", {
   sanitizeOps: true,
   sanitizeResources: true,
@@ -421,6 +439,15 @@ Deno.test("switch: the ports cannot be read after it", () =>
     const { answer, after } = b.store.switch;
     assertEquals([answer, after, posts(b)], ["ok", null, 1]);
     await blocksUntilClear(b, "sent");
+  }));
+
+Deno.test("switch: a failed sign-out is a warning in the log", () =>
+  Bench.with(async (b) => {
+    ready(b);
+    b.unit.routes[LOGOUT] = { status: 500, json: {} };
+    await done(b);
+    assertEquals(b.store.switch.result, "switched");
+    assertMatch(b.logs.join(), /sign-out failed/);
   }));
 
 Deno.test("switch: a cancel or a crash during the request leaves a block", () =>

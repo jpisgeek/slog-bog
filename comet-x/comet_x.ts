@@ -249,7 +249,7 @@ const SwitchSchema = z.object({
     "sent",
     "cleared",
   ]).describe(
-    "switched: the unit answered ok and reports the port to. not-switched: it gave a complete answer and reports another port. unclear: it gave no complete answer, or an error while it reports to; it can still switch later. sent: the run stopped in between, or the ports could not be read. unclear and sent stop each later switch until switchClear",
+    "switched: the unit answered ok and reports the port to. not-switched: it gave a complete answer and reports another port. unclear: it gave no complete answer, or an error while it reports to, or the unit reports no active port; it can still switch later. sent: the run stopped in between, or the ports could not be read. unclear and sent stop each later switch until switchClear",
   ),
   from: PortNumber.nullable(),
   to: PortNumber.nullable(),
@@ -1185,7 +1185,10 @@ export async function switchPort(
           `The switch was sent, and the ports could not be read after it. Look at the unit's own page, then ${SWITCH_STEP}`,
         );
       }
-      if (answer === "none" || (answer === "error" && after === to)) {
+      if (
+        answer === "none" || after === null ||
+        (answer === "error" && after === to)
+      ) {
         await store({ result: "unclear", after, answer });
         throw new Error(
           `The end of the switch is unclear: the unit reports port ${
@@ -1196,9 +1199,7 @@ export async function switchPort(
       if (after !== to) {
         await store({ result: "not-switched", after, answer });
         throw new Error(
-          `Not switched: the unit answered ${answer} and reports port ${
-            after ?? "none"
-          }`,
+          `Not switched: the unit answered ${answer} and reports port ${after}`,
         );
       }
       return await store({ result: "switched", after, answer });
