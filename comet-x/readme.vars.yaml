@@ -1,0 +1,131 @@
+# Hand-written inputs for scripts/gen-readme.ts. Placeholders only.
+package: "@jpisgeek/comet-x"
+purpose: >-
+  Reads one GL.iNet Comet X (GL-RM4PE) on your local network: the certificate
+  that it serves, its health and security facts, the four ports, and the
+  virtual media. It changes no setting, port, media or power of the unit. It
+  uses the unit's own HTTPS API and no vendor cloud. This is not a product of
+  GL.iNet.
+example: |
+  # swamp model create @jpisgeek/comet-x kvm --global-arg host=kvm.example.com --json
+  globalArguments:
+    host: kvm.example.com            # or the unit's private IP address
+    trust: pin
+    fingerprint: "<SHA-256 of the unit's certificate, 64 hexadecimal digits>"
+    user: admin
+    password: ${{ vault.get(kvm-vault, admin-password) }}
+    # totpSecret: ${{ vault.get(kvm-vault, totp-secret) }}   # only if 2FA is on
+    portNames:
+      "1": hypervisor
+      "2": storage appliance
+      "3": remote access server
+      "4": provisioning bench
+  # swamp model method run kvm status
+  # swamp model method run kvm ports
+  # swamp model method run kvm media
+firstUse: |
+  1. Create the definition with the name or the private IP address of the unit:
+
+     ```sh
+     swamp model create @jpisgeek/comet-x kvm --global-arg host=kvm.example.com
+     swamp model method run kvm tls
+     ```
+
+  2. The record shows `candidateFingerprint`. It is a candidate, not a proof: a
+     device that pretends to be the unit shows its own. **Before you store a
+     password**, compare it over a direct cable to the unit, or on the unit's
+     own console. A terminal over the same network or web page is no second
+     path. Over a direct cable:
+
+     ```sh
+     echo | openssl s_client -connect <address>:443 2>/dev/null |
+       openssl x509 -noout -fingerprint -sha256
+     ```
+
+  3. Make a vault and store the password. The command asks for it and hides it:
+
+     ```sh
+     swamp vault create local_encryption kvm-vault
+     swamp vault put kvm-vault admin-password
+     ```
+
+  4. Put `fingerprint` and `password` into the definition, as in the example.
+  5. Run `swamp model method run kvm status`.
+caveats: >-
+  **What is proven.** The answers of the unit are modelled on GL.iNet's
+  published source 1.10.0 and on published captures of firmware 1.10.1. An
+  answer of another shape makes that part `unavailable` with a reason, and the
+  verdict `incomplete`. It is never shown as healthy.
+
+
+  **A sign-in that is not good blocks the next one.** This holds for a wrong
+  password, an answer 429, an approval on the touchscreen, a timeout, an answer
+  that is not clear, and a crash during the sign-in. The unit locks an address
+  after ten failures. Find the cause first. Then lift the block:
+  `swamp model method run kvm signInClear --input approved=clear`. After a 429
+  the record says from when a new try makes sense. You must run `signInClear`
+  also when that time is over.
+
+
+  **Use one definition for each unit.** Two definitions for one unit do not
+  share the block.
+
+
+  **2FA.** With 2FA on, put its secret into `totpSecret`. The extension adds the
+  six-digit code to the password. Password and secret in one vault are one
+  factor. Approval on the touchscreen needs a person: this extension cannot
+  sign in then.
+
+
+  **Names.** Web terminal and OTG values are what the unit reports, not a proof
+  that these functions work. `deviceReportsBound` comes from a file on the
+  unit, not from the vendor. Power is `unknown` while the ATX board is not
+  enabled. The unit has one ATX board, and nothing says which port it is wired
+  to. Keyboard and mouse are those of the active port.
+
+
+  **Local names.** Give the unit a DHCP reservation, and a name in your local
+  DNS if you want one. From outside, use your own VPN with the private address.
+  Do not open the unit to the internet.
+
+
+  **Not in this version:** port switch, media changes, ATX and Fingerbot
+  presses, reboot, settings, screenshots, certificate install and firmware
+  update. There is nothing to roll back, because nothing is changed.
+security: >-
+  **Threat model.** Trusted: the owner's account on the Swamp host, the vault,
+  and the unit after its certificate is proven. Not trusted: the network, the
+  DNS answer, and each device that does not show the right certificate. Out of
+  scope: a hostile unit that has the right key.
+
+
+  **Connection.** HTTPS only. Before the first byte goes out, the served
+  certificate must have the SHA-256 in `fingerprint`, or, with `trust: verify`,
+  be valid for the name, the date and the CA. There is no way to turn this off.
+  Each request checks it again. The host name is resolved one time in a run, and
+  each address must be private (RFC 1918, unique local IPv6, or loopback).
+  No redirect is followed. Limits: 10 seconds for a request, 60 seconds for the
+  reads, 1 MB for an answer.
+
+
+  **The password.** The unit has no read-only user. Whoever has this password
+  has the console of each connected host. Per the published source it is also
+  the password of root for SSH. Give it a vault of its own.
+
+
+  **Session.** Each read signs in one time and asks for a session of five
+  minutes; the published default is 12 hours. At the end it tries to sign out,
+  for at most 5 seconds. If that fails, the record says `signOut: failed`, and
+  the session ends by itself, if the firmware obeys the five minutes. The log of
+  the unit shows each sign-in.
+
+
+  **What is stored.** Named fields only, for example host names, the address of
+  the unit, and image names. Password, code, token, serial number, MAC address,
+  cloud account and VPN addresses are not stored or logged. Errors name a
+  problem class and never quote an answer. The route that gives the private key
+  of the certificate is not in the code.
+
+
+  **Permissions.** It needs network access to the unit and read access to your
+  vault. It starts no program and writes no file outside Swamp's own data.
