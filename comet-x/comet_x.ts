@@ -197,9 +197,9 @@ const PARTS = {
   zerotier: part({ enabled: Confirmed, running: Confirmed }).describe(
     "null, for each: not confirmed: off, or the unit could not find out",
   ),
-  netbird: part({ running: Confirmed, connected: z.boolean().nullable() })
+  netbird: part({ running: Confirmed, connected: Confirmed })
     .describe(
-      "running null: not confirmed: off, or the unit could not find out. connected is null then",
+      "null, for each: not confirmed: off, or the unit could not find out",
     ),
 } as const;
 
@@ -318,7 +318,7 @@ const SignInSchema = z.object({
   reason: z.string().nullable(),
   at: z.string(),
   retryFrom: z.string().nullable().describe(
-    "After an answer 429: from when a new try makes sense. null: the unit gave no clear time",
+    "Only after an answer 429 with a usable time, 1 second to one day: from when a new try makes sense. Else null",
   ),
   step: z.string().nullable().describe("The one step that lifts the block"),
 });
@@ -512,7 +512,7 @@ class Unit {
       const seconds = waitSeconds(answer);
       if (seconds === null) {
         throw await block(
-          "too many tries, the unit answered 429 and gave no clear time",
+          "too many tries, the unit answered 429 and gave no usable time",
         );
       }
       throw await block(
@@ -558,7 +558,7 @@ class Unit {
   }
 }
 
-/** The wait of an answer 429, 1 second to one day. null: the unit gave no clear time. */
+/** The wait of an answer 429, 1 second to one day. null: the unit gave no usable time. */
 function waitSeconds(answer: Answer): number | null {
   try {
     const body = jsonOf(answer, "login") as {
@@ -566,7 +566,7 @@ function waitSeconds(answer: Answer): number | null {
     } | null;
     const n = body?.result?.remaining_time;
     if (typeof n === "number" && n >= 1 && n <= 86400) return Math.ceil(n);
-  } catch { /* no clear time */ }
+  } catch { /* no usable time */ }
   return null;
 }
 
@@ -891,7 +891,7 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
       }),
       (r) => ({
         running: confirmed(r.running),
-        connected: r.running ? r.connected : null,
+        connected: r.running ? confirmed(r.connected) : null,
       }),
     ),
   };

@@ -235,8 +235,8 @@ Deno.test("429: before and after the password check, the time in the record, a p
       assertEquals(state, "blocked");
       if (seconds === null) {
         assertEquals(retryFrom, null, `${given}`);
-        assertMatch(text, /gave no clear time/);
-        assertMatch(b.store.signin.reason, /gave no clear time/);
+        assertMatch(text, /gave no usable time/);
+        assertMatch(b.store.signin.reason, /gave no usable time/);
       } else {
         const wait = (Date.parse(retryFrom) - before) / 1000;
         assert(wait >= seconds && wait < seconds + 5, `${given}: ${wait}`);
@@ -497,7 +497,10 @@ Deno.test("status: a no that can mean could not look is null, never false", () =
         enabled: on,
         process_running: on,
       });
-      change("GET /api/netbird/get_info", (r) => r.running = on);
+      change("GET /api/netbird/get_info", (r) => {
+        r.running = on;
+        r.connected = on;
+      });
       const { verdict, parts: p2 } = await b.run("status");
       const v = (k: string) => p2[k].value;
       return [
@@ -518,11 +521,20 @@ Deno.test("status: a no that can mean could not look is null, never false", () =
     };
     const t = true, n = null;
     assertEquals(await all(true), [
-      ...["ok", t, t, t, t, t, t, t, t, false, "off", t, false],
+      ...["ok", t, t, t, t, t, t, t, t, false, "off", t, t],
     ]);
     assertEquals(await all(false), [
       ...["ok", n, n, n, n, n, n, n, n, n, "unknown", n, n],
     ]);
+    // NetBird runs, and a missing field became connected false in the unit.
+    change("GET /api/netbird/get_info", (r) => {
+      r.running = true;
+      r.connected = false;
+    });
+    assertEquals((await b.run("status")).parts.netbird.value, {
+      running: true,
+      connected: null,
+    });
   }));
 
 Deno.test("values out of range are refused", () =>

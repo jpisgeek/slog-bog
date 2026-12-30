@@ -189,12 +189,12 @@ it. Read the record with
 
 **No proof of "off".** The unit itself sometimes says `false` when it could not
 look. So these fields are `true` or `null`, never `false`: `dhcp`,
-`atx.enabled`, `deviceReportsBound`, `netbird.running`, the Tailscale and
-ZeroTier values, and the web terminal values. `null` means not confirmed: off,
-or the unit could not find out. `hdmiLink` and `usbLink` are `true` or `false`,
-and there too a `false` can mean "not found out". Video `none` means that the
-stream sleeps or that the unit could not ask it. The extension cannot tell these
-apart.
+`atx.enabled`, `deviceReportsBound`, the NetBird, Tailscale and ZeroTier values,
+and the web terminal values. `null` means not confirmed: off, or the unit could
+not find out. `hdmiLink` and `usbLink` are `true` or `false`, and there too a
+`false` can mean "not found out". Video `none` means that the stream sleeps or
+that the unit could not ask it. The extension cannot tell these apart. Every
+other `false` is the word of the unit too, not a proof.
 
 **A `true` that proves little.** `streamerSaysOnline` is no proof of a picture.
 It is what the unit's stream program says about itself, and that program is not
@@ -207,8 +207,8 @@ password, an answer 429, an approval on the touchscreen, a timeout, an answer
 that is not clear, and a crash during the sign-in. The unit locks an address
 after ten failures. Find the cause first. Then lift the block:
 `swamp model method run kvm signInClear --input approved=clear`. After a 429 the
-record says from when a new try makes sense, if the unit says it. You must run
-`signInClear` also when that time is over.
+record says from when a new try makes sense, if the unit gives a usable time.
+You must run `signInClear` also when that time is over.
 
 **Use one definition for each unit.** Two definitions for one unit do not share
 the block.
