@@ -1,0 +1,82 @@
+{
+  "extension": "@jpisgeek/comet-x",
+  "version": "2026.12.30.2",
+  "reviewedAt": "2026-12-30T22:06:08Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "na",
+      "note": "Tests are outside the published file set."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "The extension does not offer a CRUD resource API."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": ""
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "issue",
+      "note": "comet-x/comet_x.ts:10 pins Zod to a patch version instead of the runtime major."
+    }
+  ]
+}
