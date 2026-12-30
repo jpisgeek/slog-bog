@@ -577,9 +577,12 @@ for (const name of names) {
 // Always built from EVERY extension dir, not just the `names` passed for
 // README regeneration — otherwise `gen-readme.ts truenas` would rewrite the
 // root table with a single row.
+// Yanked from the registry: the source stays here, the table does not offer it.
+const retired = new Set(["lmstudio"]);
 const allNames: string[] = [];
 for await (const e of Deno.readDir(".")) {
   if (!e.isDirectory || e.name.startsWith(".")) continue;
+  if (retired.has(e.name)) continue;
   try {
     await Deno.stat(join(e.name, "manifest.yaml"));
     allNames.push(e.name);
