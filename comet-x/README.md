@@ -4,10 +4,11 @@
 
 Reads one GL.iNet Comet X (GL-RM4PE) on your local network: the certificate that
 it serves, its health and security facts, the four ports, and the virtual media.
-It changes no setting, port, media or power of the unit. It uses the unit's own
-HTTPS API and no vendor cloud. This is not a product of GL.iNet.
+It can make another port the active one, if you turn that on. It changes no
+setting, media or power of the unit. It uses the unit's own HTTPS API and no
+vendor cloud. This is not a product of GL.iNet.
 
-**Version** `2026.12.30.1` · **License** MIT · **Source**
+**Version** `2026.12.30.2` · **License** MIT · **Source**
 https://github.com/jpisgeek/slog-bog/tree/main/comet-x
 
 ## Install
@@ -27,7 +28,7 @@ swamp extension pull @jpisgeek/comet-x
 ```
 
 This installs the newest version. For an exact version, add it to the name:
-`swamp extension pull @jpisgeek/comet-x@2026.12.30.1`.
+`swamp extension pull @jpisgeek/comet-x@2026.12.30.2`.
 
 1. Create the definition with the name or the private IP address of the unit:
 
@@ -77,6 +78,7 @@ This installs the newest version. For an exact version, add it to the name:
 | `portNames.3`       | string            | no       |           |                                                                                                                   |
 | `portNames.4`       | string            | no       |           |                                                                                                                   |
 | `fingerbotExpected` | boolean           | no       | `false`   | true: ask for the Fingerbot, and an error makes the verdict incomplete. false: it is not checked                  |
+| `switchFirmware`    | string            | no       |           | Turns switchPort on, for this exact firmware text only, as status shows it. Empty: switchPort is off              |
 
 ### Methods
 
@@ -108,6 +110,28 @@ sign out.
 
 No arguments.
 
+#### `switchPort`
+
+Make another port the active one: picture, keyboard, mouse and virtual media go
+to that computer. Off until switchFirmware is set. Refused if from is not the
+active port, or if virtual media is connected or not known. Sends one request
+and reads the port back.
+
+| argument   | type    | required | default | description                              |
+| ---------- | ------- | -------- | ------- | ---------------------------------------- |
+| `from`     | integer | yes      |         | The port that must be active now, 1 to 4 |
+| `to`       | integer | yes      |         | The port to make active, 1 to 4          |
+| `approved` | string  | yes      |         | Write switch to confirm                  |
+
+#### `switchClear`
+
+Lift the block after a switch without a clear end. First look at the unit's own
+page: which port is active, and is no switch still running. Contacts nothing.
+
+| argument   | type   | required | default | description            |
+| ---------- | ------ | -------- | ------- | ---------------------- |
+| `approved` | string | yes      |         | Write clear to confirm |
+
 #### `signInClear`
 
 Lift the block after a sign-in that was not good. Check the password and the
@@ -126,6 +150,7 @@ unit first. Contacts nothing.
 | `ports`  | 30d      | `checkedAt`, `verdict`, `model`, `signOut`, `reason`, `activePort`, `ports`                                                                                     | Ports 1 to 4: active, HDMI link, USB link.                                    |
 | `media`  | 30d      | `checkedAt`, `verdict`, `model`, `signOut`, `reason`, `enabled`, `online`, `busy`, `transferring`, `drive`, `storageDrive`, `images`, `freeBytes`, `totalBytes` | Images, the mounted image and free space.                                     |
 | `signin` | infinite | `state`, `reason`, `at`, `retryFrom`, `step`                                                                                                                    | State of the last sign-in. After one that was not good it stops the next one. |
+| `switch` | infinite | `at`, `result`, `from`, `to`, `before`, `after`, `answer`, `step`                                                                                               | The last port switch. After one without a clear end it stops the next one.    |
 
 ## Example
 
@@ -143,9 +168,11 @@ globalArguments:
     "2": storage appliance
     "3": remote access server
     "4": provisioning bench
+  # switchFirmware: "<firmware text of status>"   # turns switchPort on
 # swamp model method run kvm status
 # swamp model method run kvm ports
 # swamp model method run kvm media
+# swamp model method run kvm switchPort --input from=1 --input to=4 --input approved=switch
 ```
 
 ## Caveats
@@ -206,9 +233,41 @@ those of the active port.
 if you want one. From outside, use your own VPN with the private address. Do not
 open the unit to the internet.
 
-**Not in this version:** port switch, media changes, ATX and Fingerbot presses,
-reboot, settings, screenshots, certificate install and firmware update. There is
-nothing to roll back, because nothing is changed.
+**Port switch: off by default.** `switchPort` works only while `switchFirmware`
+has the exact firmware text that `status` shows. After an update of the unit it
+is off again until you change that setting. No switch was tried on a real unit
+yet: the code is tested against a mock that follows the published source and the
+unit's own web page.
+
+**What a switch does.** Picture, keyboard, mouse and virtual media go to the
+other computer. Whoever types in the web page then types there. `from` must be
+the active port. The switch is refused while an image or the storage drive is
+connected, while a transfer runs, and while the state of the media is not known,
+also with virtual media switched off. Disconnect the media on the unit's page
+first. One request is sent and never repeated. Then the port is read back.
+
+**The way back** is the same method with `from` and `to` exchanged. It is not
+done for you.
+
+**An unclear end blocks the next switch.** `switched` means that the unit
+answered ok and reports the new port. `not-switched` means that it answered and
+reports another port. `unclear` means that no complete answer came, or an error
+while the new port is reported: the unit can still switch later, and the picture
+can be on the new computer while keyboard and mouse are still on the old one.
+`sent` means that the run stopped in between, or that the ports could not be
+read. After `unclear` and `sent`, look at the unit's own page before you use the
+console: which port is active, and is no switch still running. Then run
+`swamp model method run kvm switchClear --input approved=clear`.
+
+**Limits of the port switch.** The unit has no lock. A person at the web page,
+the touchscreen or the front button can switch between our last look and our
+request. The extension cannot see if a person is typing, and it cannot see a
+switch that waits inside the unit. `switched` says which port is active, not
+that a picture, a keyboard or a mouse works there. With the camera function on,
+a switch takes long, and its end can be `unclear`.
+
+**Not in this version:** media changes, ATX and Fingerbot presses, reboot,
+settings, screenshots, certificate install and firmware update.
 
 ## Security
 
@@ -225,13 +284,14 @@ address must be private (RFC 1918, unique local IPv6, or loopback). A name that
 also has a public address, IPv6 too, is refused. With `trust: pin`, use the
 private address of the unit then; with `trust: verify`, use a name in the
 certificate that has only private addresses. No redirect is followed. Limits: 10
-seconds for a request, 60 seconds for the reads, 1 MB for an answer.
+seconds for a request, 60 seconds for the reads, 1 MB for an answer. The request
+that switches has 45 seconds, and its run 90.
 
 **The password.** The unit has no read-only user. Whoever has this password has
 the console of each connected host. Per the published source it is also the
 password of root for SSH. Give it a vault of its own.
 
-**Session.** Each read signs in one time and asks for a session of five minutes;
+**Session.** Each run signs in one time and asks for a session of five minutes;
 the published default is 12 hours. At the end it tries to sign out, for at most
 5 seconds. If that fails, the record says `signOut: failed`, and the session
 ends by itself, if the firmware obeys the five minutes. The log of the unit

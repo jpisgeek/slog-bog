@@ -5,130 +5,20 @@ import {
   assertMatch,
   assertRejects,
 } from "jsr:@std/assert@1.0.19";
-import {
-  type Context,
-  model,
-  readTls,
-  readUnit,
-  ROUTES,
-  type Tools,
-  totp,
-} from "./comet_x.ts";
-import { LIMITS, type Limits } from "./transport.ts";
+import { model, readUnit, ROUTES, totp } from "./comet_x.ts";
+import { Bench, certs, type Kind } from "./bench_test.ts";
+import { LIMITS } from "./transport.ts";
 import {
   goodRoutes,
-  makeCerts,
   MockUnit,
   ok,
   PASSWORD,
-  PRIVATE,
   type Reply,
   TOKEN,
 } from "./mock_unit_test.ts";
 
-const certs = await makeCerts();
-type Kind = "status" | "ports" | "media";
 // deno-lint-ignore no-explicit-any
 type Any = any;
-
-class Bench {
-  store: Record<string, Any> = {};
-  writes: { name: string; data: Any }[] = [];
-  logs: string[] = [];
-  errors: string[] = [];
-  lookups = 0;
-  limits: Limits = LIMITS;
-  signal?: AbortSignal;
-  onWrite?: (name: string, data: Any) => void;
-  args: Record<string, unknown>;
-  constructor(readonly unit: MockUnit) {
-    this.args = {
-      host: "kvm.example.com",
-      port: unit.port,
-      fingerprint: certs.factory.fingerprint,
-      password: PASSWORD,
-    };
-  }
-  static async with(
-    work: (b: Bench) => Promise<void>,
-    pair = certs.factory,
-  ) {
-    const unit = await MockUnit.start(pair);
-    try {
-      const b = new Bench(unit);
-      await work(b);
-      // Nothing that is private or secret leaves, in any test.
-      const all = JSON.stringify([b.writes, b.logs, b.errors]);
-      for (const p of PRIVATE) assertFalse(all.includes(p), p);
-      for (const { name, data } of b.writes) {
-        const spec = model.resources[name as keyof typeof model.resources];
-        assertEquals((spec.schema as Any).strict().parse(data), data);
-      }
-    } finally {
-      await unit.stop();
-    }
-  }
-  get ctx(): Context {
-    const log = (t: string, v?: unknown) =>
-      void this.logs.push(t + JSON.stringify(v ?? ""));
-    return {
-      globalArgs: this.args,
-      signal: this.signal,
-      logger: { info: log, warning: log },
-      readResource: (n) => Promise.resolve(this.store[n] ?? null),
-      writeResource: (spec, name, data) => {
-        this.onWrite?.(name, data);
-        assertEquals(spec, name);
-        this.writes.push({ name, data });
-        this.store[name] = data;
-        return Promise.resolve({ name });
-      },
-    };
-  }
-  get tools(): Tools {
-    return {
-      limits: this.limits,
-      lookup: () => {
-        // A second lookup would lead to another address.
-        return Promise.resolve([this.lookups++ ? "127.9.9.9" : "127.0.0.1"]);
-      },
-    };
-  }
-  async run(kind: Kind): Promise<Any> {
-    this.lookups = 0;
-    let complete = true;
-    try {
-      await readUnit(kind, this.ctx, this.tools);
-    } catch (e) {
-      // An incomplete read stores its record and then fails the run.
-      if (!/^Read incomplete: /.test((e as Error).message)) throw e;
-      this.errors.push((e as Error).message);
-      complete = false;
-    }
-    assertEquals(this.store[kind].verdict, complete ? "ok" : "incomplete");
-    return this.store[kind];
-  }
-  async tls(): Promise<Any> {
-    this.lookups = 0;
-    await readTls(this.ctx, this.tools);
-    return this.store.tls;
-  }
-  async fails(kind: Kind): Promise<string> {
-    this.lookups = 0;
-    const e = await assertRejects(
-      () => readUnit(kind, this.ctx, this.tools),
-      Error,
-    );
-    this.errors.push(e.message);
-    return e.message;
-  }
-  clear() {
-    return model.methods.signInClear.execute({ approved: "clear" }, this.ctx);
-  }
-  get logins() {
-    return this.unit.asked.filter((r) => r.endsWith("/auth/login")).length;
-  }
-}
 // The public test value of RFC 6238, "12345678901234567890" in base32.
 const RFC_SEED = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 const LOGIN = "POST /api/auth/login";
@@ -204,8 +94,14 @@ Deno.test("only the routes of the table are asked, and none that gives a key or 
   Bench.with(async (b) => {
     b.args.fingerbotExpected = true;
     for (const k of ["status", "ports", "media"] as const) await b.run(k);
-    const table = Object.values(ROUTES).map(([m, p]) => `${m} ${p}`);
+    const all = Object.values(ROUTES).map(([m, p]) => `${m} ${p}`);
+    const table = all.filter((r) => !r.includes("set_active"));
     assertEquals([...new Set(b.unit.asked)].sort(), [...table].sort());
+    // The reads never ask for these four, and there is no other one.
+    assertEquals(
+      all.filter((r) => !table.includes(r)),
+      [0, 1, 2, 3].map((n) => `POST /api/switch/set_active?port=${n}`),
+    );
     assertEquals(table.filter((r) => r.startsWith("POST")), [
       "POST /api/auth/login",
       "POST /api/auth/logout",
@@ -873,6 +769,10 @@ Deno.test("the README says how to prove the first fingerprint, and the limits", 
       "The unit has no read-only user",
       "`streamerSaysOnline` is no proof of a picture",
       "also has a public address, IPv6 too",
+      "No switch was tried on a real unit yet",
+      "switchClear --input approved=clear",
+      "it cannot see a switch that waits inside the unit",
+      "also with virtual media switched off",
     ]
   ) assert(text.includes(words), words);
 });

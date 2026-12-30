@@ -1,7 +1,8 @@
 /**
  * Reads one GL.iNet Comet X (GL-RM4PE) over its own local HTTPS API: served
- * certificate, status, the four ports and the virtual media. It changes no
- * setting, port, media or power of the unit.
+ * certificate, status, the four ports and the virtual media. It can make
+ * another port the active one, if the owner turns that on. It changes no
+ * setting, media or power of the unit.
  *
  * @module
  */
@@ -28,6 +29,10 @@ import {
 const MODEL = "RM4PE";
 /** The one step that lifts the block after a sign-in that was not good. */
 const CLEAR_STEP = "run signInClear with approved=clear";
+/** The one step that lifts the block after a switch without a clear end. */
+const SWITCH_STEP = "run switchClear with approved=clear";
+/** How often the active port is read after a switch. */
+const LOOKS = 5;
 const CANDIDATE =
   "A candidate, not a proof. Compare it over a direct cable or on the unit's own console before you store a password.";
 
@@ -56,6 +61,11 @@ export const ROUTES = {
   tailscale: ["GET", "/api/tailscale/status"],
   zerotier: ["GET", "/api/zerotier/status"],
   netbird: ["GET", "/api/netbird/get_info"],
+  // Only switchPort uses these four. The unit counts from 0.
+  switchTo1: ["POST", "/api/switch/set_active?port=0"],
+  switchTo2: ["POST", "/api/switch/set_active?port=1"],
+  switchTo3: ["POST", "/api/switch/set_active?port=2"],
+  switchTo4: ["POST", "/api/switch/set_active?port=3"],
 } as const satisfies Record<string, readonly ["GET" | "POST", string]>;
 type Route = keyof typeof ROUTES;
 
@@ -95,6 +105,10 @@ export const GlobalArgsSchema = z.object({
   fingerbotExpected: z.boolean().default(false).describe(
     "true: ask for the Fingerbot, and an error makes the verdict incomplete. false: it is not checked",
   ),
+  switchFirmware: z.string().regex(/^[A-Za-z0-9 ._-]{1,40}$/).optional()
+    .describe(
+      "Turns switchPort on, for this exact firmware text only, as status shows it. Empty: switchPort is off",
+    ),
 });
 type Settings = z.infer<typeof GlobalArgsSchema>;
 
@@ -217,6 +231,38 @@ const PortsSchema = z.object({
     usbLink: z.boolean(),
   })).describe("A link that the unit does not list counts as false"),
 });
+
+const PortNumber = z.number().int().min(1).max(4);
+type PortNumber = 1 | 2 | 3 | 4;
+const SwitchArgs = z.object({
+  from: PortNumber.describe("The port that must be active now, 1 to 4"),
+  to: PortNumber.describe("The port to make active, 1 to 4"),
+  approved: z.literal("switch").describe("Write switch to confirm"),
+});
+const SwitchSchema = z.object({
+  at: z.string(),
+  result: z.enum([
+    "already-active",
+    "switched",
+    "not-switched",
+    "unclear",
+    "sent",
+    "cleared",
+  ]).describe(
+    "switched: the unit answered ok and reports the port to. not-switched: it gave a complete answer and reports another port. unclear: it gave no complete answer, or an error while it reports to; it can still switch later. sent: the run stopped in between, or the ports could not be read. unclear and sent stop each later switch until switchClear",
+  ),
+  from: PortNumber.nullable(),
+  to: PortNumber.nullable(),
+  before: PortNumber.nullable().describe("The active port before the request"),
+  after: PortNumber.nullable().describe(
+    "The active port at the last look. null: none, or not read",
+  ),
+  answer: z.enum(["ok", "error", "none"]).nullable().describe(
+    "none: no complete answer of the unit's own program. null: nothing was asked, or the run stopped",
+  ),
+  step: z.string().nullable().describe("The one step that lifts the block"),
+});
+type SwitchRecord = z.infer<typeof SwitchSchema>;
 
 const Drive = z.object({
   image: z.string().nullable(),
@@ -397,9 +443,13 @@ class Unit {
     this.#buffer = new Uint8Array(limits.bytes);
   }
 
-  async ask(route: Route, form?: URLSearchParams): Promise<Answer> {
+  async ask(
+    route: Route,
+    form?: URLSearchParams,
+    ms = this.limits.requestMs,
+  ): Promise<Answer> {
     const [method, path] = ROUTES[route];
-    const clock = new Clock(this.limits.requestMs, this.clock);
+    const clock = new Clock(ms, this.clock);
     const ask: Ask = { method, path, where: route, token: this.#token, form };
     try {
       return await send(this.target, this.trust, ask, this.#buffer, clock);
@@ -505,21 +555,13 @@ interface Opened {
   verdict: "ok" | "other-model" | "model-unknown";
 }
 
-/**
- * Signs in, proves the model, runs the reads, tries to sign out, and then
- * stores one record. On another model nothing more is read.
- */
-async function withUnit(
+/** Signs in, proves the model, does the work, and tries to sign out. */
+async function session<T>(
   ctx: Context,
   tools: Tools,
-  spec: "status" | "ports" | "media",
-  read: (
-    unit: Unit,
-    s: Settings,
-    o: Opened,
-  ) => Promise<Record<string, unknown> & { verdict: string }>,
-  empty: Record<string, unknown>,
-): Promise<{ dataHandles: unknown[] }> {
+  runMs: number,
+  work: (unit: Unit, s: Settings, o: Opened) => Promise<T>,
+): Promise<{ opened: Opened; out: T; signOut: "done" | "failed" }> {
   const s = settingsOf(ctx);
   const trust = trustOf(s);
   if (s.password === undefined) {
@@ -538,11 +580,11 @@ async function withUnit(
       throw new BlockedError(last.data);
     }
   }
-  const clock = new Clock(tools.limits.runMs, ctx.signal);
+  const clock = new Clock(runMs, ctx.signal);
   let unit: Unit | undefined;
   let signOut: "done" | "failed" = "done";
   let opened: Opened;
-  let body: Record<string, unknown> & { verdict: string };
+  let out: T;
   try {
     const target = await resolveTarget(s.host, s.port, tools.lookup, clock);
     unit = new Unit(target, trust, clock, tools.limits);
@@ -567,9 +609,7 @@ async function withUnit(
     }
     await unit.signIn(ctx, s.user, password);
     opened = await identify(unit, enabled);
-    body = opened.verdict === "ok"
-      ? await read(unit, s, opened)
-      : { ...empty, verdict: opened.verdict };
+    out = await work(unit, s, opened);
   } finally {
     clock.stop();
     if (unit) signOut = await unit.signOut();
@@ -577,6 +617,30 @@ async function withUnit(
       ctx.logger?.warning("The sign-out failed; the session ends by itself");
     }
   }
+  return { opened, out, signOut };
+}
+
+/** Runs the reads in one session and then stores one record. On another model nothing more is read. */
+async function withUnit(
+  ctx: Context,
+  tools: Tools,
+  spec: "status" | "ports" | "media",
+  read: (
+    unit: Unit,
+    s: Settings,
+    o: Opened,
+  ) => Promise<Record<string, unknown> & { verdict: string }>,
+  empty: Record<string, unknown>,
+): Promise<{ dataHandles: unknown[] }> {
+  const { opened, out: body, signOut } = await session(
+    ctx,
+    tools,
+    tools.limits.runMs,
+    async (unit, s, o) =>
+      o.verdict === "ok"
+        ? await read(unit, s, o)
+        : { ...empty, verdict: o.verdict },
+  );
   // A cancel that lands during the last read stores nothing.
   if (ctx.signal?.aborted) throw new CancelledError();
   const handle = await ctx.writeResource(spec, spec, {
@@ -813,20 +877,18 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
 
 const four = z.array(flag).length(4);
 const NO_PORTS = { reason: null, activePort: null, ports: [] };
+const SwitchState = z.object({
+  model: z.object({ ports: z.array(z.unknown()).length(4) }),
+  summary: z.object({
+    active_port: z.number().int().min(-1).max(3),
+  }),
+  video: z.object({ links: four }),
+  usb_otg: z.object({ links: four }),
+});
 
 async function readPorts(unit: Unit, s: Settings) {
   try {
-    const r = await unit.read(
-      "switch",
-      z.object({
-        model: z.object({ ports: z.array(z.unknown()).length(4) }),
-        summary: z.object({
-          active_port: z.number().int().min(-1).max(3),
-        }),
-        video: z.object({ links: four }),
-        usb_otg: z.object({ links: four }),
-      }),
-    );
+    const r = await unit.read("switch", SwitchState);
     const active = r.summary.active_port;
     return {
       verdict: "ok",
@@ -960,6 +1022,192 @@ export function readUnit(
   }
 }
 
+/** The active port, 1 to 4. null: the unit says that there is none. */
+async function activePort(unit: Unit): Promise<number | null> {
+  const { active_port } = (await unit.read("switch", SwitchState)).summary;
+  return active_port < 0 ? null : active_port + 1;
+}
+
+/** Refuses while the last switch has no clear end, or its record is not clear. */
+async function checkLastSwitch(ctx: Context): Promise<void> {
+  if (!ctx.readResource) throw new Error("This Swamp cannot read stored data");
+  let why = "its record cannot be read";
+  try {
+    const stored = await ctx.readResource("switch");
+    if (stored === null) return;
+    const last = SwitchSchema.safeParse(stored);
+    if (last.success) {
+      if (last.data.result !== "sent" && last.data.result !== "unclear") return;
+      why = `${last.data.result}, ${last.data.at}`;
+    }
+  } catch { /* a record that cannot be read blocks too */ }
+  throw new Error(
+    `Port switching is blocked: the last switch has no clear end (${why}). ` +
+      "Look at the unit's own page: see which port is active and that no switch is still running. " +
+      `Then ${SWITCH_STEP}`,
+  );
+}
+
+/** Why the virtual media forbids a switch, or null. The media would move to the other computer. */
+async function mediaForbids(unit: Unit): Promise<string | null> {
+  const m = await readMedia(unit);
+  if (m.verdict !== "ok" || !m.online) {
+    return `the state of the virtual media is not known${
+      m.reason ? ` (${m.reason})` : ""
+    }`;
+  }
+  if (m.drive?.mounted || m.storageDrive?.connected) {
+    return "virtual media is connected. Disconnect it on the unit's page first";
+  }
+  if (m.busy || m.transferring) return "the virtual media is busy";
+  return null;
+}
+
+/**
+ * The one request that switches. "none": no complete answer of the unit's own
+ * program, so the switch can still come later.
+ */
+async function askSwitch(
+  unit: Unit,
+  to: PortNumber,
+): Promise<"ok" | "error" | "none"> {
+  try {
+    const answer = await unit.ask(
+      `switchTo${to}`,
+      undefined,
+      unit.limits.switchMs,
+    );
+    // These two come from the web server in front of the program.
+    if (answer.status === 502 || answer.status === 504) return "none";
+    const said = Envelope.safeParse(jsonOf(answer, "switch"));
+    if (!said.success) return "none";
+    return answer.status === 200 && said.data.ok ? "ok" : "error";
+  } catch (e) {
+    if (e instanceof UnitError) return "none";
+    throw e;
+  }
+}
+
+/** Looks until the port is active, at most five times. undefined: the last look failed. */
+async function lookFor(
+  unit: Unit,
+  to: PortNumber,
+): Promise<number | null | undefined> {
+  let seen: number | null | undefined;
+  for (let i = 0; i < LOOKS && seen !== to; i++) {
+    try {
+      if (i > 0) await unit.clock.pause(unit.limits.lookMs, "switch");
+      seen = await activePort(unit);
+    } catch (e) {
+      if (!(e instanceof UnitError)) throw e;
+      seen = undefined;
+    }
+  }
+  return seen;
+}
+
+/**
+ * Makes another port the active one. One request, never repeated. The record
+ * "sent" is stored before it, so that a run that stops leaves a block.
+ */
+export async function switchPort(
+  args: unknown,
+  ctx: Context,
+  tools: Tools = TOOLS,
+): Promise<{ dataHandles: unknown[] }> {
+  const parsed = SwitchArgs.safeParse(args);
+  if (!parsed.success) {
+    throw new Error(
+      "switchPort needs from and to, whole numbers from 1 to 4, and approved=switch",
+    );
+  }
+  const from = parsed.data.from as PortNumber;
+  const to = parsed.data.to as PortNumber;
+  if (from === to) throw new Error("from and to are the same port");
+  if (settingsOf(ctx).switchFirmware === undefined) {
+    throw new Error(
+      "Port switching is off: the setting switchFirmware is empty. Nothing was sent",
+    );
+  }
+  await checkLastSwitch(ctx);
+
+  const store = (r: Partial<SwitchRecord> & Pick<SwitchRecord, "result">) =>
+    ctx.writeResource("switch", "switch", {
+      at: new Date().toISOString(),
+      from,
+      to,
+      before: from,
+      after: null,
+      answer: null,
+      step: r.result === "sent" || r.result === "unclear" ? SWITCH_STEP : null,
+      ...r,
+    });
+  const refuse = (why: string) =>
+    new Error(`Refused: ${why}. No switch was sent`);
+
+  const { out } = await session(
+    ctx,
+    tools,
+    tools.limits.switchRunMs,
+    async (unit, s, o) => {
+      if (o.verdict !== "ok") throw refuse("the unit is not a clear RM4PE");
+      if (o.firmware !== s.switchFirmware) {
+        throw refuse(
+          `the unit has firmware ${o.firmware}, and switchFirmware names another one`,
+        );
+      }
+      let before: number | null;
+      try {
+        before = await activePort(unit);
+      } catch (e) {
+        if (!(e instanceof UnitError)) throw e;
+        throw refuse(`the ports could not be read (${e.problem})`);
+      }
+      if (before === to) {
+        return await store({
+          result: "already-active",
+          before: to,
+          after: to,
+        });
+      }
+      if (before !== from) {
+        throw refuse(`the active port is ${before ?? "none"}, not ${from}`);
+      }
+      const media = await mediaForbids(unit);
+      if (media !== null) throw refuse(media);
+
+      await store({ result: "sent" });
+      const answer = await askSwitch(unit, to);
+      const after = await lookFor(unit, to);
+      if (after === undefined) {
+        await store({ result: "sent", answer });
+        throw new Error(
+          `The switch was sent, and the ports could not be read after it. Look at the unit's own page, then ${SWITCH_STEP}`,
+        );
+      }
+      if (answer === "none" || (answer === "error" && after === to)) {
+        await store({ result: "unclear", after, answer });
+        throw new Error(
+          `The end of the switch is unclear: the unit reports port ${
+            after ?? "none"
+          }, and it can still switch. Look at the unit's own page, then ${SWITCH_STEP}`,
+        );
+      }
+      if (after !== to) {
+        await store({ result: "not-switched", after, answer });
+        throw new Error(
+          `Not switched: the unit answered ${answer} and reports port ${
+            after ?? "none"
+          }`,
+        );
+      }
+      return await store({ result: "switched", after, answer });
+    },
+  );
+  ctx.logger?.info("The port is active");
+  return { dataHandles: [out] };
+}
+
 /** Reads the served certificate. No password and no HTTP request is sent. */
 export async function readTls(
   ctx: Context,
@@ -1005,9 +1253,9 @@ const record = <S extends z.ZodType>(description: string, schema: S) => ({
 /** The Swamp behavior type. */
 export const model = {
   type: "@jpisgeek/comet-x",
-  version: "2026.12.30.1",
+  version: "2026.12.30.2",
   description:
-    "Reads one GL.iNet Comet X (GL-RM4PE) on the local network: served certificate, status, the four ports and virtual media. It changes no setting, port, media or power of the unit.",
+    "Reads one GL.iNet Comet X (GL-RM4PE) on the local network: served certificate, status, the four ports and virtual media. It can switch the active port, if the owner turns that on. It changes no setting, media or power of the unit.",
   globalArguments: GlobalArgsSchema,
   resources: {
     tls: record("The certificate that the unit serves.", TlsSchema),
@@ -1018,6 +1266,13 @@ export const model = {
       description:
         "State of the last sign-in. After one that was not good it stops the next one.",
       schema: SignInSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 10,
+    },
+    switch: {
+      description:
+        "The last port switch. After one without a clear end it stops the next one.",
+      schema: SwitchSchema,
       lifetime: "infinite" as const,
       garbageCollection: 10,
     },
@@ -1046,6 +1301,36 @@ export const model = {
         "Read the images, the mounted image and the free space. Signs in and tries to sign out.",
       arguments: none,
       execute: (_: unknown, ctx: Context) => readUnit("media", ctx),
+    },
+    switchPort: {
+      description:
+        "Make another port the active one: picture, keyboard, mouse and virtual media go to that computer. Off until switchFirmware is set. Refused if from is not the active port, or if virtual media is connected or not known. Sends one request and reads the port back.",
+      arguments: SwitchArgs,
+      execute: (args: z.infer<typeof SwitchArgs>, ctx: Context) =>
+        switchPort(args, ctx),
+    },
+    switchClear: {
+      description:
+        "Lift the block after a switch without a clear end. First look at the unit's own page: which port is active, and is no switch still running. Contacts nothing.",
+      arguments: z.object({
+        approved: z.literal("clear").describe("Write clear to confirm"),
+      }),
+      execute: async (args: { approved: "clear" }, ctx: Context) => {
+        if (args.approved !== "clear") {
+          throw new Error("approved must be clear");
+        }
+        const handle = await ctx.writeResource("switch", "switch", {
+          at: new Date().toISOString(),
+          result: "cleared",
+          from: null,
+          to: null,
+          before: null,
+          after: null,
+          answer: null,
+          step: null,
+        });
+        return { dataHandles: [handle] };
+      },
     },
     signInClear: {
       description:

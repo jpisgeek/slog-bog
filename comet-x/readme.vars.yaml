@@ -3,9 +3,9 @@ package: "@jpisgeek/comet-x"
 purpose: >-
   Reads one GL.iNet Comet X (GL-RM4PE) on your local network: the certificate
   that it serves, its health and security facts, the four ports, and the
-  virtual media. It changes no setting, port, media or power of the unit. It
-  uses the unit's own HTTPS API and no vendor cloud. This is not a product of
-  GL.iNet.
+  virtual media. It can make another port the active one, if you turn that on.
+  It changes no setting, media or power of the unit. It uses the unit's own
+  HTTPS API and no vendor cloud. This is not a product of GL.iNet.
 example: |
   # swamp model create @jpisgeek/comet-x kvm --global-arg host=kvm.example.com --json
   globalArguments:
@@ -20,9 +20,11 @@ example: |
       "2": storage appliance
       "3": remote access server
       "4": provisioning bench
+    # switchFirmware: "<firmware text of status>"   # turns switchPort on
   # swamp model method run kvm status
   # swamp model method run kvm ports
   # swamp model method run kvm media
+  # swamp model method run kvm switchPort --input from=1 --input to=4 --input approved=switch
 firstUse: |
   1. Create the definition with the name or the private IP address of the unit:
 
@@ -120,9 +122,47 @@ caveats: >-
   Do not open the unit to the internet.
 
 
-  **Not in this version:** port switch, media changes, ATX and Fingerbot
-  presses, reboot, settings, screenshots, certificate install and firmware
-  update. There is nothing to roll back, because nothing is changed.
+  **Port switch: off by default.** `switchPort` works only while
+  `switchFirmware` has the exact firmware text that `status` shows. After an
+  update of the unit it is off again until you change that setting. No switch
+  was tried on a real unit yet: the code is tested against a mock that follows
+  the published source and the unit's own web page.
+
+
+  **What a switch does.** Picture, keyboard, mouse and virtual media go to the
+  other computer. Whoever types in the web page then types there. `from` must be
+  the active port. The switch is refused while an image or the storage drive is
+  connected, while a transfer runs, and while the state of the media is not
+  known, also with virtual media switched off. Disconnect the media on the
+  unit's page first. One request is sent and never repeated. Then the port is
+  read back.
+
+
+  **The way back** is the same method with `from` and `to` exchanged. It is not
+  done for you.
+
+
+  **An unclear end blocks the next switch.** `switched` means that the unit
+  answered ok and reports the new port. `not-switched` means that it answered and
+  reports another port. `unclear` means that no complete answer came, or an
+  error while the new port is reported: the unit can still switch later, and the
+  picture can be on the new computer while keyboard and mouse are still on the
+  old one. `sent` means that the run stopped in between, or that the ports could
+  not be read. After `unclear` and `sent`, look at the unit's own page before you
+  use the console: which port is active, and is no switch still running. Then
+  run `swamp model method run kvm switchClear --input approved=clear`.
+
+
+  **Limits of the port switch.** The unit has no lock. A person at the web page,
+  the touchscreen or the front button can switch between our last look and our
+  request. The extension cannot see if a person is typing, and it cannot see a
+  switch that waits inside the unit. `switched` says which port is active, not
+  that a picture, a keyboard or a mouse works there. With the camera function on,
+  a switch takes long, and its end can be `unclear`.
+
+
+  **Not in this version:** media changes, ATX and Fingerbot presses, reboot,
+  settings, screenshots, certificate install and firmware update.
 security: >-
   **Threat model.** Trusted: the owner's account on the Swamp host, the vault,
   and the unit after its certificate is proven. Not trusted: the network, the
@@ -139,7 +179,8 @@ security: >-
   use the private address of the unit then; with `trust: verify`, use a name in
   the certificate that has only private addresses.
   No redirect is followed. Limits: 10 seconds for a request, 60 seconds for the
-  reads, 1 MB for an answer.
+  reads, 1 MB for an answer. The request that switches has 45 seconds, and its
+  run 90.
 
 
   **The password.** The unit has no read-only user. Whoever has this password
@@ -147,7 +188,7 @@ security: >-
   the password of root for SSH. Give it a vault of its own.
 
 
-  **Session.** Each read signs in one time and asks for a session of five
+  **Session.** Each run signs in one time and asks for a session of five
   minutes; the published default is 12 hours. At the end it tries to sign out,
   for at most 5 seconds. If that fails, the record says `signOut: failed`, and
   the session ends by itself, if the firmware obeys the five minutes. The log of

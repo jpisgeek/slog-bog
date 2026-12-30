@@ -1,13 +1,13 @@
 manifestVersion: 1
 name: "@jpisgeek/comet-x"
-version: 2026.12.30.1
+version: 2026.12.30.2
 description: >
   Read one GL.iNet Comet X (GL-RM4PE) KVM over its own local HTTPS API: the
   served certificate, health and security facts, the four ports and the virtual
-  media. It changes no setting, port, media or power of the unit. The
-  certificate is checked before a password is sent. After a sign-in that was
-  not good, no other one is sent until a person clears the block. No vendor
-  cloud.
+  media. It can switch the active port, if the owner turns that on. It changes
+  no setting, media or power of the unit. The certificate is checked before a
+  password is sent. After a sign-in that was not good, no other one is sent
+  until a person clears the block. No vendor cloud.
 repository: https://github.com/jpisgeek/slog-bog/tree/main/comet-x
 license: MIT
 paths:

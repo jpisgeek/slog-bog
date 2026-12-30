@@ -47,6 +47,12 @@ export interface Limits {
   requestMs: number;
   /** All requests of a run, without the sign-out. */
   runMs: number;
+  /** The one request that switches a port. The unit answers when it is done. */
+  switchMs: number;
+  /** All requests of a run that switches a port, without the sign-out. */
+  switchRunMs: number;
+  /** The time between two looks at the active port. */
+  lookMs: number;
   /** The one try to sign out. */
   signOutMs: number;
   /** The largest answer in bytes. */
@@ -57,6 +63,9 @@ export interface Limits {
 export const LIMITS: Limits = {
   requestMs: 10_000,
   runMs: 60_000,
+  switchMs: 45_000,
+  switchRunMs: 90_000,
+  lookMs: 1_000,
   signOutMs: 5_000,
   bytes: 1_048_576,
 };
@@ -160,6 +169,19 @@ export class Clock {
     return this.cancelled
       ? new CancelledError()
       : new UnitError("timeout", where);
+  }
+
+  /** Waits some time. Leaves no timer behind. */
+  async pause(ms: number, where: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await this.race(
+        new Promise<void>((done) => timer = setTimeout(done, ms)),
+        where,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Waits for the work or for the end of the time. */
