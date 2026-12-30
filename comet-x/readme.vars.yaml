@@ -70,6 +70,7 @@ caveats: >-
   link. Video `none` means that the stream sleeps or that the unit could not ask
   it. The extension cannot tell these apart.
 
+
   **A `true` that proves little.** `streamerSaysOnline` is no proof of a picture.
   It is what the unit's stream program says about itself, and that program is
   not in the published source. On a unit without any HDMI cable it was `true`.
@@ -134,8 +135,9 @@ security: >-
   be valid for the name, the date and the CA. There is no way to turn this off.
   Each request checks it again. The host name is resolved one time in a run, and
   each address must be private (RFC 1918, unique local IPv6, or loopback).
-  A name that also has a public address, IPv6 too, is refused: use the private
-  address of the unit then.
+  A name that also has a public address, IPv6 too, is refused. With `trust: pin`,
+  use the private address of the unit then; with `trust: verify`, use a name in
+  the certificate that has only private addresses.
   No redirect is followed. Limits: 10 seconds for a request, 60 seconds for the
   reads, 1 MB for an answer.
 

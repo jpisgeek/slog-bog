@@ -164,11 +164,12 @@ it. Read the record with
 `false` when it could not look. This holds for `deviceReportsBound`, for the
 Tailscale and ZeroTier values, for `atx.enabled`, for `dhcp`, and for a port
 link. Video `none` means that the stream sleeps or that the unit could not ask
-it. The extension cannot tell these apart. **A `true` that proves little.**
-`streamerSaysOnline` is no proof of a picture. It is what the unit's stream
-program says about itself, and that program is not in the published source. On a
-unit without any HDMI cable it was `true`. Use `hdmiLink` of the method `ports`
-for the cable.
+it. The extension cannot tell these apart.
+
+**A `true` that proves little.** `streamerSaysOnline` is no proof of a picture.
+It is what the unit's stream program says about itself, and that program is not
+in the published source. On a unit without any HDMI cable it was `true`. Use
+`hdmiLink` of the method `ports` for the cable.
 
 **A sign-in that is not good blocks the next one.** This holds for a wrong
 password, an answer 429, an approval on the touchscreen, a timeout, an answer
@@ -221,9 +222,10 @@ certificate must have the SHA-256 in `fingerprint`, or, with `trust: verify`, be
 valid for the name, the date and the CA. There is no way to turn this off. Each
 request checks it again. The host name is resolved one time in a run, and each
 address must be private (RFC 1918, unique local IPv6, or loopback). A name that
-also has a public address, IPv6 too, is refused: use the private address of the
-unit then. No redirect is followed. Limits: 10 seconds for a request, 60 seconds
-for the reads, 1 MB for an answer.
+also has a public address, IPv6 too, is refused. With `trust: pin`, use the
+private address of the unit then; with `trust: verify`, use a name in the
+certificate that has only private addresses. No redirect is followed. Limits: 10
+seconds for a request, 60 seconds for the reads, 1 MB for an answer.
 
 **The password.** The unit has no read-only user. Whoever has this password has
 the console of each connected host. Per the published source it is also the
