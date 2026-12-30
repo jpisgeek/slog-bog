@@ -463,6 +463,55 @@ Deno.test("each used field: a missing one and one of another type are refused", 
     }
   }));
 
+Deno.test("status: a no that can mean could not look is null, never false", () =>
+  Bench.with(async (b) => {
+    const change = (route: string, f: (r: Any) => void) => {
+      const r = structuredClone((goodRoutes()[route] as Any).json.result);
+      f(r);
+      b.unit.routes[route] = ok(r);
+    };
+    const all = async (on: boolean) => {
+      change("GET /api/info", (r) => {
+        r.extras.webterm.enabled = r.extras.webterm.started = on;
+      });
+      change("GET /api/system/get_network_config", (r) => {
+        r.config.is_dhcp = on;
+      });
+      b.unit.routes["GET /api/atx"] = ok({
+        enabled: on,
+        busy: false,
+        power: "off",
+      });
+      const [m, p] = ROUTES.cloud;
+      change(`${m} ${p}`, (r) => r.result = on ? "success" : "failed");
+      b.unit.routes["GET /api/tailscale/status"] = ok({ running: on });
+      b.unit.routes["GET /api/zerotier/status"] = ok({
+        enabled: on,
+        process_running: on,
+      });
+      const { verdict, parts: p2 } = await b.run("status");
+      const v = (k: string) => p2[k].value;
+      return [
+        verdict,
+        v("load").webTerminalServiceEnabled,
+        v("load").webTerminalServiceStarted,
+        v("network").dhcp,
+        v("cloud").deviceReportsBound,
+        v("tailscale").running,
+        v("zerotier").enabled,
+        v("zerotier").running,
+        v("atx").enabled,
+        v("atx").busy,
+        v("atx").power,
+      ];
+    };
+    const t = true, n = null;
+    assertEquals(await all(true), ["ok", t, t, t, t, t, t, t, t, false, "off"]);
+    assertEquals(await all(false), [
+      ...["ok", n, n, n, n, n, n, n, n, n, "unknown"],
+    ]);
+  }));
+
 Deno.test("values out of range are refused", () =>
   Bench.with(async (b) => {
     const sw = (goodRoutes()["GET /api/switch"] as Any).json.result;
@@ -479,7 +528,7 @@ Deno.test("values out of range are refused", () =>
       assertEquals([r.verdict, r.activePort, r.ports], [
         "incomplete",
         null,
-        [],
+        null,
       ]);
     }
     b.unit.routes["GET /api/switch"] = ok({
@@ -496,7 +545,8 @@ Deno.test("values out of range are refused", () =>
           images: { [name]: { complete: true, size: 1 } },
         },
       });
-      assertEquals((await b.run("media")).verdict, "incomplete");
+      const r = await b.run("media");
+      assertEquals([r.verdict, r.images], ["incomplete", null]);
     }
   }));
 
@@ -769,7 +819,7 @@ Deno.test("the README says how to prove the first fingerprint, and the limits", 
       "The unit has no read-only user",
       "`streamerSaysOnline` is no proof of a picture",
       "also has a public address, IPv6 too",
-      "No switch was tried on a real unit yet",
+      "tried on one real unit with firmware V1.10.5 only",
       "switchClear --input approved=clear",
       "it cannot see a switch that waits inside the unit",
       "also with virtual media switched off",

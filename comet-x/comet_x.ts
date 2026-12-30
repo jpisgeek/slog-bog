@@ -117,6 +117,10 @@ const Verdict = z.enum(["ok", "incomplete", "other-model", "model-unknown"])
     "ok: each part was read. incomplete: a part is unavailable. other-model and model-unknown: nothing more was read. The run ends with an error unless it is ok",
   );
 
+/** For a "no" of the unit that can also mean "could not look". It never stores false. */
+const Confirmed = z.literal(true).nullable();
+const confirmed = (v: boolean): true | null => v ? true : null;
+
 /** One part of a read: a value, or the reason why there is none. */
 function part<T extends z.ZodRawShape>(shape: T) {
   return z.object({
@@ -141,20 +145,22 @@ const PARTS = {
     cpuPercent: z.number(),
     memoryPercent: z.number(),
     cpuCelsius: z.number(),
-    webTerminalServiceEnabled: z.boolean(),
-    webTerminalServiceStarted: z.boolean(),
+    webTerminalServiceEnabled: Confirmed,
+    webTerminalServiceStarted: Confirmed,
   }).describe(
-    "Load, and the reported state of the web terminal service. Some firmware reports true there without a look",
+    "Load, and the reported state of the web terminal service. null: not confirmed: off, or the unit could not find out. Some firmware reports true there without a look",
   ),
   hostname: part({ hostname: z.string() }),
   time: part({ offsetSeconds: z.number(), timezone: z.string() }).describe(
     "Clock of the unit minus clock of the Swamp host. Etc/GMT can also mean that the unit does not know its zone",
   ),
   network: part({
-    dhcp: z.boolean(),
+    dhcp: Confirmed,
     address: z.string(),
     state: z.string(),
-  }).describe("dhcp false: a fixed address, or the unit did not say"),
+  }).describe(
+    "dhcp null: not confirmed: a fixed address, or the unit could not find out",
+  ),
   otg: part({
     cdrom: z.boolean(),
     flash: z.boolean(),
@@ -174,22 +180,22 @@ const PARTS = {
     "none: the stream sleeps, or the unit could not ask it. streamerSaysOnline is null then. It is the word of the unit's stream program about itself, and no proof of a picture: it was true on a unit without any HDMI cable",
   ),
   atx: part({
-    enabled: z.boolean(),
-    busy: z.boolean(),
+    enabled: Confirmed,
+    busy: z.boolean().nullable(),
     power: z.enum(["on", "off", "unknown"]),
   }).describe(
-    "The one ATX board. enabled false: there is none, or the unit could not read it. Power is unknown then",
+    "The one ATX board. enabled null: not confirmed: there is none, or the unit could not find out. busy is null and power is unknown then",
   ),
   fingerbot: part({ batteryPercent: z.number() }),
-  cloud: part({ enabled: z.boolean(), deviceReportsBound: z.boolean() })
+  cloud: part({ enabled: z.boolean(), deviceReportsBound: Confirmed })
     .describe(
-      "Vendor cloud, as files on the unit say it. deviceReportsBound false: not bound, or the unit could not read the file",
+      "Vendor cloud, as files on the unit say it. deviceReportsBound null: not confirmed: not bound, or the unit could not find out",
     ),
-  tailscale: part({ running: z.boolean() }).describe(
-    "false: not running, or the unit did not find out",
+  tailscale: part({ running: Confirmed }).describe(
+    "null: not confirmed: off, or the unit could not find out",
   ),
-  zerotier: part({ enabled: z.boolean(), running: z.boolean() }).describe(
-    "false: no, or the unit did not find out",
+  zerotier: part({ enabled: Confirmed, running: Confirmed }).describe(
+    "null, for each: not confirmed: off, or the unit could not find out",
   ),
   netbird: part({ running: z.boolean(), connected: z.boolean() }),
 } as const;
@@ -205,6 +211,9 @@ const TlsSchema = z.object({
   ),
   subject: z.string().nullable(),
   names: z.array(z.string()),
+  namesTruncated: z.boolean().describe(
+    "true: the certificate has more than 20 names, and names has the first 20",
+  ),
   validFrom: z.string().nullable(),
   validTo: z.string().nullable(),
   expired: z.boolean().nullable(),
@@ -229,7 +238,9 @@ const PortsSchema = z.object({
     active: z.boolean(),
     hdmiLink: z.boolean(),
     usbLink: z.boolean(),
-  })).describe("A link that the unit does not list counts as false"),
+  })).nullable().describe(
+    "null: not read. hdmiLink and usbLink false: no link, or the unit did not find out",
+  ),
 });
 
 const PortNumber = z.number().int().min(1).max(4);
@@ -288,7 +299,9 @@ const MediaSchema = z.object({
     name: z.string(),
     bytes: z.number(),
     complete: z.boolean(),
-  })),
+  })).nullable().describe(
+    "null: unknown, also while virtual media is off. An empty list: no images",
+  ),
   freeBytes: z.number().nullable(),
   totalBytes: z.number().nullable(),
 });
@@ -742,8 +755,8 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
         cpuPercent: r.health.cpu.percent,
         memoryPercent: r.health.mem.percent,
         cpuCelsius: r.health.temp.cpu,
-        webTerminalServiceEnabled: r.extras.webterm.enabled,
-        webTerminalServiceStarted: r.extras.webterm.started,
+        webTerminalServiceEnabled: confirmed(r.extras.webterm.enabled),
+        webTerminalServiceStarted: confirmed(r.extras.webterm.started),
       }),
     ),
     hostname: await readPart(
@@ -772,7 +785,7 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
         }),
       }),
       ({ config: c }) => ({
-        dhcp: c.is_dhcp,
+        dhcp: confirmed(c.is_dhcp),
         address: c.ip_address,
         state: c.state,
       }),
@@ -820,8 +833,8 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
       "atx",
       z.object({ enabled: flag, busy: flag, power: z.enum(["on", "off"]) }),
       (r) => ({
-        enabled: r.enabled,
-        busy: r.busy,
+        enabled: confirmed(r.enabled),
+        busy: r.enabled ? r.busy : null,
         power: r.enabled ? r.power : "unknown",
       }),
     ),
@@ -839,20 +852,23 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
       z.object({ enabled: flag, result: z.enum(["success", "failed"]) }),
       (r) => ({
         enabled: r.enabled,
-        deviceReportsBound: r.result === "success",
+        deviceReportsBound: confirmed(r.result === "success"),
       }),
     ),
     tailscale: await readPart(
       unit,
       "tailscale",
       z.object({ running: flag }),
-      (r) => ({ running: r.running }),
+      (r) => ({ running: confirmed(r.running) }),
     ),
     zerotier: await readPart(
       unit,
       "zerotier",
       z.object({ enabled: flag, process_running: flag }),
-      (r) => ({ enabled: r.enabled, running: r.process_running }),
+      (r) => ({
+        enabled: confirmed(r.enabled),
+        running: confirmed(r.process_running),
+      }),
     ),
     netbird: await readPart(
       unit,
@@ -876,7 +892,7 @@ async function readStatus(unit: Unit, s: Settings, o: Opened) {
 }
 
 const four = z.array(flag).length(4);
-const NO_PORTS = { reason: null, activePort: null, ports: [] };
+const NO_PORTS = { reason: null, activePort: null, ports: null };
 const SwitchState = z.object({
   model: z.object({ ports: z.array(z.unknown()).length(4) }),
   summary: z.object({
@@ -916,7 +932,7 @@ const NO_MEDIA = {
   transferring: null,
   drive: null,
   storageDrive: null,
-  images: [],
+  images: null,
   freeBytes: null,
   totalBytes: null,
 };
@@ -1232,6 +1248,7 @@ export async function readTls(
       matchesSetting: pinned === null ? null : pinned === c.fingerprint,
       subject: c.subject,
       names: c.names,
+      namesTruncated: c.namesTruncated,
       validFrom: c.validFrom,
       validTo: c.validTo,
       expired: c.validTo === null ? null : Date.parse(c.validTo) < Date.now(),

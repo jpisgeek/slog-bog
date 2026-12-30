@@ -190,9 +190,14 @@ export class Clock {
       const onAbort = () => reject(this.error(where));
       if (this.over) onAbort();
       this.signal.addEventListener("abort", onAbort, { once: true });
-      work.then(resolve, reject).finally(() =>
-        this.signal.removeEventListener("abort", onAbort)
-      );
+      const clean = () => this.signal.removeEventListener("abort", onAbort);
+      work.then((value) => {
+        clean();
+        resolve(value);
+      }, (error) => {
+        clean();
+        reject(error);
+      });
     });
   }
 
@@ -286,6 +291,7 @@ export interface ServedCertificate {
   fingerprint: string;
   subject: string | null;
   names: string[];
+  namesTruncated: boolean;
   validFrom: string | null;
   validTo: string | null;
 }
@@ -294,9 +300,14 @@ const shown = (v: unknown): string | null =>
   typeof v === "string" && /^[A-Za-z0-9 .:*_-]{1,253}$/.test(v) ? v : null;
 
 /** The names of a certificate. Without a name list, "" or missing, there are none. */
-export function namesOf(alt: unknown): string[] {
-  if (typeof alt !== "string" || alt === "") return [];
-  return alt.split(", ").map((n) => shown(n) ?? "(not shown)").slice(0, 20);
+export function namesOf(
+  alt: unknown,
+): { names: string[]; namesTruncated: boolean } {
+  const all = typeof alt !== "string" || alt === "" ? [] : alt.split(", ");
+  return {
+    names: all.slice(0, 20).map((n) => shown(n) ?? "(not shown)"),
+    namesTruncated: all.length > 20,
+  };
 }
 
 /** Reads the served certificate. No HTTP request is sent. */
@@ -316,7 +327,7 @@ export async function readCertificate(
     return {
       fingerprint,
       subject: shown(cert.subject?.CN),
-      names: namesOf(cert.subjectaltname),
+      ...namesOf(cert.subjectaltname),
       validFrom: date(cert.valid_from),
       validTo: date(cert.valid_to),
     };

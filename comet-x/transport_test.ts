@@ -238,11 +238,25 @@ Deno.test("names: public, mixed, empty and failed lookups are refused", async ()
 });
 
 Deno.test("certificate names: none without a list, and a refused one is not shown", () => {
-  for (const none of ["", undefined, null, 7]) assertEquals(namesOf(none), []);
-  assertEquals(namesOf("DNS:a.example.com, DNS:b\u202e.example.com"), [
+  for (const none of ["", undefined, null, 7]) {
+    assertEquals(namesOf(none), { names: [], namesTruncated: false });
+  }
+  assertEquals(namesOf("DNS:a.example.com, DNS:b\u202e.example.com").names, [
     "DNS:a.example.com",
     "(not shown)",
   ]);
+});
+
+Deno.test("certificate names: more than 20 are cut, and the record says so", () => {
+  const all = Array.from({ length: 21 }, (_, i) => `DNS:n${i}.example.com`);
+  assertEquals(namesOf(all.slice(0, 20).join(", ")), {
+    names: all.slice(0, 20),
+    namesTruncated: false,
+  });
+  assertEquals(namesOf(all.join(", ")), {
+    names: all.slice(0, 20),
+    namesTruncated: true,
+  });
 });
 
 Deno.test("a certificate without a name list has no names", async () => {

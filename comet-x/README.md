@@ -51,8 +51,8 @@ This installs the newest version. For an exact version, add it to the name:
 3. Make a vault and store the password. The command asks for it and hides it:
 
    ```sh
-   swamp vault create local_encryption kvm-vault
-   swamp vault put kvm-vault admin-password
+   swamp vault create local_encryption example-vault
+   swamp vault put example-vault example-password
    ```
 
 4. Put `fingerprint` and `password` into the definition, as in the example.
@@ -145,7 +145,7 @@ unit first. Contacts nothing.
 
 | resource | lifetime | fields                                                                                                                                                          | description                                                                   |
 | -------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `tls`    | 30d      | `checkedAt`, `host`, `port`, `candidateFingerprint`, `statement`, `matchesSetting`, `subject`, `names`, `validFrom`, `validTo`, `expired`                       | The certificate that the unit serves.                                         |
+| `tls`    | 30d      | `checkedAt`, `host`, `port`, `candidateFingerprint`, `statement`, `matchesSetting`, `subject`, `names`, `namesTruncated`, `validFrom`, `validTo`, `expired`     | The certificate that the unit serves.                                         |
 | `status` | 30d      | `checkedAt`, `verdict`, `model`, `signOut`, `firmware`, `twoFactorEnabled`, `parts`                                                                             | Health and security facts of the unit.                                        |
 | `ports`  | 30d      | `checkedAt`, `verdict`, `model`, `signOut`, `reason`, `activePort`, `ports`                                                                                     | Ports 1 to 4: active, HDMI link, USB link.                                    |
 | `media`  | 30d      | `checkedAt`, `verdict`, `model`, `signOut`, `reason`, `enabled`, `online`, `busy`, `transferring`, `drive`, `storageDrive`, `images`, `freeBytes`, `totalBytes` | Images, the mounted image and free space.                                     |
@@ -161,8 +161,8 @@ globalArguments:
   trust: pin
   fingerprint: "<SHA-256 of the unit's certificate, 64 hexadecimal digits>"
   user: admin
-  password: ${{ vault.get(kvm-vault, admin-password) }}
-  # totpSecret: ${{ vault.get(kvm-vault, totp-secret) }}   # only if 2FA is on
+  password: ${{ vault.get(example-vault, example-password) }}
+  # totpSecret: ${{ vault.get(example-vault, example-2fa-secret) }}   # only if 2FA is on
   portNames:
     "1": hypervisor
     "2": storage appliance
@@ -187,11 +187,13 @@ record is stored and the run then ends with an error, so a scheduled job shows
 it. Read the record with
 `swamp data query 'model("kvm") && name == "status"' --select content`.
 
-**A `false` that can mean "not found out".** The unit itself sometimes says
-`false` when it could not look. This holds for `deviceReportsBound`, for the
-Tailscale and ZeroTier values, for `atx.enabled`, for `dhcp`, and for a port
-link. Video `none` means that the stream sleeps or that the unit could not ask
-it. The extension cannot tell these apart.
+**No proof of "off".** The unit itself sometimes says `false` when it could not
+look. So these fields are `true` or `null`, never `false`: `dhcp`,
+`atx.enabled`, `deviceReportsBound`, the Tailscale and ZeroTier values, and the
+web terminal values. `null` means not confirmed: off, or the unit could not find
+out. `hdmiLink` and `usbLink` are `true` or `false`, and there too a `false` can
+mean "not found out". Video `none` means that the stream sleeps or that the unit
+could not ask it. The extension cannot tell these apart.
 
 **A `true` that proves little.** `streamerSaysOnline` is no proof of a picture.
 It is what the unit's stream program says about itself, and that program is not
@@ -225,9 +227,9 @@ The record is then stored.
 **Names.** Web terminal and OTG values are what the unit reports, not a proof
 that these functions work. The published source says `true` for the web terminal
 without a look. `deviceReportsBound` comes from a file on the unit, not from the
-vendor. Power is `unknown` while the ATX board is not enabled. The unit has one
-ATX board, and nothing says which port it is wired to. Keyboard and mouse are
-those of the active port.
+vendor. Power is `unknown` while the ATX board is not confirmed. The unit has
+one ATX board, and nothing says which port it is wired to. Keyboard and mouse
+are those of the active port.
 
 **Local names.** Give the unit a DHCP reservation, and a name in your local DNS
 if you want one. From outside, use your own VPN with the private address. Do not
@@ -235,9 +237,9 @@ open the unit to the internet.
 
 **Port switch: off by default.** `switchPort` works only while `switchFirmware`
 has the exact firmware text that `status` shows. After an update of the unit it
-is off again until you change that setting. No switch was tried on a real unit
-yet: the code is tested against a mock that follows the published source and the
-unit's own web page.
+is off again until you change that setting. It was tried on one real unit with
+firmware V1.10.5 only, between two ports without USB cables. All else is tested
+against a mock that follows the published source and the unit's own web page.
 
 **What a switch does.** Picture, keyboard, mouse and virtual media go to the
 other computer. Whoever types in the web page then types there. `from` must be
@@ -292,18 +294,21 @@ that switches has 45 seconds, and its run 90.
 the console of each connected host. Per the published source it is also the
 password of root for SSH. Give it a vault of its own.
 
-**Session.** Each read, and `switchPort`, signs in one time and asks for a
-session of five minutes; the published default is 12 hours. At the end it tries
-to sign out, for at most 5 seconds. If that fails, the record of a read says
-`signOut: failed`, and `switchPort` writes a warning to the log. The session
-then ends by itself, if the firmware obeys the five minutes. The log of the unit
-shows each sign-in.
+**Session.** `status`, `ports`, `media` and `switchPort` each sign in one time
+and ask for a session of five minutes; the published default is 12 hours. At the
+end it tries to sign out, for at most 5 seconds. If that fails, the record of a
+read says `signOut: failed`, and `switchPort` writes a warning to the log. The
+session then ends by itself, if the firmware obeys the five minutes. The log of
+the unit shows each sign-in.
 
 **What is stored.** Named fields only, for example host names, the address of
-the unit, and image names. Password, code, token, serial number, MAC address,
-cloud account and VPN addresses are not stored or logged. Errors name a problem
-class and never quote an answer. The route that gives the private key of the
-certificate is not in the code.
+the unit, and image names. Password, code, token, cloud account and VPN
+addresses are not stored or logged. The fields for the serial number and the MAC
+address are not read; but `tls` stores the subject and the names of the
+certificate as the unit shows them, and a certificate can hold such a number. A
+field that this code does not know is ignored and not stored. Errors name a
+problem class and never quote an answer. The route that gives the private key of
+the certificate is not in the code.
 
 **Permissions.** It needs network access to the unit and read access to your
 vault. It starts no program and writes no file outside Swamp's own data.
