@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Every check gets a temp folder without symlinks in its path. On macOS the
-# default TMPDIR is under /var, a symlink, and imagegen refuses symlinked paths
-# on purpose. Resolve it here; do not loosen that rule in the extension.
+# default TMPDIR is under /var, a symlink, and an extension can refuse symlinked
+# paths on purpose. Resolve it here; do not loosen such a rule in an extension.
 # The trailing "x" keeps any newline at the end of the resolved path; a
 # symlink can point to such a name, so the resolved path is checked too.
 TMPDIR="$(CDPATH= cd -P -- "${TMPDIR:-/tmp}" && pwd -P && echo x)" ||

@@ -67,7 +67,7 @@ The root lock covers Deno tooling and tests. The shared script passes
 `--lock=deno.lock --frozen` to its Deno module commands. Formatting needs
 no module resolution. To rebuild from a populated local cache, run
 `deno check --cached-only --lock=deno.lock */*.ts npm:zod@4.4.3`.
-No root deno.json is needed. The lock is outside all 19 manifest file lists.
+No root deno.json is needed. The lock is outside all 15 manifest file lists.
 Swamp bundles extension dependencies separately and externalizes Zod.
 
 At each extension's next release, replace `npm:zod@4` with `npm:zod@4.6.7`
@@ -77,7 +77,6 @@ recompute the hash and review the new bytes. A dash means no such import.
 
 | Extension | Published files for Zod 4.6.7 | Published files for assert 1.0.19 |
 | --- | --- | --- |
-| anthropic-usage | `anthropic_usage.ts` `dashboard_anthropic.ts` | — |
 | caddy | `caddy.ts` | — |
 | dashboard-report-view | `dashboard_report_view.ts` | — |
 | documentation-evidence | `documentation_evidence.ts` | — |
@@ -86,31 +85,24 @@ recompute the hash and review the new bytes. A dash means no such import.
 | fleet-status-monitoring | `evidence.ts` `fleet_assess.ts` `fleet_contract.ts` `fleet_host.ts` `fleet_status_monitoring.ts` `fleet_system_stats.ts` `schema.ts` `view_options.ts` | — |
 | host-health | `history_report.ts` `host_health.ts` | — |
 | hyperv | `_lib/host_state.ts` `_lib/parse.ts` `_lib/ps.ts` `_lib/records.ts` `_lib/text.ts` `_lib/transport.ts` `host.ts` `image.ts` `updates.ts` `vm.ts` `vm/change.ts` `vm/checkpoint.ts` `vm/create.ts` `vm/delete.ts` `vm/guest.ts` `windows_updates_report.ts` | — |
-| imagegen | `imagegen.ts` | — |
 | inventory-coverage | `../documentation-evidence/documentation_evidence.ts` `inventory_coverage.ts` | — |
 | lima | `lima.ts` | — |
-| lmstudio | `lmstudio_daemon.ts` `lmstudio_endpoint.ts` `lmstudio_probe.ts` | — |
 | mise | `mise.ts` `toolchain_report.ts` | — |
 | quest-board | `quest_board.ts` | — |
 | reachy-mini | `expressions.ts` `health.ts` `poses.ts` `reachy_mini.ts` `speech.ts` | — |
-| subscription-metadata | `dashboard_subscription.ts` `subscription_metadata.ts` | — |
 | truenas | `truenas.ts` | — |
-| video-pipeline | `video_pipeline.ts` | — |
 
 The following tests use the same floating imports outside the published
 file lists. Pin them with their extension or with the repository tooling.
 
 | Directory | Test files for Zod 4.6.7 | Test files for assert 1.0.19 |
 | --- | --- | --- |
-| anthropic-usage | — | `anthropic_usage_test.ts` `dashboard_anthropic_test.ts` |
 | caddy | — | `caddy_test.ts` |
 | dashboard-contract | — | `dashboard_bundle_test.ts` |
 | firewalla | — | `firewalla_test.ts` |
 | host-health | `history_report_test.ts` | — |
 | hyperv | `hyperv_provision_acceptance_test.ts` `hyperv_test.ts` | `host_test.ts` `hyperv_delete_states_test.ts` `hyperv_delete_test.ts` `hyperv_gpu_test.ts` `hyperv_host_work_test.ts` `hyperv_install_states_test.ts` `hyperv_iso_test.ts` `hyperv_linux_test.ts` `hyperv_literals_test.ts` `hyperv_provision_acceptance_test.ts` `hyperv_provision_windows_test.ts` `hyperv_ps_rules_test.ts` `hyperv_publish_gate_test.ts` `hyperv_refusals_test.ts` `hyperv_reply_combinations_test.ts` `hyperv_resize_test.ts` `hyperv_runps_test.ts` `hyperv_test.ts` `hyperv_types_test.ts` `hyperv_updates_test.ts` `hyperv_upload_test.ts` `image_test.ts` `updates_test.ts` `vm_test.ts` `windows_updates_report_test.ts` |
-| lmstudio | — | `lmstudio_test.ts` |
 | mise | `toolchain_report_test.ts` | `mise_test.ts` |
 | reachy-mini | `reachy_mini_write_test.ts` | — |
 | scripts | `gen_readme_pages_test.ts` | `gen_readme_pages_test.ts` |
-| subscription-metadata | — | `dashboard_subscription_test.ts` `subscription_metadata_test.ts` |
 | truenas | — | `truenas_test.ts` |
