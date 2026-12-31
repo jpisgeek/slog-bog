@@ -203,10 +203,16 @@ three consecutive lines. At least two must each have 12 or more characters
 after you remove outer whitespace. The reviewer still decides whether the
 fault got worse.
 
+A line that the new version changed or added is in no SAME range. So no quote can
+prove an old fault at such a line. The gate refuses an `old-fault` there, also if
+the live version has the same fault. The sure way on is to repair the fault.
+
 ## An answer that the gate cannot use
 
 The gate can refuse the text of a review: a quote that is no full live line, a
 row that it cannot read, a private name, a bad report, or an error of Codex.
+These rules are for a review in one call. For a review in parts, the last list of
+this section says what is different.
 
 - If the answer says FAIL, it stays the verdict of this content. The kept file
   says `verdict: FAIL`, gives the reason and quotes the answer. The content is
@@ -238,11 +244,22 @@ Known rare spellings. None of them can become a PASS in the same run:
   run again.
 - A second hash line in quotes, with the same hash, is not seen in a part of a
   review in parts. The part still names the right hash.
-- A review in parts is stricter, as before: a part without a usable PASS makes
-  the whole review a permanent FAIL.
 - A private name is never kept. The file then has the FAIL and the reason only.
 
 This happened two times with `lima` on 2026-12-29.
+
+### A review in parts is stricter
+
+- Each part needs a PASS that the gate can use. One part without it makes the
+  whole review a FAIL. This is also true if that part says PASS but has a wrong
+  quote or a wrong hash, if its answer is empty, or if Codex ends with an error.
+- That FAIL is kept, and the content is not reviewed again. The file has the
+  answer of each part, word for word, but not if a text has a private name. A part
+  can say PASS in its own text and have the verdict FAIL in the record. If the
+  script gives a reason for that, it is in the output of `publish.sh`, not in the
+  file.
+- If each part has a usable PASS, but the report is bad or the text has a private
+  name, the review is no verdict. It leaves a trace and must run again, as above.
 
 ## Approval by file
 
